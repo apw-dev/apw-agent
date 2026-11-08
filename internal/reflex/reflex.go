@@ -404,9 +404,10 @@ func (e *ReflexEngine) Run(ctx context.Context, fix Fixer) ([]Attempt, error) {
 		if res.FailedStage == StageSandbox {
 			return attempts, fmt.Errorf("verification sandbox could not be prepared; source repair was not attempted: %s", strings.TrimSpace(res.RawOutput))
 		}
-		if e.Verifier.isInstallStage(res.FailedStage) {
-			// A failing dependency install is an environment problem (registry, network,
+		if e.Verifier.isInstallStage(res.FailedStage) && !isManifestResolutionFailure(res.RawOutput) {
+			// An environmental dependency install failure (registry, network,
 			// build-script policy, path length); asking a model to patch source cannot fix it.
+			// Manifest resolution failures fall through to fix(...) so the model can repair the spec.
 			return attempts, fmt.Errorf("dependency install (stage %q) failed in the isolated worktree; source repair was not attempted:\n%s",
 				res.FailedStage, tailOutput(strings.TrimSpace(res.RawOutput), 2000))
 		}
@@ -437,6 +438,9 @@ func FormatDiagnostics(res *VerificationResult) string {
 	}
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Verification failed at stage: **%s**\n\n", res.FailedStage))
+	if isManifestResolutionFailure(res.RawOutput) {
+		sb.WriteString(ManifestResolutionHint + "\n\n")
+	}
 	sb.WriteString("### Diagnostics:\n")
 	for _, d := range res.Diagnostics {
 		if d.File != "" {

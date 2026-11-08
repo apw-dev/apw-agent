@@ -90,6 +90,27 @@ func TestFormatDiagnostics(t *testing.T) {
 			t.Errorf("expected file:line to appear in output, got: %s", msg)
 		}
 	})
+
+	t.Run("manifest resolution failure includes hint", func(t *testing.T) {
+		res := &VerificationResult{
+			Passed:      false,
+			FailedStage: "install",
+			Diagnostics: []Diagnostic{
+				{
+					Stage:   "install",
+					Message: "exit status 1",
+				},
+			},
+			RawOutput: "npm error code ETARGET\nnpm error notarget No matching version found for foo@1.0.0\n",
+		}
+		msg := FormatDiagnostics(res)
+		if !strings.Contains(msg, ManifestResolutionHint) {
+			t.Errorf("expected manifest resolution hint in diagnostics, got: %s", msg)
+		}
+		if !strings.Contains(msg, "code ETARGET") {
+			t.Errorf("expected raw output tail in diagnostics, got: %s", msg)
+		}
+	})
 }
 
 func TestVerifier_CustomPackages(t *testing.T) {

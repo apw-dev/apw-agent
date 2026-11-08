@@ -25,6 +25,14 @@ func TestHelperProcess(t *testing.T) {
 		f.Close()
 	}
 	fmt.Print(os.Getenv("APW_HELPER_OUT"))
+	if exitFile := os.Getenv("APW_HELPER_EXIT_FILE"); exitFile != "" {
+		if data, err := os.ReadFile(exitFile); err == nil {
+			if strings.TrimSpace(string(data)) == "1" {
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
+	}
 	if os.Getenv("APW_HELPER_EXIT") == "1" {
 		os.Exit(1)
 	}
@@ -231,3 +239,162 @@ func TestLongPathHint(t *testing.T) {
 }
 
 func runtimeIsWindows() bool { return runtime.GOOS == "windows" }
+
+func TestIsManifestResolutionFailure(t *testing.T) {
+	tests := []struct {
+		name   string
+		output string
+		want   bool
+	}{
+		// npm resolution failures
+		{"npm ETARGET code", "npm error code ETARGET\nnpm error notarget No matching version found for lucide-react@^0.450.0.", true},
+		{"npm notarget phrase", "npm ERR! notarget No matching version found for foo@1.0.0", true},
+		{"npm E404 registry", "npm error code E404\nnpm error 'my-bad-pkg' is not in this registry.", true},
+		{"npm E404 not found GET", "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/nonexistent - Not found", true},
+		{"npm ERESOLVE", "npm error code ERESOLVE\nnpm error ERESOLVE could not resolve dependency", true},
+		{"npm EINVALIDTAGNAME", "npm error code EINVALIDTAGNAME\nnpm error Invalid tag name", true},
+		{"npm EINVALIDPACKAGENAME", "npm error code EINVALIDPACKAGENAME\nnpm error Invalid package name", true},
+		{"npm EJSONPARSE", "npm error code EJSONPARSE\nnpm error Failed to parse package.json", true},
+
+		// pnpm resolution failures
+		{"pnpm no matching version", "ERR_PNPM_NO_MATCHING_VERSION No matching version found for foo@^2.0.0", true},
+		{"pnpm fetch 404", "ERR_PNPM_FETCH_404 GET https://registry.npmjs.org/foo: Not Found - 404", true},
+		{"pnpm peer dep issues", "ERR_PNPM_PEER_DEP_ISSUES Unmet peer dependency", true},
+		{"pnpm json parse", "ERR_PNPM_JSON_PARSE Failed to parse package.json", true},
+
+		// yarn resolution failures
+		{"yarn couldn't find versions", "error Couldn't find any versions for \"lucide-react\" that matches \"^0.450.0\"", true},
+		{"yarn couldn't find package", "error couldn't find package nonexistent on the registry", true},
+		{"yarn no candidates found", "YN0001: No candidates found for package foo@1.0.0", true},
+
+		// Environment failures (false)
+		{"network ECONNRESET", "npm error code ECONNRESET\nnpm error network connection reset", false},
+		{"network ETIMEDOUT", "npm error code ETIMEDOUT\nnpm error network timeout", false},
+		{"network ENOTFOUND", "npm error code ENOTFOUND\nnpm error getaddrinfo ENOTFOUND registry.npmjs.org", false},
+		{"network EAI_AGAIN", "npm error code EAI_AGAIN\nnpm error DNS lookup failed", false},
+		{"auth E401", "npm error code E401\nnpm error 401 Unauthorized - GET https://registry.npmjs.org/private", false},
+		{"auth E403", "npm error code E403\nnpm error 403 Forbidden - GET https://registry.npmjs.org/private", false},
+		{"lifecycle ELIFECYCLE", "npm error code ELIFECYCLE\nnpm error Failed at postinstall script", false},
+		{"lifecycle pnpm script", "ERR_PNPM_EXECUTOR_LIFECYCLE_SCRIPT_FAILED postinstall script failed", false},
+		{"filesystem ENOENT", "npm error code ENOENT\nnpm error enoent no such file or directory", false},
+		{"filesystem ENOSPC", "npm error code ENOSPC\nnpm error no space left on device", false},
+
+		// Incomplete or non-matching
+		{"npm E404 without registry marker", "npm error code E404\nnpm error tarball download failed", false},
+		{"generic error", "exit status 1", false},
+		{"empty output", "", false},
+
+		// Mixed cases: resolution marker + environment marker -> false (prefer conservative stop)
+		{"mixed ETARGET and ECONNRESET", "npm error code ETARGET\nnpm error code ECONNRESET", false},
+		{"mixed pnpm version and lifecycle", "ERR_PNPM_NO_MATCHING_VERSION\nERR_PNPM_EXECUTOR_LIFECYCLE_SCRIPT_FAILED", false},
+		{"mixed yarn and timeout", "Couldn't find any versions for foo\nETIMEDOUT", false},
+		{"mixed ERESOLVE and E401", "code ERESOLVE\ncode E401 Unauthorized", false},
+		{"mixed E404 and ENOENT", "code E404\n404 Not Found - GET https://registry.npmjs.org/foo\nENOENT", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := isManifestResolutionFailure(tt.output)
+			if got != tt.want {
+				t.Errorf("isManifestResolutionFailure(%q) = %v, want %v", tt.output, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInstallManifestFailureTriggersFixerAndSucceeds(t *testing.T) {
+	root := t.TempDir()
+	exitFile := filepath.Join(root, "helper_exit")
+	if err := os.WriteFile(exitFile, []byte("1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "package.json"), []byte(`{"dependencies":{"lucide-react":"^0.450.0"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "node_modules"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	installOut := "npm error code ETARGET\nnpm error notarget No matching version found for lucide-react@^0.450.0.\n"
+	install := helperStage("install", installOut, false, "", "APW_HELPER_EXIT_FILE="+exitFile)
+	install.Once, install.StampDir, install.OnceInputs = true, "node_modules", []string{"package.json"}
+
+	p := project.Profile{Kind: "node", Stages: []project.Stage{install}}
+	engine := NewReflexEngineForProfile(root, 3, p)
+
+	fixerCalls := 0
+	var receivedDiags string
+	attempts, err := engine.Run(context.Background(), func(ctx context.Context, diags string) error {
+		fixerCalls++
+		receivedDiags = diags
+		// Model repairs package.json and fixes the install command failure
+		if err := os.WriteFile(exitFile, []byte("0\n"), 0644); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(root, "package.json"), []byte(`{"dependencies":{"lucide-react":"^0.451.0"}}`), 0644)
+	})
+
+	if err != nil {
+		t.Fatalf("engine.Run returned unexpected error: %v", err)
+	}
+	if fixerCalls != 1 {
+		t.Fatalf("expected fixer to be called 1 time, got %d", fixerCalls)
+	}
+	if !strings.Contains(receivedDiags, "Fix the dependency spec in the manifest") {
+		t.Errorf("expected diagnostics hint about manifest fix, got: %s", receivedDiags)
+	}
+	if !strings.Contains(receivedDiags, "code ETARGET") {
+		t.Errorf("expected diagnostics to contain raw output tail, got: %s", receivedDiags)
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("expected 2 attempts, got %d", len(attempts))
+	}
+	if attempts[0].Result.Passed {
+		t.Errorf("attempt 1 should have failed")
+	}
+	if !attempts[1].Result.Passed {
+		t.Errorf("attempt 2 should have passed")
+	}
+}
+
+func TestInstallManifestFailureExhaustsRetries(t *testing.T) {
+	root := t.TempDir()
+	exitFile := filepath.Join(root, "helper_exit")
+	if err := os.WriteFile(exitFile, []byte("1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "package.json"), []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "node_modules"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	installOut := "npm error code ETARGET\nnpm error notarget No matching version found for foo@1.0.0\n"
+	install := helperStage("install", installOut, false, "", "APW_HELPER_EXIT_FILE="+exitFile)
+	install.Once, install.StampDir, install.OnceInputs = true, "node_modules", []string{"package.json"}
+
+	p := project.Profile{Kind: "node", Stages: []project.Stage{install}}
+	engine := NewReflexEngineForProfile(root, 2, p)
+
+	fixerCalls := 0
+	attempts, err := engine.Run(context.Background(), func(ctx context.Context, diags string) error {
+		fixerCalls++
+		return nil // no-op fix; still fails
+	})
+
+	if err != nil {
+		t.Fatalf("exhausting retries on manifest resolution failure should return nil error, got: %v", err)
+	}
+	if fixerCalls != 2 {
+		t.Errorf("expected fixer called 2 times, got %d", fixerCalls)
+	}
+	if len(attempts) != 3 {
+		t.Fatalf("expected 3 attempts (1 initial + 2 retries), got %d", len(attempts))
+	}
+	for i, a := range attempts {
+		if a.Result.Passed {
+			t.Errorf("attempt %d should not have passed", i+1)
+		}
+	}
+}
