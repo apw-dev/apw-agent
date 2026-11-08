@@ -470,3 +470,95 @@ func ensureGitExclude(workspace, pattern string) {
 	}
 	_ = WriteFileAtomic(path, append(data, []byte("\n"+pattern+"\n")...), 0644)
 }
+
+// BuildOutputDirNames contains well-known generated build output directory names.
+var BuildOutputDirNames = map[string]bool{
+	"dist":          true,
+	"build":         true,
+	"out":           true,
+	"target":        true,
+	".next":         true,
+	".nuxt":         true,
+	".svelte-kit":   true,
+	".turbo":        true,
+	".parcel-cache": true,
+	"coverage":      true,
+	"__pycache__":   true,
+	".pytest_cache": true,
+}
+
+// HasBuildOutputDirComponent reports whether some directory component (not the file name)
+// of rel is one of the well-known build output directory names.
+func HasBuildOutputDirComponent(rel string) bool {
+	dir := filepath.Dir(filepath.Clean(rel))
+	if dir == "." || dir == "" || dir == "/" || dir == "\\" {
+		return false
+	}
+	for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
+		if BuildOutputDirNames[strings.ToLower(part)] {
+			return true
+		}
+	}
+	return false
+}
+
+// IsUntrackedBuildOutput reports whether rel represents untracked build output created after
+// baseline snapshotting. It returns true only when ALL of the following hold:
+// 1. Some directory component (not the file name) is in BuildOutputDirNames.
+// 2. The path is not tracked in git (not in ls-tree -r HEAD and not in ls-files --cached).
+// 3. The path was not present in w.Baseline (i.e. did not exist when the task started).
+func (w *Worktree) IsUntrackedBuildOutput(ctx context.Context, rel string) (bool, error) {
+	if w == nil {
+		return false, errors.New("worktree: nil receiver")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if filepath.IsAbs(rel) {
+		if r, err := filepath.Rel(w.Path, rel); err == nil {
+			rel = r
+		}
+	}
+	rel = filepath.Clean(rel)
+	if !HasBuildOutputDirComponent(rel) {
+		return false, nil
+	}
+
+	cleanKey := filepath.Clean(filepath.FromSlash(rel))
+	if w.Baseline != nil {
+		if baseState, ok := w.Baseline[cleanKey]; ok && baseState.Exists {
+			return false, nil
+		}
+		if baseState, ok := w.Baseline[filepath.ToSlash(cleanKey)]; ok && baseState.Exists {
+			return false, nil
+		}
+	}
+
+	gitRel := strings.TrimPrefix(filepath.ToSlash(rel), "/")
+
+	outCached, err := gitOutput(ctx, w.Path, "ls-files", "-z", "--cached", "--", gitRel)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range strings.Split(string(outCached), "\x00") {
+		if entry == gitRel {
+			return false, nil
+		}
+	}
+
+	outHead, err := gitOutput(ctx, w.Path, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", gitRel)
+	if err != nil {
+		if !strings.Contains(err.Error(), "Not a valid object name HEAD") {
+			return false, err
+		}
+	} else {
+		for _, entry := range strings.Split(string(outHead), "\x00") {
+			if entry == gitRel {
+				return false, nil
+			}
+		}
+	}
+
+	return true, nil
+}
+

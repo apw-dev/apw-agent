@@ -540,12 +540,28 @@ func (e *Executor) runPreparedPlan(ctx context.Context, plan *architect.Executio
 		// Plans use forward slashes; the worktree scan uses the OS separator.
 		allowed[filepath.Clean(filepath.FromSlash(path))] = true
 	}
+	var ignoredBuildOutput []string
 	for _, path := range changed {
 		if !allowed[filepath.Clean(filepath.FromSlash(path))] {
+			isUntrackedOutput, err := wt.IsUntrackedBuildOutput(ctx, path)
+			if err != nil {
+				report.Passed = false
+				e.Phase = "failed"
+				return report, errors.Join(err, save())
+			}
+			if isUntrackedOutput {
+				ignoredBuildOutput = append(ignoredBuildOutput, filepath.ToSlash(filepath.Clean(path)))
+				continue
+			}
 			report.Passed = false
 			e.Phase = "failed"
 			return report, errors.Join(fmt.Errorf("unplanned worktree change: %s; refusing to mark task verified", path), save())
 		}
+	}
+	if len(ignoredBuildOutput) > 0 {
+		warn := fmt.Sprintf("Ignored %d generated build-output file(s) created during verification (e.g. %s); they are not part of the diff and will not be applied.", len(ignoredBuildOutput), ignoredBuildOutput[0])
+		report.Warnings = append(report.Warnings, warn)
+		report.Summary += "\nWarning: " + warn
 	}
 	var err error
 	report.Diff, err = wt.DiffFiles(ctx, modified)
