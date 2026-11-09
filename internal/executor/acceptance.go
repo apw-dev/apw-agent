@@ -111,15 +111,23 @@ func evalSingleCheck(root string, check architect.AcceptanceCheck, verified bool
 	case check.Kind == "only_changes":
 		if wt != nil {
 			changes, scanErr := wt.ChangedFiles(context.Background())
+			var realChanges, buildOutput []string
+			var splitErr error
+			if scanErr == nil {
+				buildOutput, realChanges, splitErr = wt.SplitUntrackedBuildOutput(context.Background(), changes)
+			}
 			allowed := map[string]bool{}
 			for _, file := range check.Files {
-				allowed[filepath.Clean(file)] = true
+				allowed[filepath.Clean(filepath.FromSlash(strings.TrimSpace(file)))] = true
 			}
-			ok = scanErr == nil
-			for _, file := range changes {
-				ok = ok && allowed[filepath.Clean(file)]
+			ok = scanErr == nil && splitErr == nil
+			for _, file := range realChanges {
+				ok = ok && allowed[filepath.Clean(filepath.FromSlash(file))]
 			}
-			evidence = "actual changed files: " + strings.Join(changes, ", ")
+			evidence = "actual changed files: " + strings.Join(realChanges, ", ")
+			if len(buildOutput) > 0 {
+				evidence += fmt.Sprintf(" (ignored %d build-output files)", len(buildOutput))
+			}
 		}
 	case check.Kind == "browser":
 		page := check.File
@@ -337,10 +345,13 @@ func (e *Executor) repairUnmetAcceptance(
 				}
 				changes, scanErr := wt.ChangedFiles(ctx)
 				if scanErr == nil {
-					for _, chg := range changes {
-						cleanChg := filepath.Clean(filepath.FromSlash(chg))
-						if !allowed[cleanChg] && !positiveChecked[cleanChg] {
-							e.restoreBaselineFile(base, filepath.ToSlash(cleanChg), wt, modified, steps, save)
+					_, realChanges, splitErr := wt.SplitUntrackedBuildOutput(ctx, changes)
+					if splitErr == nil {
+						for _, chg := range realChanges {
+							cleanChg := filepath.Clean(filepath.FromSlash(chg))
+							if !allowed[cleanChg] && !positiveChecked[cleanChg] {
+								e.restoreBaselineFile(base, filepath.ToSlash(cleanChg), wt, modified, steps, save)
+							}
 						}
 					}
 				}

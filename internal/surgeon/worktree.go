@@ -502,63 +502,107 @@ func HasBuildOutputDirComponent(rel string) bool {
 	return false
 }
 
-// IsUntrackedBuildOutput reports whether rel represents untracked build output created after
-// baseline snapshotting. It returns true only when ALL of the following hold:
+// SplitUntrackedBuildOutput partitions paths into untracked build output created after baseline
+// snapshotting (buildOutput) and all other paths (rest).
+//
+// A path is considered untracked build output only when ALL of the following hold:
 // 1. Some directory component (not the file name) is in BuildOutputDirNames.
-// 2. The path is not tracked in git (not in ls-tree -r HEAD and not in ls-files --cached).
-// 3. The path was not present in w.Baseline (i.e. did not exist when the task started).
-func (w *Worktree) IsUntrackedBuildOutput(ctx context.Context, rel string) (bool, error) {
+// 2. The path was not present in w.Baseline (i.e. did not exist when the task started).
+// 3. The path is not tracked in git (not in ls-files --cached and not in ls-tree HEAD).
+//
+// If no paths pass steps 1 and 2, git is not invoked. When git is invoked, ls-files and
+// ls-tree HEAD are each run at most once.
+func (w *Worktree) SplitUntrackedBuildOutput(ctx context.Context, paths []string) (buildOutput, rest []string, err error) {
 	if w == nil {
-		return false, errors.New("worktree: nil receiver")
+		return nil, nil, errors.New("worktree: nil receiver")
+	}
+	if len(paths) == 0 {
+		return nil, nil, nil
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if filepath.IsAbs(rel) {
-		if r, err := filepath.Rel(w.Path, rel); err == nil {
-			rel = r
-		}
-	}
-	rel = filepath.Clean(rel)
-	if !HasBuildOutputDirComponent(rel) {
-		return false, nil
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 
-	cleanKey := filepath.Clean(filepath.FromSlash(rel))
-	if w.Baseline != nil {
-		if baseState, ok := w.Baseline[cleanKey]; ok && baseState.Exists {
-			return false, nil
+	candidateMap := make(map[int]string, len(paths))
+	for i, p := range paths {
+		rel := p
+		if filepath.IsAbs(rel) {
+			if r, err := filepath.Rel(w.Path, rel); err == nil {
+				rel = r
+			}
 		}
-		if baseState, ok := w.Baseline[filepath.ToSlash(cleanKey)]; ok && baseState.Exists {
-			return false, nil
+		rel = filepath.Clean(rel)
+		if !HasBuildOutputDirComponent(rel) {
+			continue
 		}
+
+		cleanKey := filepath.Clean(filepath.FromSlash(rel))
+		if w.Baseline != nil {
+			if baseState, ok := w.Baseline[cleanKey]; ok && baseState.Exists {
+				continue
+			}
+			if baseState, ok := w.Baseline[filepath.ToSlash(cleanKey)]; ok && baseState.Exists {
+				continue
+			}
+		}
+
+		gitRel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "/")
+		candidateMap[i] = gitRel
 	}
 
-	gitRel := strings.TrimPrefix(filepath.ToSlash(rel), "/")
+	if len(candidateMap) == 0 {
+		return nil, append([]string(nil), paths...), nil
+	}
 
-	outCached, err := gitOutput(ctx, w.Path, "ls-files", "-z", "--cached", "--", gitRel)
+	outCached, err := gitOutput(ctx, w.Path, "ls-files", "-z", "--cached")
 	if err != nil {
-		return false, err
+		return nil, nil, err
 	}
+	tracked := make(map[string]bool)
 	for _, entry := range strings.Split(string(outCached), "\x00") {
-		if entry == gitRel {
-			return false, nil
+		if entry != "" {
+			entry = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(entry)), "/")
+			tracked[entry] = true
 		}
 	}
 
-	outHead, err := gitOutput(ctx, w.Path, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", gitRel)
+	outHead, err := gitOutput(ctx, w.Path, "ls-tree", "-r", "-z", "--name-only", "HEAD")
 	if err != nil {
 		if !strings.Contains(err.Error(), "Not a valid object name HEAD") {
-			return false, err
+			return nil, nil, err
 		}
 	} else {
 		for _, entry := range strings.Split(string(outHead), "\x00") {
-			if entry == gitRel {
-				return false, nil
+			if entry != "" {
+				entry = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(entry)), "/")
+				tracked[entry] = true
 			}
 		}
 	}
 
-	return true, nil
+	for i, p := range paths {
+		if gitRel, ok := candidateMap[i]; ok {
+			if !tracked[gitRel] {
+				buildOutput = append(buildOutput, p)
+				continue
+			}
+		}
+		rest = append(rest, p)
+	}
+
+	return buildOutput, rest, nil
+}
+
+// IsUntrackedBuildOutput reports whether rel represents untracked build output created after
+// baseline snapshotting. It is a convenience wrapper over SplitUntrackedBuildOutput.
+func (w *Worktree) IsUntrackedBuildOutput(ctx context.Context, rel string) (bool, error) {
+	buildOutput, _, err := w.SplitUntrackedBuildOutput(ctx, []string{rel})
+	if err != nil {
+		return false, err
+	}
+	return len(buildOutput) > 0, nil
 }
 
