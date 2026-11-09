@@ -476,6 +476,7 @@ func (s *Server) handleRunTerminal(w http.ResponseWriter, r *http.Request) {
 		HintURL string `json:"hint_url,omitempty"`
 		Port    int    `json:"port,omitempty"`
 		Dir     string `json:"dir,omitempty"`
+		Source  string `json:"source,omitempty"`
 	}
 	if err := transport.Decode(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -501,10 +502,8 @@ func (s *Server) handleRunTerminal(w http.ResponseWriter, r *http.Request) {
 
 	targetPort := body.Port
 	hintURL := body.HintURL
-	isDiscovered := false
 	for _, sc := range scripts {
 		if sc.Command == cmdText {
-			isDiscovered = true
 			if targetPort <= 0 && sc.TargetPort > 0 {
 				targetPort = sc.TargetPort
 			}
@@ -523,7 +522,7 @@ func (s *Server) handleRunTerminal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !isDiscovered {
+	if body.Source == "run_command" {
 		validated := executor.ValidateRunCommands(cfg.Workspace, []architect.RunCommand{{
 			Command: cmdText,
 			Dir:     body.Dir,

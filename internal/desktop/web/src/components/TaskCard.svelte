@@ -1195,7 +1195,7 @@
                   <button
                     type="button"
                     class="launch-btn run"
-                    onclick={() => runCommandInAPW(sc.command, sc.hintUrl, sc.targetPort, sc.dir)}
+                    onclick={() => runCommandInAPW(sc.command, sc.hintUrl, sc.targetPort, sc.dir, sc.isAi ? "run_command" : undefined)}
                   >
                     <Play size={10} />
                     <span>{$t(`Run in APW${sc.targetPort && sc.targetPort > 0 ? ` (:${sc.targetPort})` : ""}`, `รันใน APW${sc.targetPort && sc.targetPort > 0 ? ` (:${sc.targetPort})` : ""}`)}</span>
@@ -1203,7 +1203,7 @@
                   <button
                     type="button"
                     class="launch-btn"
-                    onclick={() => openCommandInExternalTerminal(sc.command, sc.targetPort, sc.dir)}
+                    onclick={() => openCommandInExternalTerminal(sc.command, sc.targetPort, sc.dir, sc.isAi ? "run_command" : undefined)}
                     title={$t("Run in a separate PowerShell window", "เปิดรันในหน้าต่าง PowerShell แยก")}
                   >
                     <ExternalLink size={10} />

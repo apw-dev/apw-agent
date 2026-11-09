@@ -364,5 +364,44 @@ describe("task launch strip (AI run commands vs heuristic fallback)", () => {
 
     unmount();
   });
+
+  it("TaskCard AI item calls the run helper with source 'run_command'", async () => {
+    const api = await import("./lib/api");
+    const postSpy = vi.spyOn(api, "postAPI").mockResolvedValue({
+      ok: true,
+      data: { session: { id: "test-sess", command: "npm run dev", status: "running" } }
+    } as any);
+
+    const jobWithAiCmds: TaskJob = {
+      id: "task-ai-run",
+      instruction: "Add run commands",
+      mode: "execute",
+      status: "succeeded",
+      report: {
+        mode: "review",
+        passed: true,
+        run_commands: [
+          { command: "npm run dev", purpose: "Dev server", kind: "dev", port: 5173, dir: "web" }
+        ]
+      } as any
+    };
+
+    const { unmount } = render(TaskCard, { props: { job: jobWithAiCmds, events: [] } });
+    const runBtn = screen.getByRole("button", { name: /Run in APW/i });
+    expect(runBtn).toBeInTheDocument();
+
+    await fireEvent.click(runBtn);
+
+    expect(postSpy).toHaveBeenCalledWith("/api/terminal/run", {
+      command: "npm run dev",
+      mode: "integrated",
+      hint_url: "http://localhost:5173",
+      port: 5173,
+      dir: "web",
+      source: "run_command"
+    });
+
+    unmount();
+  });
 });
 

@@ -145,6 +145,12 @@ func TestDiscoverWorkspaceScripts_Tauri(t *testing.T) {
 
 func TestRunTerminal_RefusesUnvalidatedCommand(t *testing.T) {
 	ws := t.TempDir()
+	// Create a package.json in ws for valid run command testing
+	pkgJSON := `{"name": "test-ws", "scripts": {"dev": "vite"}}`
+	if err := os.WriteFile(filepath.Join(ws, "package.json"), []byte(pkgJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	cfgPath := filepath.Join(t.TempDir(), "apw.json")
 	cfg := `{"workspace": ` + mustQuote(ws) + `, "policy": {"trusted": true}, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
@@ -153,6 +159,7 @@ func TestRunTerminal_RefusesUnvalidatedCommand(t *testing.T) {
 
 	srv := NewServer(cfgPath, "test")
 
+	// 1. source:"run_command" with invalid commands must be refused with 400 unvalidated_command
 	unvalidatedCmds := []string{
 		"calc",
 		"rm -rf /",
@@ -165,6 +172,7 @@ func TestRunTerminal_RefusesUnvalidatedCommand(t *testing.T) {
 		body, _ := json.Marshal(map[string]any{
 			"command": cmd,
 			"mode":    "integrated",
+			"source":  "run_command",
 		})
 		req := httptest.NewRequest("POST", "/api/terminal/run", strings.NewReader(string(body)))
 		req.Host = "127.0.0.1"
@@ -174,7 +182,77 @@ func TestRunTerminal_RefusesUnvalidatedCommand(t *testing.T) {
 		srv.Handler().ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusBadRequest {
-			t.Errorf("POST /api/terminal/run with %q: expected status 400, got %d (resp: %s)", cmd, rec.Code, rec.Body.String())
+			t.Errorf("POST /api/terminal/run with source:run_command %q: expected status 400, got %d (resp: %s)", cmd, rec.Code, rec.Body.String())
+		}
+		var errResp struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &errResp)
+		if errResp.Error != "unvalidated_command" {
+			t.Errorf("expected error 'unvalidated_command', got %q (resp: %s)", errResp.Error, rec.Body.String())
+		}
+	}
+
+	// 2. source:"run_command" with valid "npm run dev" in workspace must be accepted (200)
+	{
+		body, _ := json.Marshal(map[string]any{
+			"command": "npm run dev",
+			"mode":    "integrated",
+			"source":  "run_command",
+		})
+		req := httptest.NewRequest("POST", "/api/terminal/run", strings.NewReader(string(body)))
+		req.Host = "127.0.0.1"
+		req.Header.Set("Authorization", "Bearer "+srv.Token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("POST /api/terminal/run with valid npm run dev: expected status 200, got %d (resp: %s)", rec.Code, rec.Body.String())
+		}
+		var okResp struct {
+			Session struct {
+				ID string `json:"id"`
+			} `json:"session"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &okResp)
+		if okResp.Session.ID != "" {
+			globalTerminalManager.stop(okResp.Session.ID)
+		}
+	}
+
+	// 3. Chat-style commands with no source are NOT refused by validation
+	chatCmds := []string{
+		"git status",
+		"echo a ; echo b",
+	}
+	for _, cmd := range chatCmds {
+		body, _ := json.Marshal(map[string]any{
+			"command": cmd,
+			"mode":    "integrated",
+		})
+		req := httptest.NewRequest("POST", "/api/terminal/run", strings.NewReader(string(body)))
+		req.Host = "127.0.0.1"
+		req.Header.Set("Authorization", "Bearer "+srv.Token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		var resp struct {
+			Error   string `json:"error"`
+			Session struct {
+				ID string `json:"id"`
+			} `json:"session"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp.Error == "unvalidated_command" {
+			t.Errorf("chat command %q unexpectedly refused by validation: %s", cmd, rec.Body.String())
+		}
+		if rec.Code == http.StatusBadRequest {
+			t.Errorf("chat command %q unexpectedly returned 400: %s", cmd, rec.Body.String())
+		}
+		if resp.Session.ID != "" {
+			globalTerminalManager.stop(resp.Session.ID)
 		}
 	}
 }
