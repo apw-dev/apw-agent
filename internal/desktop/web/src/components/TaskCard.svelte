@@ -73,6 +73,68 @@
   const subagents = $derived(extractTaskSubagents(job, events));
   const runningSubagentsCount = $derived(subagents.filter((s) => s.status === "running").length);
   const stepBar = $derived(mapTaskSteps(job, events));
+
+  interface LaunchItem {
+    id: string;
+    command: string;
+    label: string;
+    isAi: boolean;
+    defaultPort?: number;
+    targetPort?: number;
+    portConflict?: boolean;
+    hintUrl?: string;
+    dir?: string;
+  }
+
+  const launchItems = $derived.by<LaunchItem[]>(() => {
+    const aiCmds = job.report?.run_commands;
+    if (aiCmds && aiCmds.length > 0) {
+      const activePorts = $activeWorkspacePorts || [];
+      const reservedPorts = new Set<number>();
+      return aiCmds.slice(0, 4).map((rc, idx) => {
+        let defaultPort = rc.port && rc.port > 0 ? rc.port : 0;
+        let targetPort = defaultPort;
+        let portConflict = false;
+        let hintUrl = "";
+        if (defaultPort > 0) {
+          const isBusy = activePorts.some((ap) => ap.port === defaultPort) || reservedPorts.has(defaultPort);
+          if (isBusy) {
+            portConflict = true;
+            let next = defaultPort + 1;
+            while (activePorts.some((ap) => ap.port === next) || reservedPorts.has(next)) {
+              next++;
+            }
+            targetPort = next;
+          }
+          reservedPorts.add(targetPort);
+          hintUrl = `http://localhost:${targetPort}`;
+        }
+        return {
+          id: `ai-${idx}-${rc.command}`,
+          command: rc.command,
+          label: rc.purpose || rc.command,
+          isAi: true,
+          defaultPort,
+          targetPort,
+          portConflict,
+          hintUrl,
+          dir: rc.dir
+        };
+      });
+    }
+
+    return ($terminalScripts || []).slice(0, 4).map((sc) => ({
+      id: sc.id,
+      command: sc.command,
+      label: sc.label || sc.command,
+      isAi: false,
+      defaultPort: sc.default_port,
+      targetPort: sc.target_port,
+      portConflict: sc.port_conflict,
+      hintUrl: sc.hint_url,
+      dir: undefined
+    }));
+  });
   const isRunning = $derived(ACTIVE_TASK_STATUSES.has(job.status));
 
   $effect(() => {
@@ -1073,7 +1135,7 @@
         {/if}
       </div>
 
-      {#if $terminalScripts.length > 0 && (job.status === "succeeded" || job.status === "ready_to_apply")}
+      {#if launchItems.length > 0 && (job.status === "succeeded" || job.status === "ready_to_apply")}
         <div class="task-launch-strip" data-testid="task-launch-strip">
           <div class="launch-strip-hdr">
             <span class="launch-strip-title">{$t("⚡ Project Run Commands & Ports (Click to run or copy)", "⚡ คำสั่งรันโปรเจกต์ & พอร์ต (กดรันหรือคัดลอกได้ทันที)")}</span>
@@ -1098,40 +1160,50 @@
           </div>
 
           <div class="launch-cmd-grid">
-            {#each $terminalScripts.slice(0, 4) as sc (sc.id)}
-              <div class="launch-cmd-row mono">
+            {#each launchItems as sc (sc.id)}
+              <div class="launch-cmd-row mono" data-testid="launch-cmd-row">
                 <div class="launch-cmd-info">
+                  {#if sc.isAi}
+                    <span
+                      class="launch-ai-tag"
+                      data-testid="launch-ai-tag"
+                      title={$t("AI-proposed & workspace-validated", "คำสั่งที่ AI แนะนำและผ่านการตรวจสอบกับเวิร์กสเปซแล้ว")}
+                    >AI</span>
+                  {/if}
                   <code class="launch-cmd-code">{sc.command}</code>
-                  {#if sc.port_conflict && sc.default_port && sc.target_port}
+                  {#if sc.isAi && sc.label && sc.label !== sc.command}
+                    <span class="launch-cmd-purpose">{sc.label}</span>
+                  {/if}
+                  {#if sc.portConflict && sc.defaultPort && sc.targetPort}
                     <span
                       class="launch-conflict-badge"
                       title={$t(
-                        `Port :${sc.default_port} is in use — APW automatically switched to free port :${sc.target_port}`,
-                        `พอร์ต :${sc.default_port} มีระบบอื่นในเครื่องใช้อยู่แล้ว — APW สลับไปใช้พอร์ตว่าง :${sc.target_port} อัตโนมัติ`
+                        `Port :${sc.defaultPort} is in use — APW automatically switched to free port :${sc.targetPort}`,
+                        `พอร์ต :${sc.defaultPort} มีระบบอื่นในเครื่องใช้อยู่แล้ว — APW สลับไปใช้พอร์ตว่าง :${sc.targetPort} อัตโนมัติ`
                       )}
                     >
                       {$t(
-                        `⚠️ Port :${sc.default_port} busy → switched to :${sc.target_port}`,
-                        `⚠️ พอร์ต :${sc.default_port} ชนระบบอื่น → สลับไปใช้ :${sc.target_port}`
+                        `⚠️ Port :${sc.defaultPort} busy → switched to :${sc.targetPort}`,
+                        `⚠️ พอร์ต :${sc.defaultPort} ชนระบบอื่น → สลับไปใช้ :${sc.targetPort}`
                       )}
                     </span>
-                  {:else if sc.target_port}
-                    <span class="launch-hint-url">{$t(`Port :${sc.target_port}`, `พอร์ต :${sc.target_port}`)}</span>
+                  {:else if sc.targetPort && sc.targetPort > 0}
+                    <span class="launch-hint-url" data-testid="launch-port-badge">{$t(`Port :${sc.targetPort}`, `พอร์ต :${sc.targetPort}`)}</span>
                   {/if}
                 </div>
                 <div class="launch-cmd-btns">
                   <button
                     type="button"
                     class="launch-btn run"
-                    onclick={() => runCommandInAPW(sc.command, sc.hint_url, sc.target_port)}
+                    onclick={() => runCommandInAPW(sc.command, sc.hintUrl, sc.targetPort, sc.dir)}
                   >
                     <Play size={10} />
-                    <span>{$t(`Run in APW${sc.target_port ? ` (:${sc.target_port})` : ""}`, `รันใน APW${sc.target_port ? ` (:${sc.target_port})` : ""}`)}</span>
+                    <span>{$t(`Run in APW${sc.targetPort && sc.targetPort > 0 ? ` (:${sc.targetPort})` : ""}`, `รันใน APW${sc.targetPort && sc.targetPort > 0 ? ` (:${sc.targetPort})` : ""}`)}</span>
                   </button>
                   <button
                     type="button"
                     class="launch-btn"
-                    onclick={() => openCommandInExternalTerminal(sc.command, sc.target_port)}
+                    onclick={() => openCommandInExternalTerminal(sc.command, sc.targetPort, sc.dir)}
                     title={$t("Run in a separate PowerShell window", "เปิดรันในหน้าต่าง PowerShell แยก")}
                   >
                     <ExternalLink size={10} />
@@ -2135,6 +2207,23 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .launch-ai-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  .launch-cmd-purpose {
+    font-size: 11px;
+    color: var(--muted);
   }
   .launch-cmd-code {
     font-size: 11.5px;

@@ -300,3 +300,69 @@ describe("answered questions & i18n language switching", () => {
     unmount();
   });
 });
+
+describe("task launch strip (AI run commands vs heuristic fallback)", () => {
+  it("renders report.run_commands with AI tag and port badge only when port > 0", async () => {
+    const jobWithAiCmds: TaskJob = {
+      id: "task-ai-cmds",
+      instruction: "Add run commands",
+      mode: "execute",
+      status: "succeeded",
+      report: {
+        mode: "review",
+        passed: true,
+        run_commands: [
+          { command: "npm run tauri dev", purpose: "Run Tauri App", kind: "app" },
+          { command: "npm run dev", purpose: "Dev server", kind: "dev", port: 5173 },
+          { command: "npm run build", purpose: "Build project", kind: "build", port: 0 }
+        ]
+      } as any
+    };
+
+    const { unmount } = render(TaskCard, { props: { job: jobWithAiCmds, events: [] } });
+    const strip = screen.getByTestId("task-launch-strip");
+    expect(strip).toBeInTheDocument();
+
+    const aiTags = screen.getAllByTestId("launch-ai-tag");
+    expect(aiTags.length).toBe(3);
+
+    expect(screen.getByText("npm run tauri dev")).toBeInTheDocument();
+    expect(screen.getByText("npm run dev")).toBeInTheDocument();
+    expect(screen.getByText("npm run build")).toBeInTheDocument();
+
+    expect(screen.getByText("Port :5173")).toBeInTheDocument();
+    expect(screen.queryByText(/Port :0\b/)).toBeNull();
+
+    unmount();
+  });
+
+  it("falls back to terminalScripts when run_commands is empty or absent", async () => {
+    const { terminalScripts } = await import("./lib/stores/terminal");
+    terminalScripts.set([
+      { id: "heur-dev", label: "dev", command: "npm run dev", target_port: 3000 } as any
+    ]);
+
+    const jobWithoutAiCmds: TaskJob = {
+      id: "task-heur-cmds",
+      instruction: "Heuristic fallback",
+      mode: "execute",
+      status: "succeeded",
+      report: {
+        mode: "review",
+        passed: true,
+        run_commands: []
+      } as any
+    };
+
+    const { unmount } = render(TaskCard, { props: { job: jobWithoutAiCmds, events: [] } });
+    const strip = screen.getByTestId("task-launch-strip");
+    expect(strip).toBeInTheDocument();
+
+    expect(screen.queryByTestId("launch-ai-tag")).toBeNull();
+    expect(screen.getByText("npm run dev")).toBeInTheDocument();
+    expect(screen.getByText("Port :3000")).toBeInTheDocument();
+
+    unmount();
+  });
+});
+

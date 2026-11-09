@@ -17,7 +17,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apiwat/apw-agent/internal/architect"
 	"github.com/apiwat/apw-agent/internal/daemon"
+	"github.com/apiwat/apw-agent/internal/executor"
 	"github.com/apiwat/apw-agent/internal/process"
 	"github.com/apiwat/apw-agent/internal/transport"
 )
@@ -473,6 +475,7 @@ func (s *Server) handleRunTerminal(w http.ResponseWriter, r *http.Request) {
 		Mode    string `json:"mode"` // "integrated" (default) or "external"
 		HintURL string `json:"hint_url,omitempty"`
 		Port    int    `json:"port,omitempty"`
+		Dir     string `json:"dir,omitempty"`
 	}
 	if err := transport.Decode(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -498,19 +501,43 @@ func (s *Server) handleRunTerminal(w http.ResponseWriter, r *http.Request) {
 
 	targetPort := body.Port
 	hintURL := body.HintURL
-	if targetPort <= 0 {
-		for _, sc := range scripts {
-			if sc.Command == cmdText {
-				if sc.TargetPort > 0 {
-					targetPort = sc.TargetPort
-				}
-				if hintURL == "" {
-					hintURL = sc.HintURL
-				}
-				break
+	isDiscovered := false
+	for _, sc := range scripts {
+		if sc.Command == cmdText {
+			isDiscovered = true
+			if targetPort <= 0 && sc.TargetPort > 0 {
+				targetPort = sc.TargetPort
 			}
+			if hintURL == "" {
+				hintURL = sc.HintURL
+			}
+			break
 		}
 	}
+
+	targetDir := cfg.Workspace
+	if strings.TrimSpace(body.Dir) != "" {
+		cleanRel := filepath.Clean(filepath.FromSlash(body.Dir))
+		if filepath.IsLocal(cleanRel) && !strings.HasPrefix(cleanRel, "..") {
+			targetDir = filepath.Join(cfg.Workspace, cleanRel)
+		}
+	}
+
+	if !isDiscovered {
+		validated := executor.ValidateRunCommands(cfg.Workspace, []architect.RunCommand{{
+			Command: cmdText,
+			Dir:     body.Dir,
+			Port:    body.Port,
+		}})
+		if len(validated) == 0 {
+			writeError(w, http.StatusBadRequest, "unvalidated_command", "command is not allowed or failed validation")
+			return
+		}
+		if targetPort <= 0 && validated[0].Port > 0 {
+			targetPort = validated[0].Port
+		}
+	}
+
 	// If targetPort is currently occupied by an external process, automatically pick a free port!
 	if targetPort > 0 && isLocalPortOpen(targetPort) && !ownedPorts[targetPort] {
 		targetPort = findNextFreePort(targetPort+1, ownedPorts)
@@ -520,7 +547,7 @@ func (s *Server) handleRunTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if strings.EqualFold(body.Mode, "external") {
-		if err := openExternalTerminalWindow(cfg.Workspace, cmdText, targetPort); err != nil {
+		if err := openExternalTerminalWindow(targetDir, cmdText, targetPort); err != nil {
 			writeError(w, http.StatusInternalServerError, "terminal_error", err.Error())
 			return
 		}
@@ -532,7 +559,7 @@ func (s *Server) handleRunTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session := globalTerminalManager.start(cfg.Workspace, cmdText, hintURL, targetPort)
+	session := globalTerminalManager.start(targetDir, cmdText, hintURL, targetPort)
 	time.Sleep(180 * time.Millisecond)
 	writeJSON(w, map[string]any{
 		"session": globalTerminalManager.getOrFallback(session.ID, session),
@@ -621,6 +648,30 @@ func discoverWorkspaceScripts(workspace string, ownedPorts map[int]bool) []Quick
 		if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Scripts) == 0 {
 			continue
 		}
+
+		if _, hasTauri := parsed.Scripts["tauri"]; hasTauri {
+			tauriTarget := filepath.Join(workspace, relDir)
+			if hasTauriConfig(tauriTarget) || (relDir != "" && hasTauriConfig(workspace)) {
+				cmd := "npm run tauri dev"
+				label := "tauri dev"
+				source := "package.json"
+				if relDir != "" {
+					cmd = fmt.Sprintf("npm --prefix %s run tauri dev", relDir)
+					label = fmt.Sprintf("%s:tauri dev", relDir)
+					source = filepath.ToSlash(filepath.Join(relDir, "package.json"))
+				}
+				add(QuickScript{
+					ID:          source + "#tauri",
+					Label:       label,
+					Command:     cmd,
+					Category:    "app",
+					Source:      source,
+					DefaultPort: 0,
+					Description: "Run the Tauri desktop app",
+				})
+			}
+		}
+
 		order := []string{"dev", "start", "serve", "preview", "build", "test", "check"}
 		for _, key := range order {
 			body, ok := parsed.Scripts[key]
@@ -697,8 +748,27 @@ func discoverWorkspaceScripts(workspace string, ownedPorts map[int]bool) []Quick
 	return scripts
 }
 
+func hasTauriConfig(dir string) bool {
+	candidates := []string{
+		filepath.Join(dir, "src-tauri", "tauri.conf.json"),
+		filepath.Join(dir, "src-tauri", "tauri.conf.json5"),
+		filepath.Join(dir, "src-tauri", "Tauri.toml"),
+		filepath.Join(dir, "tauri.conf.json"),
+		filepath.Join(dir, "tauri.conf.json5"),
+		filepath.Join(dir, "Tauri.toml"),
+	}
+	for _, c := range candidates {
+		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func categorizeScript(name string) string {
 	switch name {
+	case "app":
+		return "app"
 	case "dev", "serve", "preview":
 		return "dev"
 	case "start":
@@ -714,6 +784,8 @@ func categorizeScript(name string) string {
 
 func scriptPriority(cat string) int {
 	switch cat {
+	case "app":
+		return 0
 	case "dev":
 		return 1
 	case "start":
@@ -735,7 +807,24 @@ var (
 )
 
 func inferScriptDefaultPort(relDir, scriptName, scriptBody string) int {
+	switch strings.ToLower(scriptName) {
+	case "dev", "start", "serve", "preview":
+	default:
+		return 0
+	}
 	lower := strings.ToLower(scriptBody)
+	if strings.Contains(lower, "vite build") ||
+		strings.Contains(lower, "vitest") ||
+		strings.Contains(lower, "jest") ||
+		strings.Contains(lower, "eslint") {
+		return 0
+	}
+	trimmed := strings.TrimSpace(lower)
+	if trimmed == "tsc" || strings.HasPrefix(trimmed, "tsc ") || strings.HasPrefix(trimmed, "tsc\t") {
+		if !strings.Contains(lower, "vite") && !strings.Contains(lower, "node") && !strings.Contains(lower, "next") {
+			return 0
+		}
+	}
 	if m := scriptPortFlagRe.FindStringSubmatch(scriptBody); len(m) >= 2 {
 		if p, err := strconv.Atoi(m[1]); err == nil {
 			return p

@@ -73,12 +73,21 @@ export interface SubtaskPlan {
   description: string;
 }
 
+export interface RunCommand {
+  command: string;
+  purpose: string;
+  kind: "app" | "dev" | "preview" | "build" | "test" | string;
+  port?: number;
+  dir?: string;
+}
+
 export interface ExecutionPlan {
   plan_id: string;
   objective: string;
   affected_files?: string[];
   subtasks?: SubtaskPlan[];
   acceptance_criteria?: string[];
+  run_commands?: RunCommand[];
 }
 
 export interface SurgeonStepReport {
@@ -149,6 +158,7 @@ export interface TaskReport {
   acceptance?: AcceptanceCheckReport[];
   applied?: boolean;
   worktree_path?: string;
+  run_commands?: RunCommand[];
 }
 
 export interface TaskJob {

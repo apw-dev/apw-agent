@@ -82,7 +82,7 @@ export async function loadTerminalState(): Promise<TerminalStatePayload | null> 
   return res.data;
 }
 
-export async function runCommandInAPW(command: string, hintUrl?: string, port?: number): Promise<boolean> {
+export async function runCommandInAPW(command: string, hintUrl?: string, port?: number, dir?: string): Promise<boolean> {
   const clean = cleanRunnableCommand(command);
   if (!clean) return false;
   terminalError.set("");
@@ -91,7 +91,8 @@ export async function runCommandInAPW(command: string, hintUrl?: string, port?: 
     command: clean,
     mode: "integrated",
     hint_url: hintUrl || "",
-    port: port && port > 0 ? port : 0
+    port: port && port > 0 ? port : 0,
+    dir: dir || ""
   });
   if (!res.ok || !res.data?.session) {
     terminalError.set(res.message || "ไม่สามารถรันคำสั่งได้");
@@ -103,14 +104,15 @@ export async function runCommandInAPW(command: string, hintUrl?: string, port?: 
   return true;
 }
 
-export async function openCommandInExternalTerminal(command: string, port?: number): Promise<boolean> {
+export async function openCommandInExternalTerminal(command: string, port?: number, dir?: string): Promise<boolean> {
   const clean = cleanRunnableCommand(command);
   if (!clean) return false;
   terminalError.set("");
   const res = await postAPI<{ opened_external: boolean; command: string; port?: number }>("/api/terminal/run", {
     command: clean,
     mode: "external",
-    port: port && port > 0 ? port : 0
+    port: port && port > 0 ? port : 0,
+    dir: dir || ""
   });
   if (!res.ok) {
     terminalError.set(res.message || "ไม่สามารถเปิดหน้าต่าง Terminal แยกได้");
