@@ -580,6 +580,9 @@ func (e *Executor) runPreparedPlan(ctx context.Context, plan *architect.Executio
 			e.VerifiedFiles[path] = state
 		}
 	}
+	if plan != nil && len(plan.RunCommands) > 0 {
+		report.RunCommands = ValidateRunCommands(wt.Path, plan.RunCommands)
+	}
 	if err = save(); err != nil {
 		return report, err
 	}
@@ -622,6 +625,9 @@ func (e *Executor) Apply(ctx context.Context, cp PlanCheckpoint) (*ExecutionRepo
 	}
 	cp.Report.Applied = true
 	cp.Report.Summary = strings.ReplaceAll(cp.Report.Summary, "Changes are retained in the worktree. Explicit apply is required.", "Verified changes were applied to the workspace.")
+	if cp.Report.Plan != nil && len(cp.Report.Plan.RunCommands) > 0 {
+		cp.Report.RunCommands = ValidateRunCommands(e.Workspace, cp.Report.Plan.RunCommands)
+	}
 	cp.Phase = "applied"
 	if err = SaveCheckpoint(e.Workspace, cp); err != nil {
 		return cp.Report, fmt.Errorf("apply committed; durable receipt retained: %w", err)

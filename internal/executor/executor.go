@@ -68,6 +68,8 @@ type ExecutionReport struct {
 	// Warnings are non-blocking findings for the reviewer, such as tests that may only mirror the
 	// implementation.
 	Warnings []string `json:"warnings,omitempty"`
+	// RunCommands are validated commands against the workspace/worktree.
+	RunCommands []architect.RunCommand `json:"run_commands,omitempty"`
 }
 
 // ProgressEvent describes a real-time progress update during Triad execution.

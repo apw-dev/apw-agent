@@ -305,3 +305,78 @@ func TestOnlyChangesCheckNormalizedFromFileOrAffectedFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePlan_RunCommands(t *testing.T) {
+	t.Run("plan with valid run_commands", func(t *testing.T) {
+		raw := `{
+			"objective": "Build app",
+			"subtasks": [{"id":"1","action":"verify"}],
+			"acceptance_criteria": ["ok"],
+			"run_commands": [
+				{"command": "npm run tauri dev", "purpose": "Run desktop app", "kind": "app"},
+				{"command": "npm run dev", "purpose": "Run dev web", "kind": "dev", "port": 5173, "dir": "web"}
+			]
+		}`
+		plan, err := ParsePlan("task-rc", raw)
+		if err != nil {
+			t.Fatalf("ParsePlan failed: %v", err)
+		}
+		if len(plan.RunCommands) != 2 {
+			t.Fatalf("expected 2 run_commands, got %d", len(plan.RunCommands))
+		}
+		if plan.RunCommands[0].Command != "npm run tauri dev" || plan.RunCommands[0].Kind != "app" {
+			t.Errorf("unexpected command 0: %+v", plan.RunCommands[0])
+		}
+		if plan.RunCommands[1].Port != 5173 || plan.RunCommands[1].Dir != "web" {
+			t.Errorf("unexpected command 1: %+v", plan.RunCommands[1])
+		}
+	})
+
+	t.Run("plan without run_commands still validates", func(t *testing.T) {
+		raw := `{
+			"objective": "Build app",
+			"subtasks": [{"id":"1","action":"verify"}],
+			"acceptance_criteria": ["ok"]
+		}`
+		plan, err := ParsePlan("task-no-rc", raw)
+		if err != nil {
+			t.Fatalf("ParsePlan failed: %v", err)
+		}
+		if len(plan.RunCommands) != 0 {
+			t.Errorf("expected 0 run_commands, got %d", len(plan.RunCommands))
+		}
+	})
+
+	t.Run("malformed entries dropped and normalized not fatal", func(t *testing.T) {
+		raw := `{
+			"objective": "Build app",
+			"subtasks": [{"id":"1","action":"verify"}],
+			"acceptance_criteria": ["ok"],
+			"run_commands": [
+				{"command": "   ", "purpose": "empty cmd", "kind": "dev"},
+				{"command": "npm run dev", "purpose": "  dev server  ", "kind": "UNKNOWN_KIND", "port": 999999},
+				{"command": "npm test", "purpose": "test", "kind": "test", "port": -5},
+				{"command": "npm run build", "purpose": "build", "kind": "build"},
+				{"command": "npm run preview", "purpose": "preview", "kind": "preview"},
+				{"command": "npm run extra", "purpose": "capped out", "kind": "dev"}
+			]
+		}`
+		plan, err := ParsePlan("task-malformed-rc", raw)
+		if err != nil {
+			t.Fatalf("ParsePlan failed: %v", err)
+		}
+		// Empty command dropped, cap at 4
+		if len(plan.RunCommands) != 4 {
+			t.Fatalf("expected 4 run_commands (capped at 4, empty dropped), got %d", len(plan.RunCommands))
+		}
+		// First surviving command: kind normalized to "dev", port 999999 reset to 0, purpose trimmed
+		if plan.RunCommands[0].Command != "npm run dev" || plan.RunCommands[0].Kind != "dev" || plan.RunCommands[0].Port != 0 || plan.RunCommands[0].Purpose != "dev server" {
+			t.Errorf("expected normalized dev entry, got %+v", plan.RunCommands[0])
+		}
+		// Negative port reset to 0
+		if plan.RunCommands[1].Port != 0 {
+			t.Errorf("expected port 0 for negative port, got %d", plan.RunCommands[1].Port)
+		}
+	})
+}
+

@@ -49,6 +49,17 @@ type ExecutionPlan struct {
 	CreatedAt          time.Time         `json:"created_at"`
 	// Ranking is set by APW when several models proposed plans (planning.proposals).
 	Ranking *PlanRanking `json:"ranking,omitempty"`
+	// RunCommands are project commands proposed by the architect to start, build or test the project.
+	RunCommands []RunCommand `json:"run_commands,omitempty"`
+}
+
+// RunCommand describes a command proposed by the architect to start, develop, preview, build, or test.
+type RunCommand struct {
+	Command string `json:"command"`
+	Purpose string `json:"purpose"`
+	Kind    string `json:"kind"` // app|dev|preview|build|test
+	Port    int    `json:"port,omitempty"`
+	Dir     string `json:"dir,omitempty"` // relative, optional
 }
 
 type AcceptanceCheck struct {
@@ -128,6 +139,38 @@ func (p *ExecutionPlan) Validate() error {
 			return errors.New("check must reference an acceptance criterion")
 		}
 	}
+
+	var validCmds []RunCommand
+	for _, rc := range p.RunCommands {
+		cmd := strings.TrimSpace(rc.Command)
+		if cmd == "" {
+			continue
+		}
+		purpose := strings.TrimSpace(rc.Purpose)
+		dir := strings.TrimSpace(rc.Dir)
+		kind := strings.ToLower(strings.TrimSpace(rc.Kind))
+		switch kind {
+		case "app", "dev", "preview", "build", "test":
+		default:
+			kind = "dev"
+		}
+		port := rc.Port
+		if port < 1 || port > 65535 {
+			port = 0
+		}
+		validCmds = append(validCmds, RunCommand{
+			Command: cmd,
+			Purpose: purpose,
+			Kind:    kind,
+			Port:    port,
+			Dir:     dir,
+		})
+		if len(validCmds) == 4 {
+			break
+		}
+	}
+	p.RunCommands = validCmds
+
 	return nil
 }
 
@@ -184,7 +227,8 @@ Rules:
    For EVERY exact value the instruction requires the implementation to use (a default, constant, port, address, error message, route, name or format), add a contains check on the implementation file (not a test file) whose value is that exact text, for example {"criterion":"Host defaults to 127.0.0.1","kind":"contains","file":"conf/conf.go","value":"127.0.0.1"}. Example inputs and outputs given only to illustrate behavior are not required literals; cover them in the tests.
    Plan tests that assert the values stated in the instruction, not values copied from the implementation.
    Prove behavior with tests: plan test changes and use a verification check (for example value "test") for criteria about behavior, and use go_symbol or contains only for names and strings the task requires. Do not substitute a generic build-pass criterion for requested behavior.
-4. Output valid JSON adhering to the ExecutionPlan schema:
+4. Optionally propose up to 4 run_commands a user would run after this change to start/use/build/test the project, using only scripts/tools that will exist after the change; set port only for commands that serve HTTP; for a Tauri app the app command is the Tauri dev command (e.g. "npm run tauri dev"), not the plain Vite dev server; never invent scripts.
+5. Output valid JSON adhering to the ExecutionPlan schema:
 {
   "objective": "...",
   "affected_files": ["..."],
@@ -200,7 +244,14 @@ Rules:
     }
   ],
   "acceptance_criteria": ["..."],
-  "checks": [{"criterion":"...","kind":"contains","file":"relative/path/to/file","value":"expected behavior in source"}]
+  "checks": [{"criterion":"...","kind":"contains","file":"relative/path/to/file","value":"expected behavior in source"}],
+  "run_commands": [
+    {
+      "command": "npm run tauri dev",
+      "purpose": "Run the desktop application in development mode",
+      "kind": "app"
+    }
+  ]
 }
 Respond with ONLY the JSON object, wrapped in a single `+"```json ... ```"+` block.`, ArchitectSystemPrompt, task.Instruction, task.Workspace, codebaseOverview)
 }
