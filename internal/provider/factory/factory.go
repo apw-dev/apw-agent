@@ -58,6 +58,32 @@ func (b *builtinEngineProvider) Ask(ctx context.Context, req core.ModelRequest) 
 			Content: "Offline built-in mode: no model review was performed. Configure an external provider for code findings. Source files supplied: " + strings.Join(extractWorkspaceFiles(req.Prompt), ", ")}, nil
 	}
 
+	if strings.Contains(req.Prompt, "APW_ORCHESTRATOR") {
+		modelName := b.model
+		if modelName == "" {
+			modelName = "APW Engine (Built-in)"
+		}
+		orchObj := map[string]any{
+			"thought": "Offline built-in mode",
+			"focus":   "Checking workspace",
+			"checklist": []map[string]string{
+				{"id": "step-1", "title": "Inspect workspace", "status": "done"},
+			},
+			"action":              "finish",
+			"acceptance_criteria": []string{"builds cleanly"},
+			"summary":             "Offline built-in mode: verified workspace without making edits.",
+		}
+		orchBytes, _ := json.MarshalIndent(orchObj, "", "  ")
+		return &core.ModelResponse{
+			RequestID:     req.RequestID,
+			Provider:      b.Name(),
+			ModelObserved: modelName,
+			Content:       "```json\n" + string(orchBytes) + "\n```",
+			Completed:     true,
+			Timestamp:     time.Now(),
+		}, nil
+	}
+
 	instruction := extractLineValue(req.Prompt, "Instruction:")
 	if instruction == "" {
 		instruction = "ตรวจสอบและวิเคราะห์โปรเจกต์"

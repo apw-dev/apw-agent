@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/svelte";
-import { mapTaskSteps, extractTaskSubagents } from "./lib/stores/tasks";
+import { mapTaskSteps, extractTaskSubagents, extractOrchestratorState } from "./lib/stores/tasks";
 import { detectActiveToken, queryMentionCandidates, parseInstructionSkillPills } from "./lib/stores/search";
 import { workspaceFiles } from "./lib/stores/workspace";
 import { parseUnifiedDiff, tokenizeCodeLines, MAX_HIGHLIGHT_LINES } from "./lib/diff";
@@ -401,6 +401,67 @@ describe("task launch strip (AI run commands vs heuristic fallback)", () => {
       source: "run_command"
     });
 
+    unmount();
+  });
+
+  it("extracts orchestrator focus, checklist, and worker subagents and renders Orchestrator panel", () => {
+    const runningJob: TaskJob = {
+      id: "task-orch-1",
+      instruction: "Add orchestrator support",
+      mode: "execute",
+      status: "patching",
+      report: {
+        orchestrator_mode: "agentic"
+      }
+    };
+    const events = [
+      {
+        seq: 1,
+        stage: "orchestrator_focus",
+        message: "Inspecting auth flow",
+        data: {
+          focus: "Inspecting auth flow",
+          checklist: [
+            { id: "c1", title: "Inspect auth files", status: "done" },
+            { id: "c2", title: "Update token refresh", status: "in_progress" }
+          ]
+        }
+      },
+      {
+        seq: 2,
+        stage: "orchestrator_action",
+        message: "[Turn 2/12] spawn_workers",
+        data: { step_index: 2 }
+      },
+      {
+        seq: 3,
+        stage: "worker_start",
+        message: "[WORKER · start] Auth Researcher (research) — Find refresh callers (worker-research-1)"
+      },
+      {
+        seq: 4,
+        stage: "worker_done",
+        message: "[WORKER · done] Auth Researcher (research) — Found 2 callers (worker-research-1)"
+      }
+    ];
+
+    const state = extractOrchestratorState(runningJob, events);
+    expect(state.active).toBe(true);
+    expect(state.focus).toBe("Inspecting auth flow");
+    expect(state.turnCount).toBe(2);
+    expect(state.checklist).toHaveLength(2);
+
+    const workers = extractTaskSubagents(runningJob, events);
+    expect(workers).toHaveLength(1);
+    expect(workers[0].role).toBe("Auth Researcher");
+    expect(workers[0].status).toBe("done");
+
+    const { unmount } = render(TaskCard, { props: { job: runningJob, events } });
+    const panel = screen.getByTestId("orchestrator-focus-panel");
+    expect(panel).toHaveTextContent("Orchestrator");
+    expect(panel).toHaveTextContent("Inspecting auth flow");
+    expect(panel).toHaveTextContent("1/2");
+    expect(panel).toHaveTextContent("Update token refresh");
     unmount();
   });
 });

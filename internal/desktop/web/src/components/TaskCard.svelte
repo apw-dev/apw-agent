@@ -23,6 +23,7 @@
     mapTaskSteps,
     extractTaskSubagents,
     extractTaskPromptTraces,
+    extractOrchestratorState,
     selectTask,
     applyTaskChanges,
     cancelTaskById,
@@ -52,6 +53,7 @@
   let thinkingExpanded = $state(false);
   let commandsExpanded = $state(false);
   let allAcceptanceExpanded = $state(false);
+  let orchestratorChecklistExpanded = $state(true);
   let busy = $state(false);
   let skillNotice = $state("");
   let copiedCmdKey = $state("");
@@ -72,6 +74,10 @@
   const parsedInstruction = $derived(parseInstructionSkillPills(job.instruction || ""));
   const subagents = $derived(extractTaskSubagents(job, events));
   const runningSubagentsCount = $derived(subagents.filter((s) => s.status === "running").length);
+  const orchestratorState = $derived(extractOrchestratorState(job, events));
+  const orchestratorDoneCount = $derived(
+    orchestratorState.checklist.filter((c) => c.status === "done").length
+  );
   const stepBar = $derived(mapTaskSteps(job, events));
 
   interface LaunchItem {
@@ -527,6 +533,18 @@
       badgeLabel = rawStage === "plan_ready" ? "PLAN READY" : rawStage.startsWith("research") ? "CONTEXT" : "PLAN";
       badgeTone = "plan";
       category = rawStage === "research_skipped" ? "alerts" : "steps";
+    } else if (rawStage.startsWith("orchestrator")) {
+      if (rawStage === "orchestrator_focus") badgeLabel = "FOCUS";
+      else if (rawStage === "orchestrator_review") badgeLabel = "REVIEW GATE";
+      else if (rawStage === "orchestrator_failed") badgeLabel = "ORCH FAIL";
+      else if (rawStage === "orchestrator_action") badgeLabel = "ACTION";
+      else badgeLabel = "ORCHESTRATOR";
+      badgeTone = rawStage === "orchestrator_failed" ? "warn" : rawStage === "orchestrator_review" ? "verify" : "plan";
+      category = rawStage === "orchestrator_failed" ? "alerts" : "steps";
+    } else if (rawStage.startsWith("worker")) {
+      badgeLabel = rawStage === "worker_wave" ? "WORKERS" : rawStage === "worker_start" ? "WORKER ▶" : "WORKER ✓";
+      badgeTone = "agent";
+      category = "subagents";
     } else if (rawStage.startsWith("subagent")) {
       badgeLabel = rawStage === "subagent_wave" ? "WAVE" : rawStage === "subagent_start" ? "AGENT ▶" : "AGENT ✓";
       badgeTone = "agent";
@@ -956,7 +974,72 @@
     {/if}
   {/if}
 
-  {#if checklistItems.length > 0}
+  {#if orchestratorState.active && (orchestratorState.focus || orchestratorState.checklist.length > 0)}
+    <div class="orchestrator-card" data-testid="orchestrator-focus-panel">
+      <div class="orch-hdr">
+        <div class="orch-title-row">
+          <span class="orch-badge mono">Orchestrator</span>
+          {#if orchestratorState.turnCount > 0}
+            <span class="orch-turn mono">{$t(`Turn ${orchestratorState.turnCount}`, `รอบที่ ${orchestratorState.turnCount}`)}</span>
+          {/if}
+          {#if orchestratorState.focus}
+            <span class="orch-focus" class:live={isRunning}>
+              {#if isRunning}
+                <span class="orch-dot" aria-hidden="true"></span>
+              {/if}
+              {orchestratorState.focus}
+            </span>
+          {/if}
+        </div>
+        {#if orchestratorState.checklist.length > 0}
+          <button
+            type="button"
+            class="orch-toggle mono"
+            onclick={() => (orchestratorChecklistExpanded = !orchestratorChecklistExpanded)}
+          >
+            <span>{orchestratorDoneCount}/{orchestratorState.checklist.length}</span>
+            {#if orchestratorChecklistExpanded}
+              <ChevronDown size={12} />
+            {:else}
+              <ChevronRight size={12} />
+            {/if}
+          </button>
+        {/if}
+      </div>
+      {#if orchestratorChecklistExpanded && orchestratorState.checklist.length > 0}
+        <div class="orch-checklist">
+          {#each orchestratorState.checklist as item (item.id)}
+            <div
+              class="chk-row"
+              class:done={item.status === "done"}
+              class:active={item.status === "in_progress"}
+              class:failed={item.status === "failed"}
+            >
+              <span
+                class="chk-icon"
+                class:done={item.status === "done"}
+                class:active={item.status === "in_progress"}
+                class:failed={item.status === "failed"}
+                aria-hidden="true"
+              >
+                {#if item.status === "done"}
+                  ✓
+                {:else if item.status === "failed"}
+                  ✗
+                {:else if item.status === "skipped"}
+                  −
+                {/if}
+              </span>
+              <span class="chk-label selectable">{item.title}</span>
+              <span class="orch-step-status mono">{item.status}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
+
+  {#if checklistItems.length > 0 && orchestratorState.checklist.length === 0}
     <div class="task-checklist-card" data-testid="task-checklist-card">
       {#each checklistItems as item (item.id)}
         <div class="chk-row" class:done={item.status === "done"} class:active={item.status === "active"} class:failed={item.status === "failed"}>
@@ -2273,5 +2356,85 @@
   }
   .launch-btn:hover {
     background: var(--hover);
+  }
+  .orchestrator-card {
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+    border-radius: 10px;
+    background: var(--panel-subtle);
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .orch-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .orch-title-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .orch-badge {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  .orch-turn {
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .orch-focus {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .orch-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: pulse 1.2s ease-in-out infinite;
+    flex: none;
+  }
+  .orch-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--muted);
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-size: 10.5px;
+    flex: none;
+  }
+  .orch-toggle:hover {
+    color: var(--text);
+    border-color: var(--line-strong);
+  }
+  .orch-checklist {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 2px;
+  }
+  .orch-step-status {
+    font-size: 10px;
+    color: var(--faint);
+    flex: none;
   }
 </style>

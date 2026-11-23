@@ -43,6 +43,9 @@ func (e *Executor) Execute(ctx context.Context, instruction, overview string) (*
 	if !surgeon.IsGitRepo(e.Workspace) {
 		return nil, errors.New("preview/execute requires a Git repository with an initial commit")
 	}
+	if e.OrchestratorMode == OrchestratorAgentic && e.Mode != core.ModeVerify {
+		return e.executeOrchestrated(ctx, instruction, overview)
+	}
 	e.emit(ProgressEvent{Stage: "analyzing", Message: "Scanning workspace structure and building AST context..."})
 	if pinned := expandPromptMentions(e.Workspace, instruction, nil); pinned != "" && !strings.Contains(e.ReadContext, pinned) {
 		e.ReadContext += pinned
@@ -524,6 +527,21 @@ func (e *Executor) runPreparedPlan(ctx context.Context, plan *architect.Executio
 			report.Summary += "\nChanges are retained in the worktree. Explicit apply is required."
 		}
 	}
+	if err := e.finalizeReportChanges(ctx, wt, plan, instruction, modified, report, save); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+func (e *Executor) finalizeReportChanges(
+	ctx context.Context,
+	wt *surgeon.Worktree,
+	plan *architect.ExecutionPlan,
+	instruction string,
+	modified []string,
+	report *ExecutionReport,
+	save func() error,
+) error {
 	if report.Warnings = mirrorWarnings(instruction, wt.Path, modified); len(report.Warnings) > 0 {
 		for _, w := range report.Warnings {
 			report.Summary += "\nWarning: " + w
@@ -533,7 +551,7 @@ func (e *Executor) runPreparedPlan(ctx context.Context, plan *architect.Executio
 	if scanErr != nil {
 		report.Passed = false
 		e.Phase = "failed"
-		return report, errors.Join(scanErr, save())
+		return errors.Join(scanErr, save())
 	}
 	allowed := map[string]bool{}
 	for _, path := range modified {
@@ -551,12 +569,12 @@ func (e *Executor) runPreparedPlan(ctx context.Context, plan *architect.Executio
 		if err != nil {
 			report.Passed = false
 			e.Phase = "failed"
-			return report, errors.Join(err, save())
+			return errors.Join(err, save())
 		}
 		if len(unplanned) > 0 {
 			report.Passed = false
 			e.Phase = "failed"
-			return report, errors.Join(fmt.Errorf("unplanned worktree change: %s; refusing to mark task verified", unplanned[0]), save())
+			return errors.Join(fmt.Errorf("unplanned worktree change: %s; refusing to mark task verified", unplanned[0]), save())
 		}
 		if len(ignoredBuildOutput) > 0 {
 			example := filepath.ToSlash(filepath.Clean(ignoredBuildOutput[0]))
@@ -568,14 +586,14 @@ func (e *Executor) runPreparedPlan(ctx context.Context, plan *architect.Executio
 	var err error
 	report.Diff, err = wt.DiffFiles(ctx, modified)
 	if err != nil {
-		return report, errors.Join(err, save())
+		return errors.Join(err, save())
 	}
 	if report.Passed {
 		e.VerifiedFiles = map[string]surgeon.FileState{}
 		for _, path := range modified {
 			state, err := surgeon.StateInRoot(wt.Path, path)
 			if err != nil {
-				return report, err
+				return err
 			}
 			e.VerifiedFiles[path] = state
 		}
@@ -583,10 +601,7 @@ func (e *Executor) runPreparedPlan(ctx context.Context, plan *architect.Executio
 	if plan != nil && len(plan.RunCommands) > 0 {
 		report.RunCommands = ValidateRunCommands(wt.Path, plan.RunCommands)
 	}
-	if err = save(); err != nil {
-		return report, err
-	}
-	return report, nil
+	return save()
 }
 
 func (e *Executor) Apply(ctx context.Context, cp PlanCheckpoint) (*ExecutionReport, error) {

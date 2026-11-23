@@ -59,5 +59,11 @@
     "audit": "model",
     "delegates": 4,
     "route": "auto"
+  },
+  "orchestrator": {
+    "mode": "agentic",
+    "max_turns": 12,
+    "max_workers": 4,
+    "review_gate": true
   }
 }

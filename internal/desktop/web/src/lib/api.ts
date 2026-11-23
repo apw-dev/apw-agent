@@ -139,6 +139,21 @@ export interface AcceptanceCheckReport {
   evidence: string;
 }
 
+export interface OrchestratorStep {
+  id: string;
+  title: string;
+  status: "pending" | "in_progress" | "done" | "failed" | "skipped" | string;
+  detail?: string;
+}
+
+export interface OrchestratorTurnRecord {
+  turn: number;
+  focus?: string;
+  thought?: string;
+  actions: string[];
+  outcome?: string;
+}
+
 export interface TaskReport {
   task_id?: string;
   mode?: string;
@@ -159,6 +174,9 @@ export interface TaskReport {
   applied?: boolean;
   worktree_path?: string;
   run_commands?: RunCommand[];
+  orchestrator_mode?: string;
+  checklist?: OrchestratorStep[];
+  orchestrator_turns?: OrchestratorTurnRecord[];
 }
 
 export interface TaskJob {
@@ -207,6 +225,8 @@ export interface TaskEvent {
   data?: {
     trace?: PromptTrace;
     route_candidates?: RouteCandidateInfo[];
+    focus?: string;
+    checklist?: OrchestratorStep[];
     [key: string]: any;
   };
 }

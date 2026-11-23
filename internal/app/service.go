@@ -83,6 +83,13 @@ func configurePlanning(e *executor.Executor, cfg *config.Config) {
 	if e.SubagentConcurrency == 0 {
 		e.SubagentConcurrency = executor.DefaultSubagentConcurrency
 	}
+	e.OrchestratorMode = cfg.Orchestrator.Mode
+	if e.OrchestratorMode == "" {
+		e.OrchestratorMode = executor.OrchestratorAgentic
+	}
+	e.OrchestratorMaxTurns = cfg.Orchestrator.MaxTurns
+	e.OrchestratorMaxWorkers = cfg.Orchestrator.MaxWorkers
+	e.OrchestratorReviewGate = cfg.Orchestrator.EffectiveReviewGate()
 }
 
 // SessionFileID maps a job owner and conversation id to the id of the session file that holds
@@ -413,11 +420,11 @@ func (s *Service) run(j *store.Job) {
 			switch ev.Stage {
 			case "analyzing", "reviewing", "review_attempt", "review_done", "review_failed", "review_fallback":
 				status = core.StatusAnalyzing
-			case "planning", "replanning", "planning_attempt", "replanning_attempt", "research", "research_attempt", "research_source", "research_done", "proposals", "proposal", "proposal_chosen", "proposal_judge", "plan_ready", "planning_fallback", "research_fallback":
+			case "planning", "replanning", "planning_attempt", "replanning_attempt", "research", "research_attempt", "research_source", "research_done", "proposals", "proposal", "proposal_chosen", "proposal_judge", "plan_ready", "planning_fallback", "research_fallback", "orchestrator_start", "orchestrator_focus", "orchestrator_checklist", "orchestrator_attempt", "orchestrator_done", "orchestrator_failed":
 				status = core.StatusPlanning
-			case "step_start", "step_done", "directive_attempt", "step_directive_fallback", "patch_retry", "subagent_wave", "subagent_start", "subagent_done", "worktree_start", "worktree_ready":
+			case "step_start", "step_done", "directive_attempt", "step_directive_fallback", "patch_retry", "subagent_wave", "subagent_start", "subagent_done", "worktree_start", "worktree_ready", "orchestrator_action", "worker_wave", "worker_start", "worker_done":
 				status = core.StatusPatching
-			case "verifying", "baseline":
+			case "verifying", "baseline", "orchestrator_review":
 				status = core.StatusVerifying
 			case "applying":
 				status = core.StatusApplying

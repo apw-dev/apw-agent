@@ -117,6 +117,27 @@ func followTaskResult(ctx context.Context, backend app.API, job *store.Job, stdo
 				statusChanged = true
 			}
 			fmt.Fprintf(stdout, "[%s] %s\n", event.Stage, event.Message)
+			if event.Stage == "orchestrator_focus" && len(event.Data) > 0 {
+				var payload struct {
+					Checklist []executor.OrchestratorStep `json:"checklist"`
+				}
+				if json.Unmarshal(event.Data, &payload) == nil && len(payload.Checklist) > 0 {
+					doneCount := 0
+					activeTitle := ""
+					for _, item := range payload.Checklist {
+						if item.Status == "done" {
+							doneCount++
+						} else if item.Status == "in_progress" && activeTitle == "" {
+							activeTitle = item.Title
+						}
+					}
+					summary := fmt.Sprintf("  Checklist: %d/%d done", doneCount, len(payload.Checklist))
+					if activeTitle != "" {
+						summary += " · ▶ " + activeTitle
+					}
+					fmt.Fprintln(stdout, summary)
+				}
+			}
 		}
 		// Get returns the full job including the report blob, so only fetch it
 		// when a status change was announced, plus a periodic fallback (and on

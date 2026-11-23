@@ -21,6 +21,9 @@ func TestIsQuestion(t *testing.T) {
 		"Fix the login bug?":                        false,
 		"Add docs that explain how to get the keys": false,
 		"Make the cache TTL configurable":           false,
+		"ทำไม build ไม่ผ่าน":                        false, // error/failure report: agent must act
+		"sqlx feature decimal error":                false, // error report
+		"cargo build failed, why?":                  false, // failure report
 		"README":                                    false,
 		"":                                          false,
 	} {

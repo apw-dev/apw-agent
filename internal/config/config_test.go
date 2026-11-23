@@ -300,9 +300,39 @@ func TestSandboxResearchPlanningConfig(t *testing.T) {
 		"proposals":        `"planning":{"proposals":6}`,
 		"lookup":           `"planning":{"lookup":"sometimes"}`,
 		"approval":         `"approval":"yolo"`,
+		"orch mode":        `"orchestrator":{"mode":"magic"}`,
+		"orch max_turns":   `"orchestrator":{"max_turns":51}`,
+		"orch max_workers": `"orchestrator":{"max_workers":9}`,
 	} {
 		if _, err := Load(writeTempConfig(t, fmt.Sprintf(base, body))); err == nil {
 			t.Fatalf("%s: invalid config accepted", name)
 		}
+	}
+}
+
+func TestOrchestratorConfigDefaultsAndOverrides(t *testing.T) {
+	cfg, err := Load(writeTempConfig(t, `{"providers":{"m":{"type":"mock"}},"roles":{"architect":"m","reflex":"m"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Orchestrator.Mode != "agentic" {
+		t.Errorf("Orchestrator.Mode default = %q, want \"agentic\"", cfg.Orchestrator.Mode)
+	}
+	if cfg.Orchestrator.MaxTurns != 12 {
+		t.Errorf("Orchestrator.MaxTurns default = %d, want 12", cfg.Orchestrator.MaxTurns)
+	}
+	if cfg.Orchestrator.MaxWorkers != 4 {
+		t.Errorf("Orchestrator.MaxWorkers default = %d, want 4", cfg.Orchestrator.MaxWorkers)
+	}
+	if !cfg.Orchestrator.EffectiveReviewGate() {
+		t.Error("Orchestrator.EffectiveReviewGate default = false, want true")
+	}
+
+	cfg2, err := Load(writeTempConfig(t, `{"providers":{"m":{"type":"mock"}},"roles":{"architect":"m","reflex":"m"},"orchestrator":{"mode":"triad","max_turns":20,"max_workers":2,"review_gate":false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.Orchestrator.Mode != "triad" || cfg2.Orchestrator.MaxTurns != 20 || cfg2.Orchestrator.MaxWorkers != 2 || cfg2.Orchestrator.EffectiveReviewGate() {
+		t.Fatalf("unexpected orchestrator overrides: %+v", cfg2.Orchestrator)
 	}
 }

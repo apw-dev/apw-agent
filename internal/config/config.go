@@ -191,6 +191,8 @@ type Config struct {
 	Research ResearchConfig `json:"research,omitzero"`
 	// Planning asks several architect models for plans and ranks them.
 	Planning PlanningConfig `json:"planning,omitzero"`
+	// Orchestrator selects and bounds the Antigravity-style coordinator loop.
+	Orchestrator OrchestratorConfig `json:"orchestrator,omitzero"`
 	// Channels configures external messaging gateways such as Telegram.
 	Channels ChannelsConfig `json:"channels,omitzero"`
 	// Approval is the interactive CLI's default mode for free-text requests: "ask" (default) runs
@@ -238,6 +240,22 @@ type PlanningConfig struct {
 	// Route answers a plain question (one with a question word and no request to change anything)
 	// from the source in one read-only call instead of planning edits: "auto" (default) or "off".
 	Route string `json:"route,omitempty"`
+}
+
+// OrchestratorConfig controls the Antigravity-style agentic coordinator loop and specialist workers.
+type OrchestratorConfig struct {
+	Mode       string `json:"mode,omitempty"`        // "agentic" (default) or "triad"
+	MaxTurns   int    `json:"max_turns,omitempty"`   // default 12
+	MaxWorkers int    `json:"max_workers,omitempty"` // default 4
+	ReviewGate *bool  `json:"review_gate,omitempty"` // default true
+}
+
+// EffectiveReviewGate reports whether the orchestrator requires verification and acceptance review before finishing.
+func (o OrchestratorConfig) EffectiveReviewGate() bool {
+	if o.ReviewGate == nil {
+		return true
+	}
+	return *o.ReviewGate
 }
 
 // VerifyConfig overrides the detected verification pipeline. It is how a project in
@@ -462,6 +480,15 @@ func (c *Config) applyDefaults() {
 	if c.Budget.TaskTimeoutSec <= 0 {
 		c.Budget.TaskTimeoutSec = 600
 	}
+	if strings.TrimSpace(c.Orchestrator.Mode) == "" {
+		c.Orchestrator.Mode = "agentic"
+	}
+	if c.Orchestrator.MaxTurns <= 0 {
+		c.Orchestrator.MaxTurns = 12
+	}
+	if c.Orchestrator.MaxWorkers <= 0 {
+		c.Orchestrator.MaxWorkers = 4
+	}
 	for k, p := range c.Providers {
 		if p.TimeoutSec <= 0 {
 			p.TimeoutSec = 120
@@ -551,6 +578,17 @@ func (c *Config) Validate() error {
 	}
 	if c.Planning.Proposals < 0 || c.Planning.Proposals > 5 {
 		return errors.New("config: planning.proposals must be between 0 and 5")
+	}
+	switch c.Orchestrator.Mode {
+	case "", "agentic", "triad":
+	default:
+		return fmt.Errorf("config: orchestrator.mode %q must be agentic or triad", c.Orchestrator.Mode)
+	}
+	if c.Orchestrator.MaxTurns < 0 || c.Orchestrator.MaxTurns > 50 {
+		return errors.New("config: orchestrator.max_turns must be between 0 and 50")
+	}
+	if c.Orchestrator.MaxWorkers < 0 || c.Orchestrator.MaxWorkers > 8 {
+		return errors.New("config: orchestrator.max_workers must be between 0 and 8")
 	}
 	for _, uid := range c.Channels.Telegram.AllowUsers {
 		if uid <= 0 {

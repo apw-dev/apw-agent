@@ -599,12 +599,17 @@ export function deriveBoardForActiveTask(
     }
   }
 
-  if (events.length > 0) {
+  if (events.length > 0 || job.report?.orchestrator_turns?.length || job.report?.subagents?.length) {
     const diffPool =
       board.structural_diff.length > 0
         ? board.structural_diff
         : [{ file: "internal/desktop/server.go", start_line: 1 }];
-    const eventNotes: BoardTraceNote[] = events.slice(-4).map((ev, i) => {
+    const workerEvents = events.filter((ev) => {
+      const stg = (ev.stage || "").toLowerCase();
+      return stg.startsWith("worker_") || stg.startsWith("orchestrator_");
+    });
+    const sourceEvents = workerEvents.length > 0 ? workerEvents.slice(-5) : events.slice(-4);
+    const eventNotes: BoardTraceNote[] = sourceEvents.map((ev, i) => {
       const target = diffPool[i % diffPool.length];
       return {
         id: `task-trace-${ev.seq || i}`,
@@ -616,6 +621,18 @@ export function deriveBoardForActiveTask(
         timestamp: `Seq #${ev.seq}`
       };
     });
+    for (const sub of job.report?.subagents || []) {
+      const file = sub.target_file || diffPool[0].file;
+      eventNotes.push({
+        id: `task-worker-${sub.id}`,
+        stage: `worker_${sub.action || "agent"}`,
+        title: `Worker [${sub.role}] (${sub.status})`,
+        summary: sub.detail || sub.role,
+        file,
+        line: 1,
+        timestamp: sub.id
+      });
+    }
     board.diagram.trace_notes = [...eventNotes, ...board.diagram.trace_notes.slice(0, 2)];
   }
 

@@ -42,6 +42,29 @@ type SubagentReport struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
+// Orchestrator mode constants. Zero value on Executor keeps legacy Triad execution.
+const (
+	OrchestratorTriad   = "triad"
+	OrchestratorAgentic = "agentic"
+)
+
+// OrchestratorStep represents one item in the Coordinator's live checklist.
+type OrchestratorStep struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"` // "pending", "in_progress", "done", "failed", "skipped"
+	Detail string `json:"detail,omitempty"`
+}
+
+// OrchestratorTurnRecord captures one reasoning/action turn of the Agentic Coordinator.
+type OrchestratorTurnRecord struct {
+	Turn    int      `json:"turn"`
+	Focus   string   `json:"focus,omitempty"`
+	Thought string   `json:"thought,omitempty"`
+	Actions []string `json:"actions"`
+	Outcome string   `json:"outcome,omitempty"`
+}
+
 // ExecutionReport summarizes the full Triad loop (Architect -> Surgeon -> Reflex).
 type ExecutionReport struct {
 	TaskID         string                     `json:"task_id"`
@@ -70,6 +93,12 @@ type ExecutionReport struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// RunCommands are validated commands against the workspace/worktree.
 	RunCommands []architect.RunCommand `json:"run_commands,omitempty"`
+	// OrchestratorMode records the engine that ran the task when orchestrated ("agentic").
+	OrchestratorMode string `json:"orchestrator_mode,omitempty"`
+	// Checklist records the final live checklist produced by the Agentic Coordinator.
+	Checklist []OrchestratorStep `json:"checklist,omitempty"`
+	// OrchestratorTurns records each decision turn made by the Agentic Coordinator.
+	OrchestratorTurns []OrchestratorTurnRecord `json:"orchestrator_turns,omitempty"`
 }
 
 // ProgressEvent describes a real-time progress update during Triad execution.
@@ -83,6 +112,8 @@ type ProgressEvent struct {
 	Passed          bool                      `json:"passed,omitempty"`
 	Trace           *core.PromptTrace         `json:"trace,omitempty"`
 	RouteCandidates []core.RouteCandidateInfo `json:"route_candidates,omitempty"`
+	Focus           string                    `json:"focus,omitempty"`
+	Checklist       []OrchestratorStep        `json:"checklist,omitempty"`
 }
 
 // ProgressCallback receives live progress events as each Triad phase runs.
@@ -154,9 +185,14 @@ type Executor struct {
 	DelegateBudget int
 	// DelegateTimeout bounds one subagent model request (default 60s).
 	DelegateTimeout time.Duration
-	delegateMu      sync.Mutex
-	delegatesUsed   int
-	delegateSeq     int
+	// OrchestratorMode selects "agentic" (Antigravity-style coordinator) or "triad"/"" (legacy).
+	OrchestratorMode       string
+	OrchestratorMaxTurns   int
+	OrchestratorMaxWorkers int
+	OrchestratorReviewGate bool
+	delegateMu             sync.Mutex
+	delegatesUsed          int
+	delegateSeq            int
 	// workRoot is the running plan's worktree, where delegated subagents read.
 	workRoot    string
 	Subagents   []SubagentReport

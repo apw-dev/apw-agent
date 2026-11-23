@@ -184,6 +184,7 @@ func TestExecuteRequiresExplicitApplyAndProtectsConcurrentEdits(t *testing.T) {
 	for _, conflict := range []bool{false, true} {
 		cfg := appConfig(t)
 		cfg.Policy.Trusted = true
+		cfg.Orchestrator.Mode = executor.OrchestratorTriad
 		if err := os.WriteFile(filepath.Join(cfg.Workspace, "go.mod"), []byte("module example.com/app\n\ngo 1.24\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -456,5 +457,64 @@ func TestPlaceholderModelIsRefusedWithGuidance(t *testing.T) {
 	cfg.Roles.Architect, cfg.Roles.Reflex = "agy:gemini-3.8-flash-high", "agy:gemini-3.8-flash-high"
 	if err := noModelError(cfg); err != nil {
 		t.Fatalf("connected roles refused: %v", err)
+	}
+}
+
+func TestOrchestratorAgenticEndToEnd(t *testing.T) {
+	cfg := appConfig(t)
+	cfg.Policy.Trusted = true
+	if err := os.WriteFile(filepath.Join(cfg.Workspace, "go.mod"), []byte("module example.com/orch\n\ngo 1.24\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init"}, {"config", "user.name", "Test"}, {"config", "user.email", "test@example.com"}, {"config", "commit.gpgsign", "false"}, {"config", "core.autocrlf", "false"}, {"add", "."}, {"commit", "-m", "fixture"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = cfg.Workspace
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git: %s %v", out, err)
+		}
+	}
+	factory := func(cfg *config.Config) (*executor.Executor, func(), error) {
+		p := mock.New(
+			`{"thought":"Inspect main.go first","focus":"Inspecting Greet implementation","checklist":[{"id":"c1","title":"Inspect main.go","status":"in_progress"},{"id":"c2","title":"Update Greet return value","status":"pending"},{"id":"c3","title":"Verify and review","status":"pending"}],"action":"lookup","lookup":{"read":[{"file":"main.go","start":1,"end":20}]}}`,
+			`{"thought":"Spawn coder worker to update main.go","focus":"Updating Greet return value","checklist":[{"id":"c1","title":"Inspect main.go","status":"done"},{"id":"c2","title":"Update Greet return value","status":"in_progress"},{"id":"c3","title":"Verify and review","status":"pending"}],"action":"spawn_workers","workers":[{"role":"coder","name":"Go Coder","goal":"Change Greet to return hello","target_files":["main.go"]}]}`,
+			`{"old_content":"return \"hi\"","new_content":"return \"hello\""}`,
+			`{"thought":"Verify build","focus":"Running verification pipeline","checklist":[{"id":"c1","title":"Inspect main.go","status":"done"},{"id":"c2","title":"Update Greet return value","status":"done"},{"id":"c3","title":"Verify and review","status":"in_progress"}],"action":"verify"}`,
+			`{"thought":"Review diff","focus":"Reviewing changes","action":"review"}`,
+			`LGTM: Greet returns "hello" cleanly without issues.`,
+			`{"thought":"All checks passed","focus":"Completed","checklist":[{"id":"c1","title":"Inspect main.go","status":"done"},{"id":"c2","title":"Update Greet return value","status":"done"},{"id":"c3","title":"Verify and review","status":"done"}],"action":"finish","objective":"Update Greet to return hello","acceptance_criteria":["Greet returns hello"],"checks":[{"criterion":"Greet returns hello","kind":"contains","file":"main.go","value":"return \"hello\""}],"summary":"Updated Greet() to return hello."}`,
+		)
+		return executor.New(cfg.Workspace, p, p, "test", "test", 1), func() {}, nil
+	}
+	s, err := Open(context.Background(), cfg, factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	job, err := s.Submit(context.Background(), "local", Request{RequestID: "orch-e2e", Instruction: "Change Greet to return hello", Mode: core.ModeExecute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job = awaitStatus(t, s, job.ID, "local", core.StatusReady)
+	var report executor.ExecutionReport
+	if err := json.Unmarshal(job.Report, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.OrchestratorMode != executor.OrchestratorAgentic {
+		t.Fatalf("OrchestratorMode = %q, want %q", report.OrchestratorMode, executor.OrchestratorAgentic)
+	}
+	if len(report.Checklist) != 3 || report.Checklist[2].Status != "done" {
+		t.Fatalf("unexpected checklist: %+v", report.Checklist)
+	}
+	if len(report.OrchestratorTurns) != 5 {
+		t.Fatalf("OrchestratorTurns = %d, want 5", len(report.OrchestratorTurns))
+	}
+	if _, err := s.Apply(context.Background(), job.ID, "local"); err != nil {
+		t.Fatal(err)
+	}
+	awaitStatus(t, s, job.ID, "local", core.StatusSucceeded)
+	actual, _ := os.ReadFile(filepath.Join(cfg.Workspace, "main.go"))
+	if !strings.Contains(string(actual), `return "hello"`) {
+		t.Fatalf("expected main.go to contain hello, got:\n%s", actual)
 	}
 }

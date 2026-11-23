@@ -9,7 +9,8 @@ import {
   type ExecutionPlan,
   type SubagentReport,
   type PromptTrace,
-  type RouteCandidateInfo
+  type RouteCandidateInfo,
+  type OrchestratorStep
 } from "../api";
 import { workspaceStatus } from "./workspace";
 import {
@@ -74,10 +75,21 @@ export function mapTaskSteps(job: TaskJob, events: TaskEvent[] = []): StepBarSta
   const mode = (job.mode || "execute").toLowerCase();
   const stagesSeen = new Set(events.map((e) => (e.stage || "").toLowerCase()));
   // Progress event stages as app.Service records them (planning, step_start, verifying, ...).
-  const hasPlan = Boolean(job.report?.plan) || stagesSeen.has("planning");
-  const hasSteps = Boolean(job.report?.steps?.length) || stagesSeen.has("step_start");
+  const hasPlan =
+    Boolean(job.report?.plan) ||
+    stagesSeen.has("planning") ||
+    stagesSeen.has("orchestrator_start") ||
+    stagesSeen.has("orchestrator_focus");
+  const hasSteps =
+    Boolean(job.report?.steps?.length) ||
+    stagesSeen.has("step_start") ||
+    stagesSeen.has("worker_start") ||
+    stagesSeen.has("orchestrator_action");
   const hasVerify =
-    Boolean(job.report?.reflex_attempts?.length) || stagesSeen.has("verifying") || stagesSeen.has("baseline");
+    Boolean(job.report?.reflex_attempts?.length) ||
+    stagesSeen.has("verifying") ||
+    stagesSeen.has("baseline") ||
+    stagesSeen.has("orchestrator_review");
 
   if (st === "succeeded") {
     return {
@@ -166,10 +178,39 @@ export function extractTaskSubagents(job: TaskJob | null | undefined, events: Ta
   }
 
   const eventPattern = /^\[SUBAGENT\s*·\s*(start|done|failed|create|patch|read)\]\s*(.+?)\s*—\s*([^\s(]+)(?:\s*\(([^)]+)\))?$/i;
+  const workerPattern = /^\[WORKER\s*·\s*(start|done|failed)\]\s*(.+?)\s*\((research|coder|reviewer)\)\s*—\s*(.+?)\s*\((worker-[^)]+)\)$/i;
 
   for (const ev of events) {
     const stg = (ev.stage || "").toLowerCase();
     const msg = (ev.message || "").trim();
+    if (stg === "worker_start" || stg === "worker_done") {
+      const wm = workerPattern.exec(msg);
+      if (wm) {
+        const rawStatus = wm[1].toLowerCase();
+        const roleName = wm[2].trim();
+        const workerKind = wm[3].toLowerCase();
+        const detail = wm[4].trim();
+        const workerId = wm[5].trim();
+        const prev = byId.get(workerId);
+        let status: "running" | "done" | "failed" = "running";
+        if (rawStatus === "done" || (stg === "worker_done" && rawStatus !== "failed")) {
+          status = "done";
+        } else if (rawStatus === "failed") {
+          status = "failed";
+        } else if (prev?.status === "done" || prev?.status === "failed") {
+          status = prev.status as "done" | "failed";
+        }
+        byId.set(workerId, {
+          id: workerId,
+          role: roleName,
+          action: prev?.action || workerKind,
+          target_file: prev?.target_file,
+          status,
+          detail: detail || prev?.detail
+        });
+      }
+      continue;
+    }
     if (stg === "subagent_start" || stg === "subagent_done" || (stg === "step_start" && msg.startsWith("[SUBAGENT"))) {
       const m = eventPattern.exec(msg);
       if (m) {
@@ -211,6 +252,60 @@ export function extractTaskSubagents(job: TaskJob | null | undefined, events: Ta
     }
   }
   return list;
+}
+
+export interface OrchestratorState {
+  active: boolean;
+  mode: string;
+  focus: string;
+  checklist: OrchestratorStep[];
+  turnCount: number;
+}
+
+/**
+ * Extracts live or persisted Antigravity-style Orchestrator state (focus, dynamic checklist,
+ * and turn count) from the task report and streaming progress events.
+ */
+export function extractOrchestratorState(
+  job: TaskJob | null | undefined,
+  events: TaskEvent[] = []
+): OrchestratorState {
+  if (!job) {
+    return { active: false, mode: "", focus: "", checklist: [], turnCount: 0 };
+  }
+  let mode = job.report?.orchestrator_mode || "";
+  let focus = "";
+  let checklist: OrchestratorStep[] = job.report?.checklist ? [...job.report.checklist] : [];
+  let turnCount = job.report?.orchestrator_turns?.length || 0;
+
+  if (job.report?.orchestrator_turns?.length) {
+    const lastTurn = job.report.orchestrator_turns[job.report.orchestrator_turns.length - 1];
+    if (lastTurn?.focus) {
+      focus = lastTurn.focus;
+    }
+  }
+
+  for (const ev of events) {
+    const stg = (ev.stage || "").toLowerCase();
+    if (stg.startsWith("orchestrator_") || stg.startsWith("worker_")) {
+      if (!mode) mode = "agentic";
+    }
+    if (stg === "orchestrator_action") {
+      turnCount = Math.max(turnCount, Number(ev.data?.step_index || 0));
+    }
+    const evFocus = typeof ev.data?.focus === "string" ? ev.data.focus.trim() : "";
+    if (evFocus) {
+      focus = evFocus;
+    } else if (stg === "orchestrator_focus" && ev.message) {
+      focus = ev.message.trim();
+    }
+    if (Array.isArray(ev.data?.checklist) && ev.data.checklist.length > 0) {
+      checklist = ev.data.checklist;
+    }
+  }
+
+  const active = Boolean(mode === "agentic" || focus || checklist.length > 0 || turnCount > 0);
+  return { active, mode, focus, checklist, turnCount };
 }
 
 /**

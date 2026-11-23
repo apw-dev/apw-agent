@@ -1,0 +1,339 @@
+package executor
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apiwat/apw-agent/internal/provider/mock"
+)
+
+type routedOrchestratorProvider struct {
+	mu       sync.Mutex
+	handler  func(req core.ModelRequest) (string, error)
+	requests []core.ModelRequest
+}
+
+func (p *routedOrchestratorProvider) Name() string { return "routed-mock" }
+func (p *routedOrchestratorProvider) Close() error { return nil }
+func (p *routedOrchestratorProvider) Ask(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	p.requests = append(p.requests, req)
+	p.mu.Unlock()
+
+	content, err := p.handler(req)
+	if err != nil {
+		return nil, err
+	}
+	return &core.ModelResponse{
+		RequestID:     req.RequestID,
+		Provider:      p.Name(),
+		ModelObserved: req.Model,
+		Content:       content,
+		Completed:     true,
+		Timestamp:     time.Now(),
+	}, nil
+}
+
+func setupOrchestratorRepo(t *testing.T) string {
+	t.Helper()
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/orch\n\ngo 1.24\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := "package main\n\nfunc Greet() string {\n\treturn \"hi\"\n}\n\nfunc main() {}\n"
+	if err := os.WriteFile(filepath.Join(ws, "main.go"), []byte(mainSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	helperSrc := "package main\n\nfunc Helper() string {\n\treturn \"old\"\n}\n"
+	if err := os.WriteFile(filepath.Join(ws, "helper.go"), []byte(helperSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	initExecutorRepo(t, ws)
+	return ws
+}
+
+func TestOrchestrator_MultiTurnWorkersAndVerifyFinish(t *testing.T) {
+	ws := setupOrchestratorRepo(t)
+
+	var mu sync.Mutex
+	orchTurn := 0
+	prov := &routedOrchestratorProvider{
+		handler: func(req core.ModelRequest) (string, error) {
+			switch {
+			case strings.Contains(req.Prompt, "read-only Code Investigator subagent"):
+				return `{"summary":"main.go:3 defines Greet(), helper.go:3 defines Helper()"}`, nil
+			case strings.Contains(req.Prompt, "Provide surgical patch for main.go"):
+				return `{"old_content":"return \"hi\"","new_content":"return \"hello\""}`, nil
+			case strings.Contains(req.Prompt, "Provide surgical patch for helper.go"):
+				return `{"old_content":"return \"old\"","new_content":"return \"new\""}`, nil
+			case strings.Contains(req.Prompt, "reviewer subagent"):
+				return "LGTM: Greet and Helper updated cleanly with no regressions.", nil
+			case strings.Contains(req.Prompt, "APW_ORCHESTRATOR"):
+				mu.Lock()
+				orchTurn++
+				turn := orchTurn
+				mu.Unlock()
+				switch turn {
+				case 1:
+					return `{"thought":"Find relevant files","focus":"Inspecting repository files","checklist":[{"id":"c1","title":"Inspect files","status":"in_progress"},{"id":"c2","title":"Update functions","status":"pending"},{"id":"c3","title":"Verify and review","status":"pending"}],"action":"lookup","lookup":{"glob":["*.go"],"read":[{"file":"main.go","start":1,"end":20}]}}`, nil
+				case 2:
+					return `{"thought":"Run research and disjoint coder workers in parallel","focus":"Updating Greet and Helper in parallel","checklist":[{"id":"c1","title":"Inspect files","status":"done"},{"id":"c2","title":"Update functions","status":"in_progress"},{"id":"c3","title":"Verify and review","status":"pending"}],"action":"spawn_workers","workers":[{"role":"research","name":"Code Investigator","goal":"Check Greet and Helper call sites"},{"role":"coder","name":"Main Coder","goal":"Change Greet to return hello","target_files":["main.go"]},{"role":"coder","name":"Helper Coder","goal":"Change Helper to return new","target_files":["helper.go"]}]}`, nil
+				case 3:
+					return `{"thought":"Run Go verification","focus":"Verifying build and tests","checklist":[{"id":"c1","title":"Inspect files","status":"done"},{"id":"c2","title":"Update functions","status":"done"},{"id":"c3","title":"Verify and review","status":"in_progress"}],"action":"verify"}`, nil
+				case 4:
+					return `{"thought":"Run review gate","focus":"Reviewing changes","action":"review"}`, nil
+				default:
+					return `{"thought":"Ready to finish","focus":"Task complete","checklist":[{"id":"c1","title":"Inspect files","status":"done"},{"id":"c2","title":"Update functions","status":"done"},{"id":"c3","title":"Verify and review","status":"done"}],"action":"finish","objective":"Update Greet and Helper","acceptance_criteria":["Greet returns hello","Helper returns new"],"checks":[{"criterion":"Greet returns hello","kind":"contains","file":"main.go","value":"return \"hello\""},{"criterion":"Helper returns new","kind":"contains","file":"helper.go","value":"return \"new\""}],"summary":"Updated Greet and Helper cleanly."}`, nil
+				}
+			default:
+				return "", context.Canceled
+			}
+		},
+	}
+
+	ex := New(ws, prov, prov, "mock-arch", "mock-reflex", 1)
+	ex.Trusted = true
+	ex.OrchestratorMode = OrchestratorAgentic
+	ex.OrchestratorMaxTurns = 8
+	ex.OrchestratorMaxWorkers = 4
+	ex.OrchestratorReviewGate = true
+
+	var stages []string
+	var focusEvents []ProgressEvent
+	ex.OnProgress = func(ev ProgressEvent) {
+		stages = append(stages, ev.Stage)
+		if ev.Stage == "orchestrator_focus" {
+			focusEvents = append(focusEvents, ev)
+		}
+	}
+
+	report, err := ex.Execute(context.Background(), "Update Greet and Helper", "")
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if !report.Passed {
+		t.Fatalf("expected report.Passed = true, summary:\n%s", report.Summary)
+	}
+	if report.OrchestratorMode != OrchestratorAgentic {
+		t.Fatalf("OrchestratorMode = %q, want %q", report.OrchestratorMode, OrchestratorAgentic)
+	}
+	if len(report.OrchestratorTurns) != 5 {
+		t.Fatalf("OrchestratorTurns = %d, want 5", len(report.OrchestratorTurns))
+	}
+	if len(report.Checklist) != 3 || report.Checklist[2].Status != "done" {
+		t.Fatalf("unexpected final checklist: %+v", report.Checklist)
+	}
+	if len(report.Subagents) != 3 {
+		t.Fatalf("expected 3 worker Subagents recorded, got %d: %+v", len(report.Subagents), report.Subagents)
+	}
+	if len(focusEvents) < 4 {
+		t.Fatalf("expected >=4 orchestrator_focus events, got %d", len(focusEvents))
+	}
+	if !strings.Contains(report.Diff, `return "hello"`) || !strings.Contains(report.Diff, `return "new"`) {
+		t.Fatalf("unexpected diff:\n%s", report.Diff)
+	}
+
+	applyPreparedTest(t, ex, report)
+	gotMain, _ := os.ReadFile(filepath.Join(ws, "main.go"))
+	gotHelper, _ := os.ReadFile(filepath.Join(ws, "helper.go"))
+	if !strings.Contains(string(gotMain), `return "hello"`) || !strings.Contains(string(gotHelper), `return "new"`) {
+		t.Fatalf("Apply did not persist changes:\nmain:\n%s\nhelper:\n%s", gotMain, gotHelper)
+	}
+}
+
+func TestOrchestrator_FinishVerificationGateLoopsBackOnFailure(t *testing.T) {
+	ws := setupOrchestratorRepo(t)
+
+	var seenDiagFeedback bool
+	orchTurn := 0
+	prov := &routedOrchestratorProvider{
+		handler: func(req core.ModelRequest) (string, error) {
+			if strings.Contains(req.Prompt, "APW_ORCHESTRATOR") {
+				orchTurn++
+				switch orchTurn {
+				case 1:
+					return `{"thought":"Introduce broken identifier","focus":"Editing main.go","checklist":[{"id":"c1","title":"Edit main.go","status":"in_progress"}],"action":"edit","edit":{"target_file":"main.go","old_content":"return \"hi\"","new_content":"return brokenSymbol"}}`, nil
+				case 2:
+					return `{"thought":"Try finishing early","focus":"Finishing","checklist":[{"id":"c1","title":"Edit main.go","status":"done"}],"action":"finish","summary":"Done prematurely"}`, nil
+				case 3:
+					if strings.Contains(req.Prompt, "finish rejected: verification failed") {
+						seenDiagFeedback = true
+					}
+					return `{"thought":"Fix brokenSymbol after verification gate rejected finish","focus":"Fixing compile error","checklist":[{"id":"c1","title":"Fix compile error","status":"in_progress"}],"action":"edit","edit":{"target_file":"main.go","old_content":"return brokenSymbol","new_content":"return \"fixed\""}}`, nil
+				default:
+					return `{"thought":"Finish after fix","focus":"Done","checklist":[{"id":"c1","title":"Fix compile error","status":"done"}],"action":"finish","acceptance_criteria":["builds cleanly"],"summary":"Fixed compile error and verified."}`, nil
+				}
+			}
+			return `{"old_content":"return brokenSymbol","new_content":"return brokenSymbol"}`, nil
+		},
+	}
+
+	ex := New(ws, prov, prov, "mock-arch", "mock-reflex", 0) // MaxRetries=0 so finish gate loops back to Coordinator
+	ex.Trusted = true
+	ex.OrchestratorMode = OrchestratorAgentic
+	ex.OrchestratorMaxTurns = 6
+	ex.OrchestratorReviewGate = false
+
+	report, err := ex.Execute(context.Background(), "Change Greet to return fixed", "")
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if !seenDiagFeedback {
+		t.Fatal("expected Coordinator turn 3 prompt to include verification failure diagnostics after finish rejection")
+	}
+	if !report.Passed {
+		t.Fatalf("expected report.Passed = true after self-correction, summary:\n%s", report.Summary)
+	}
+	if len(report.ReflexAttempts) < 2 {
+		t.Fatalf("expected >= 2 reflex attempts (rejected finish + passing finish), got %d", len(report.ReflexAttempts))
+	}
+	if !strings.Contains(report.Diff, `return "fixed"`) {
+		t.Fatalf("expected diff to contain fixed return, got:\n%s", report.Diff)
+	}
+}
+
+func TestOrchestrator_OverlappingCodersSerialized(t *testing.T) {
+	ws := setupOrchestratorRepo(t)
+
+	orchTurn := 0
+	prov := &routedOrchestratorProvider{
+		handler: func(req core.ModelRequest) (string, error) {
+			if strings.Contains(req.Prompt, "APW_ORCHESTRATOR") {
+				orchTurn++
+				if orchTurn == 1 {
+					return `{"focus":"Running overlapping coders","action":"spawn_workers","workers":[{"role":"coder","name":"Coder A","goal":"Change hi to stepA","target_files":["main.go"]},{"role":"coder","name":"Coder B","goal":"Change stepA to stepB","target_files":["main.go"]}]}`, nil
+				}
+				return `{"focus":"Done","action":"finish","acceptance_criteria":["builds cleanly"],"summary":"Both overlapping coders ran sequentially."}`, nil
+			}
+			if strings.Contains(req.Prompt, "Worker Role: Coder A") {
+				return `{"old_content":"return \"hi\"","new_content":"return \"stepA\""}`, nil
+			}
+			if strings.Contains(req.Prompt, "Worker Role: Coder B") {
+				if !strings.Contains(req.Prompt, `return "stepA"`) {
+					t.Errorf("Coder B did not observe Coder A's serialized edit in main.go:\n%s", req.Prompt)
+				}
+				return `{"old_content":"return \"stepA\"","new_content":"return \"stepB\""}`, nil
+			}
+			return "", context.Canceled
+		},
+	}
+
+	ex := New(ws, prov, prov, "mock-arch", "mock-reflex", 1)
+	ex.Trusted = true
+	ex.OrchestratorMode = OrchestratorAgentic
+	ex.OrchestratorMaxTurns = 4
+	ex.OrchestratorMaxWorkers = 4
+
+	report, err := ex.Execute(context.Background(), "Chain two edits on main.go", "")
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if !report.Passed {
+		t.Fatalf("expected report.Passed = true, got false:\n%s", report.Summary)
+	}
+	if !strings.Contains(report.Diff, `return "stepB"`) {
+		t.Fatalf("expected final diff to contain stepB, got:\n%s", report.Diff)
+	}
+}
+
+func TestOrchestrator_MalformedJSONRetry(t *testing.T) {
+	ws := setupOrchestratorRepo(t)
+
+	mp := mock.New(
+		"not valid json at all",
+		`{"focus":"Recovered","action":"finish","acceptance_criteria":["builds cleanly"],"summary":"Recovered after invalid JSON."}`,
+	)
+	ex := New(ws, mp, mp, "mock-arch", "mock-reflex", 1)
+	ex.Trusted = true
+	ex.OrchestratorMode = OrchestratorAgentic
+	ex.OrchestratorMaxTurns = 3
+
+	report, err := ex.Execute(context.Background(), "Check project", "")
+	if err != nil {
+		t.Fatalf("Execute failed after malformed JSON retry: %v", err)
+	}
+	if !report.Passed {
+		t.Fatalf("expected report.Passed = true")
+	}
+	if len(mp.Requests) != 2 {
+		t.Fatalf("expected 2 requests (initial + 1 retry), got %d", len(mp.Requests))
+	}
+	if !strings.Contains(mp.Requests[1].Prompt, "INVALID JSON") {
+		t.Fatalf("expected retry prompt to include INVALID JSON feedback")
+	}
+}
+
+func TestOrchestrator_PreviewAndUnverifiedSkipCommands(t *testing.T) {
+	for _, mode := range []core.TaskMode{core.ModePreview, core.ModeUnverified} {
+		t.Run(string(mode), func(t *testing.T) {
+			ws := setupOrchestratorRepo(t)
+			mp := mock.New(
+				`{"focus":"Creating note","action":"create","create":{"target_file":"NOTE.md","file_content":"# Note\n"}}`,
+				`{"focus":"Verifying skipped","action":"verify"}`,
+				`{"focus":"Done","action":"finish","acceptance_criteria":["NOTE.md exists"],"checks":[{"criterion":"NOTE.md exists","kind":"file_exists","file":"NOTE.md"}],"summary":"Created NOTE.md."}`,
+			)
+			ex := New(ws, mp, mp, "mock-arch", "mock-reflex", 1)
+			ex.Trusted = false // preview and unverified must work without trust
+			ex.Mode = mode
+			ex.OrchestratorMode = OrchestratorAgentic
+			ex.OrchestratorMaxTurns = 5
+
+			report, err := ex.Execute(context.Background(), "Create NOTE.md", "")
+			if err != nil {
+				t.Fatalf("Execute (%s) failed: %v", mode, err)
+			}
+			if len(report.ReflexAttempts) != 0 {
+				t.Fatalf("%s ran %d reflex attempts, expected 0", mode, len(report.ReflexAttempts))
+			}
+			if !strings.Contains(report.Diff, "# Note") {
+				t.Fatalf("%s missing diff:\n%s", mode, report.Diff)
+			}
+			if mode == core.ModeUnverified {
+				if !report.Unverified || !report.Passed {
+					t.Fatalf("unverified report = %+v, want Unverified=true Passed=true", report)
+				}
+			} else if ex.Phase != "preview" {
+				t.Fatalf("preview Phase = %q, want preview", ex.Phase)
+			}
+		})
+	}
+}
+
+func TestOrchestrator_ProtectedPathRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		resp string
+	}{
+		{
+			name: "edit .env",
+			resp: `{"focus":"Editing secret","action":"edit","edit":{"target_file":".env","old_content":"A=1","new_content":"A=2"}}`,
+		},
+		{
+			name: "worker .git/config",
+			resp: `{"focus":"Editing git","action":"spawn_workers","workers":[{"role":"coder","name":"Sneaky","goal":"Touch git","target_files":[".git/config"]}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := setupOrchestratorRepo(t)
+			mp := mock.New(tc.resp)
+			ex := New(ws, mp, mp, "mock-arch", "mock-reflex", 1)
+			ex.Trusted = true
+			ex.OrchestratorMode = OrchestratorAgentic
+			ex.OrchestratorMaxTurns = 3
+
+			_, err := ex.Execute(context.Background(), "Modify protected file", "")
+			if err == nil || !strings.Contains(err.Error(), "protected workspace path") {
+				t.Fatalf("expected protected workspace path error, got: %v", err)
+			}
+		})
+	}
+}
