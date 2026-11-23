@@ -337,3 +337,59 @@ func TestOrchestrator_ProtectedPathRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestOrchestrator_ResumeInterruptedTask(t *testing.T) {
+	ws := setupOrchestratorRepo(t)
+
+	// Step 1: Run orchestrator with maxTurns = 1 so it interrupts after editing main.go.
+	mp1 := mock.New(
+		`{"thought":"Edit main.go first","focus":"Editing main.go","checklist":[{"id":"s1","title":"Edit main","status":"in_progress"}],"action":"edit","edit":{"target_file":"main.go","old_content":"return \"hi\"","new_content":"return \"resumed\""}}`,
+	)
+	ex1 := New(ws, mp1, mp1, "mock-arch", "mock-reflex", 1)
+	ex1.Trusted = true
+	ex1.OrchestratorMode = OrchestratorAgentic
+	ex1.OrchestratorMaxTurns = 1
+
+	rep1, err := ex1.Execute(context.Background(), "Update main.go to resumed", "")
+	if err != nil {
+		t.Fatalf("first execute failed: %v", err)
+	}
+	if rep1.Passed {
+		t.Fatalf("expected task to stop before completion due to maxTurns=1")
+	}
+
+	// Verify checkpoint was saved
+	cp, err := FindLatestCheckpoint(ws)
+	if err != nil {
+		t.Fatalf("FindLatestCheckpoint failed: %v", err)
+	}
+
+	// Deliberately simulate legacy checkpoint with no subtasks in Plan
+	cp.Plan.Subtasks = nil
+
+	// Step 2: Resume the interrupted task with a new executor
+	mp2 := mock.New(
+		`{"thought":"Finish task after resume","focus":"Completing task","checklist":[{"id":"s1","title":"Edit main","status":"done"}],"action":"finish","objective":"Update main.go to resumed","acceptance_criteria":["Greet returns resumed"],"checks":[{"criterion":"Greet returns resumed","kind":"contains","file":"main.go","value":"return \"resumed\""}],"summary":"Resumed and finished."}`,
+	)
+	ex2 := New(ws, mp2, mp2, "mock-arch", "mock-reflex", 1)
+	ex2.Trusted = true
+	ex2.OrchestratorMode = OrchestratorAgentic
+	ex2.OrchestratorMaxTurns = 4
+
+	resumedRep, err := ex2.Resume(context.Background(), *cp)
+	if err != nil {
+		t.Fatalf("Resume failed: %v", err)
+	}
+	if !resumedRep.Passed {
+		t.Fatalf("expected resumedRep.Passed = true, summary:\n%s", resumedRep.Summary)
+	}
+	if !strings.Contains(resumedRep.Diff, `return "resumed"`) {
+		t.Fatalf("expected diff to contain resumed change, got:\n%s", resumedRep.Diff)
+	}
+
+	applyPreparedTest(t, ex2, resumedRep)
+	gotMain, _ := os.ReadFile(filepath.Join(ws, "main.go"))
+	if !strings.Contains(string(gotMain), `return "resumed"`) {
+		t.Fatalf("expected persisted file to contain resumed, got:\n%s", gotMain)
+	}
+}

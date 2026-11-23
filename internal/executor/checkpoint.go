@@ -143,6 +143,16 @@ func loadResumePlan(workspace string, cp PlanCheckpoint) (*architect.ExecutionPl
 		return nil, fmt.Errorf("checkpoint and plan identity mismatch")
 	}
 	architect.NormalizePlan(plan)
+	if isOrchestratedCheckpoint(nil, &cp, plan) {
+		if len(plan.Subtasks) == 0 {
+			if cp.Report != nil {
+				syncSubtasksFromReport(plan, cp.Report.Steps)
+			} else {
+				syncSubtasksFromReport(plan, nil)
+			}
+		}
+		return plan, nil
+	}
 	if err := plan.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid resume plan: %w", err)
 	}

@@ -260,6 +260,9 @@ func (e *Executor) Resume(ctx context.Context, cp PlanCheckpoint) (*ExecutionRep
 	e.ReadContext = cp.ReadContext
 	e.VerificationBaseline = cp.Baseline
 	e.Phase = "working"
+	if isOrchestratedCheckpoint(e, &cp, plan) {
+		return e.resumeOrchestrated(ctx, plan, wt, &cp)
+	}
 	return e.runPreparedPlan(ctx, plan, wt, cp.LastSuccessStep, cp.ModifiedFiles, "Resume "+cp.PlanID)
 }
 

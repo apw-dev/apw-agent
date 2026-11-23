@@ -380,6 +380,26 @@ func (e *Executor) askOrchestratorDecision(ctx context.Context, turn int, cacheP
 	return nil, errors.New("orchestrator failed to produce a decision")
 }
 
+func isOrchestratedCheckpoint(e *Executor, cp *PlanCheckpoint, plan *architect.ExecutionPlan) bool {
+	if cp != nil {
+		if cp.Report != nil && cp.Report.OrchestratorMode == OrchestratorAgentic {
+			return true
+		}
+		if cp.Report != nil && len(cp.Report.OrchestratorTurns) > 0 {
+			return true
+		}
+	}
+	if plan != nil && len(plan.Subtasks) == 0 {
+		return true
+	}
+	if e != nil && e.OrchestratorMode == OrchestratorAgentic {
+		if plan == nil || len(plan.Subtasks) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overview string) (*ExecutionReport, error) {
 	start := time.Now()
 	e.emit(ProgressEvent{Stage: "analyzing", Message: "Scanning workspace structure and building AST context..."})
@@ -412,25 +432,12 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 	}
 	e.emit(ProgressEvent{Stage: "worktree_ready", Message: wt.Path})
 
-	e.workRoot = wt.Path
-	defer func() { e.workRoot = "" }()
-
 	plan := &architect.ExecutionPlan{
 		PlanID:    "plan-" + e.TaskID,
 		TaskID:    e.TaskID,
 		Objective: instruction,
 		CreatedAt: time.Now(),
 	}
-	e.CurrentPlan = plan
-	e.Phase = "working"
-	e.Pending = nil
-	e.RecoveredSteps = nil
-	e.VerificationBaseline = nil
-
-	var modified []string
-	var checklist []OrchestratorStep
-	var turns []OrchestratorTurnRecord
-	var attempts []reflex.Attempt
 
 	report := &ExecutionReport{
 		TaskID:           e.TaskID,
@@ -441,7 +448,101 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 		Subagents:        e.snapshotSubagents(),
 	}
 
+	if e.Mode == core.ModeExecute {
+		e.emit(ProgressEvent{Stage: "baseline", Message: "Checking baseline before editing"})
+		baseline := reflex.NewVerifierForProfile(wt.Path, e.Profile(wt.Path))
+		baseline.Sandbox = e.Sandbox
+		e.VerificationBaseline = baseline.Verify(ctx)
+		report.Baseline = e.VerificationBaseline
+	}
+
+	return e.runOrchestratorLoop(ctx, wt, plan, report, instruction, contextText, nil, nil, nil, nil, start)
+}
+
+func (e *Executor) resumeOrchestrated(ctx context.Context, plan *architect.ExecutionPlan, wt *surgeon.Worktree, cp *PlanCheckpoint) (*ExecutionReport, error) {
+	start := time.Now()
+	e.emit(ProgressEvent{Stage: "orchestrator_start", Message: "Resuming Agentic Orchestrator from checkpoint..."})
+
+	instruction := plan.Objective
+	if instruction == "" && cp.Report != nil && cp.Report.Plan != nil {
+		instruction = cp.Report.Plan.Objective
+		plan.Objective = instruction
+	}
+	if instruction == "" {
+		instruction = "Resume task " + cp.TaskID
+	}
+
+	if pinned := expandPromptMentions(e.Workspace, instruction, nil); pinned != "" && !strings.Contains(e.ReadContext, pinned) {
+		e.ReadContext += pinned
+	}
+	contextText := strings.TrimSpace(ProjectOverviewForTask(e.Workspace, instruction, e.Profile(e.Workspace)))
+	if e.EpisodicContext != "" {
+		contextText = e.EpisodicContext + "\n" + contextText
+	}
+	if e.Session != nil {
+		contextText = e.Session.BuildContextSummary() + "\n" + contextText
+	}
+
+	report := cp.Report
+	if report == nil {
+		report = &ExecutionReport{
+			TaskID:           e.TaskID,
+			Plan:             plan,
+			Mode:             e.Mode,
+			WorktreePath:     wt.Path,
+			OrchestratorMode: OrchestratorAgentic,
+			Subagents:        e.snapshotSubagents(),
+			Baseline:         e.VerificationBaseline,
+		}
+	} else {
+		report.Plan = plan
+		report.Mode = e.Mode
+		report.WorktreePath = wt.Path
+		report.OrchestratorMode = OrchestratorAgentic
+		if report.Baseline == nil {
+			report.Baseline = e.VerificationBaseline
+		}
+	}
+
+	var initialChecklist []OrchestratorStep
+	var initialTurns []OrchestratorTurnRecord
+	var initialAttempts []reflex.Attempt
+	if cp.Report != nil {
+		initialChecklist = cp.Report.Checklist
+		initialTurns = cp.Report.OrchestratorTurns
+		initialAttempts = cp.Report.ReflexAttempts
+	}
+
+	return e.runOrchestratorLoop(ctx, wt, plan, report, instruction, contextText, cp.ModifiedFiles, initialChecklist, initialTurns, initialAttempts, start)
+}
+
+func (e *Executor) runOrchestratorLoop(
+	ctx context.Context,
+	wt *surgeon.Worktree,
+	plan *architect.ExecutionPlan,
+	report *ExecutionReport,
+	instruction, contextText string,
+	initialModified []string,
+	initialChecklist []OrchestratorStep,
+	initialTurns []OrchestratorTurnRecord,
+	initialAttempts []reflex.Attempt,
+	start time.Time,
+) (*ExecutionReport, error) {
+	e.workRoot = wt.Path
+	defer func() { e.workRoot = "" }()
+
+	e.CurrentPlan = plan
+	e.Phase = "working"
+	e.Pending = nil
+	e.RecoveredSteps = nil
+
+	modified := append([]string{}, initialModified...)
+	checklist := cloneChecklist(initialChecklist)
+	turns := append([]OrchestratorTurnRecord{}, initialTurns...)
+	attempts := append([]reflex.Attempt{}, initialAttempts...)
+
 	save := func() error {
+		syncSubtasksFromReport(plan, report.Steps)
 		plan.AffectedFiles = append([]string{}, modified...)
 		report.ModifiedFiles = append([]string{}, modified...)
 		report.Subagents = e.snapshotSubagents()
@@ -466,39 +567,47 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 		return report, err
 	}
 
-	if e.Mode == core.ModeExecute {
-		e.emit(ProgressEvent{Stage: "baseline", Message: "Checking baseline before editing"})
-		baseline := reflex.NewVerifierForProfile(wt.Path, e.Profile(wt.Path))
-		baseline.Sandbox = e.Sandbox
-		e.VerificationBaseline = baseline.Verify(ctx)
-		report.Baseline = e.VerificationBaseline
-	}
-
-	maxTurns := e.OrchestratorMaxTurns
-	if maxTurns <= 0 {
-		maxTurns = orchestratorDefaultMaxTurns
+	turnBudget := e.OrchestratorMaxTurns
+	if turnBudget <= 0 {
+		turnBudget = orchestratorDefaultMaxTurns
 	}
 	maxWorkers := e.OrchestratorMaxWorkers
 	if maxWorkers <= 0 {
 		maxWorkers = orchestratorDefaultMaxWorkers
 	}
 
+	startTurn := len(turns) + 1
+	endTurn := startTurn + turnBudget - 1
+
 	cachePrefix := e.orchestratorCachePrefix(instruction, contextText)
 	surg := surgeon.NewSurgeon()
 
 	var transcript strings.Builder
-	verifiedSinceLastEdit := false
-	lastVerifyPassed := false
+	for _, tr := range turns {
+		transcript.WriteString(fmt.Sprintf("\n[Turn %d · %s]\nThought: %s\nOutcome: %s\n", tr.Turn, strings.Join(tr.Actions, ", "), tr.Thought, tr.Outcome))
+	}
+	if len(attempts) > 0 && attempts[len(attempts)-1].Result != nil && !attempts[len(attempts)-1].Result.Passed {
+		lastRes := attempts[len(attempts)-1].Result
+		transcript.WriteString(fmt.Sprintf("\n[Previous verification failed at stage %q]:\n%s\n",
+			lastRes.FailedStage, headUTF8(reflex.FormatDiagnostics(lastRes), 4096)))
+	}
+
+	verifiedSinceLastEdit := len(modified) == 0
+	lastVerifyPassed := len(attempts) > 0 && attempts[len(attempts)-1].Result != nil && attempts[len(attempts)-1].Result.Passed
 	reviewedSinceLastEdit := false
 	coordinatorSummary := ""
 	currentFocus := ""
+	if len(turns) > 0 {
+		currentFocus = turns[len(turns)-1].Focus
+	}
+	doneLoop := false
 
-	for turn := 1; turn <= maxTurns; turn++ {
+	for turn := startTurn; turn <= endTurn; turn++ {
 		if err := ctx.Err(); err != nil {
 			return report, errors.Join(err, save())
 		}
 		tailPrompt := orchestratorTailPrompt(
-			turn, maxTurns, checklist, modified,
+			turn, endTurn, checklist, modified,
 			verifiedSinceLastEdit, lastVerifyPassed, reviewedSinceLastEdit,
 			transcript.String(), "",
 		)
@@ -538,12 +647,12 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 		e.emit(ProgressEvent{
 			Stage:     "orchestrator_action",
 			StepIndex: turn,
-			Message:   fmt.Sprintf("[Turn %d/%d] %s", turn, maxTurns, dec.Action),
+			Message:   fmt.Sprintf("[Turn %d/%d] %s", turn, endTurn, dec.Action),
 			Focus:     currentFocus,
 			Checklist: cloneChecklist(checklist),
 		})
 
-		doneLoop := false
+		doneLoop = false
 		switch dec.Action {
 		case "lookup":
 			obs := e.runOrchestratorLookup(ctx, wt.Path, dec.Lookup)
@@ -675,7 +784,7 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 					if verifyErr != nil && !strings.Contains(diagMsg, verifyErr.Error()) {
 						diagMsg += "\nRepair error: " + verifyErr.Error()
 					}
-					if turn < maxTurns {
+					if turn < endTurn {
 						transcript.WriteString(fmt.Sprintf("\n[Turn %d · finish rejected: verification failed]\n%s\nFix the failures before finishing.\n", turn, diagMsg))
 						turnRec.Outcome = "finish rejected: verification failed"
 						break
@@ -688,13 +797,13 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 
 			checks, accepted := acceptanceSnapshot(wt.Path, plan, lastVerifyPassed, wt, e.pageVisitor(ctx, wt.Path), false)
 			report.Acceptance = checks
-			if !accepted && turn < maxTurns {
+			if !accepted && turn < endTurn {
 				transcript.WriteString(fmt.Sprintf("\n[Turn %d · finish rejected: acceptance criteria unmet]\n%s\n", turn, formatUnmetAcceptance(checks)))
 				turnRec.Outcome = "finish rejected: acceptance unmet"
 				break
 			}
 
-			if e.OrchestratorReviewGate && len(modified) > 0 && !reviewedSinceLastEdit && turn < maxTurns {
+			if e.OrchestratorReviewGate && len(modified) > 0 && !reviewedSinceLastEdit && turn < endTurn {
 				reviewMsg, blocker, revErr := e.runOrchestratorReview(ctx, wt, instruction, modified)
 				reviewedSinceLastEdit = true
 				if revErr == nil && blocker != "" {
@@ -718,6 +827,19 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 	}
 
 	syncSubtasksFromReport(plan, report.Steps)
+
+	if !doneLoop {
+		report.Passed = false
+		e.Phase = "failed"
+		report.Summary = fmt.Sprintf("Task stopped before completion: reached maximum turns (%d).", endTurn)
+		if coordinatorSummary != "" {
+			report.Summary = coordinatorSummary + "\n\n" + report.Summary
+		}
+		if err := e.finalizeReportChanges(ctx, wt, plan, instruction, modified, report, save); err != nil {
+			return report, err
+		}
+		return report, nil
+	}
 
 	switch e.Mode {
 	case core.ModePreview:
