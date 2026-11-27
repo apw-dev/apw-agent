@@ -113,12 +113,12 @@ func (p *managedProcess) Write(b []byte) (int, error) {
 
 func (p *managedProcess) extractURLsLocked(chunk string) {
 	addURL := func(raw string) {
-		raw = strings.TrimRight(raw, ".,;:!?)")
+		raw = strings.TrimRight(raw, ".,;:!?)/")
 		raw = strings.Replace(raw, "://0.0.0.0:", "://localhost:", 1)
 		raw = strings.Replace(raw, "://127.0.0.1:", "://localhost:", 1)
 		raw = strings.Replace(raw, "://[::1]:", "://localhost:", 1)
 		for _, existing := range p.urls {
-			if existing == raw {
+			if strings.TrimRight(existing, "/") == strings.TrimRight(raw, "/") {
 				return
 			}
 		}

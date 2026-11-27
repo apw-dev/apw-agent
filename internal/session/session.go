@@ -69,6 +69,12 @@ type Session struct {
 	// client-chosen conversation id). They let a UI list only its own conversations.
 	Owner        string `json:"owner,omitempty"`
 	Conversation string `json:"conversation,omitempty"`
+	// Kind selects a direct agent conversation or the APW multi-agent team.
+	Kind string `json:"kind,omitempty"`
+	// Agent is the provider role used by direct conversations: architect or reflex.
+	Agent string `json:"agent,omitempty"`
+	// Provider overrides the configured Architect/Reflex model for this direct conversation.
+	Provider string `json:"provider,omitempty"`
 
 	mu sync.RWMutex
 }

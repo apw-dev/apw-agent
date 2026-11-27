@@ -47,6 +47,7 @@ func (e *Executor) Execute(ctx context.Context, instruction, overview string) (*
 		return e.executeOrchestrated(ctx, instruction, overview)
 	}
 	e.emit(ProgressEvent{Stage: "analyzing", Message: "Scanning workspace structure and building AST context..."})
+	e.emitInitialRouteStack()
 	if pinned := expandPromptMentions(e.Workspace, instruction, nil); pinned != "" && !strings.Contains(e.ReadContext, pinned) {
 		e.ReadContext += pinned
 	}
@@ -268,6 +269,7 @@ func (e *Executor) Resume(ctx context.Context, cp PlanCheckpoint) (*ExecutionRep
 
 func (e *Executor) runPreparedPlan(ctx context.Context, plan *architect.ExecutionPlan, wt *surgeon.Worktree, completed int, files []string, instruction string) (*ExecutionReport, error) {
 	start := time.Now()
+	e.emitInitialRouteStack()
 	e.CurrentPlan = plan
 	e.workRoot = wt.Path
 	defer func() { e.workRoot = "" }()

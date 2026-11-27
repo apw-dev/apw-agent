@@ -3,7 +3,9 @@ package desktop
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,6 +30,9 @@ type sessionSummary struct {
 	TurnCount        int       `json:"turn_count"`
 	FirstInstruction string    `json:"first_instruction,omitempty"`
 	LastInstruction  string    `json:"last_instruction"`
+	Kind             string    `json:"kind,omitempty"`
+	Agent            string    `json:"agent,omitempty"`
+	Provider         string    `json:"provider,omitempty"`
 }
 
 type turnView struct {
@@ -40,15 +45,72 @@ type turnView struct {
 	Summary     string    `json:"summary"`
 }
 
-// handleCreateSession hands out a new conversation id. It creates no file: the conversation
-// becomes real when a task is submitted with the id.
+type createSessionRequest struct {
+	Kind     string `json:"kind,omitempty"`
+	Agent    string `json:"agent,omitempty"`
+	Provider string `json:"provider,omitempty"`
+}
+
+// handleCreateSession persists room settings before the first message is sent.
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	var req createSessionRequest
+	persistSettings := false
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid session settings")
+			return
+		}
+		persistSettings = req.Kind != "" || req.Agent != "" || req.Provider != ""
+	}
+	if req.Kind == "" {
+		req.Kind = "direct"
+	}
+	if req.Kind != "direct" && req.Kind != "group" {
+		writeError(w, http.StatusBadRequest, "invalid_kind", "kind must be direct or group")
+		return
+	}
+	if req.Kind == "direct" {
+		if req.Agent == "" {
+			req.Agent = "architect"
+		}
+		if req.Agent != "architect" && req.Agent != "reflex" {
+			writeError(w, http.StatusBadRequest, "invalid_agent", "agent must be architect or reflex")
+			return
+		}
+	} else {
+		req.Agent = ""
+		req.Provider = ""
+	}
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	writeJSON(w, map[string]string{"id": "conv-" + hex.EncodeToString(b[:])})
+	id := "conv-" + hex.EncodeToString(b[:])
+	if !persistSettings {
+		writeJSON(w, map[string]string{"id": id})
+		return
+	}
+	cfg, _, err := daemon.LoadConfig(s.ConfigPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
+		return
+	}
+	if req.Provider != "" {
+		if _, ok := cfg.Providers[req.Provider]; !ok || req.Kind != "direct" {
+			writeError(w, http.StatusBadRequest, "invalid_provider", "provider is unavailable for this chat")
+			return
+		}
+	}
+	sess := session.New(cfg.Workspace)
+	sess.ID = app.SessionFileID(desktopOwner, id)
+	sess.Owner, sess.Conversation = desktopOwner, id
+	sess.Kind, sess.Agent, sess.Provider = req.Kind, req.Agent, req.Provider
+	if err := sess.Save(); err != nil {
+		writeError(w, http.StatusInternalServerError, "session_error", err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"id": id})
 }
 
 // handleListSessions lists the Desktop/CLI conversations, newest first. Sessions of other owners
@@ -97,10 +159,50 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 			TurnCount:        len(sess.History),
 			FirstInstruction: first,
 			LastInstruction:  last,
+			Kind:             sess.Kind,
+			Agent:            sess.Agent,
+			Provider:         sess.Provider,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	writeJSON(w, out)
+}
+
+func (s *Server) handleUpdateSessionProvider(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !conversationIDPattern.MatchString(id) {
+		writeError(w, http.StatusBadRequest, "invalid_id", "invalid conversation id")
+		return
+	}
+	var request struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid provider selection")
+		return
+	}
+	cfg, _, err := daemon.LoadConfig(s.ConfigPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
+		return
+	}
+	if request.Provider != "" {
+		if _, ok := cfg.Providers[request.Provider]; !ok {
+			writeError(w, http.StatusBadRequest, "invalid_provider", "provider is not configured for this workspace")
+			return
+		}
+	}
+	sess, err := session.Load(cfg.Workspace, app.SessionFileID(desktopOwner, id))
+	if err != nil || sess.Owner != desktopOwner || sess.Kind != "direct" {
+		writeError(w, http.StatusNotFound, "session_not_found", "direct conversation not found")
+		return
+	}
+	sess.Provider = request.Provider
+	if err := sess.Save(); err != nil {
+		writeError(w, http.StatusInternalServerError, "session_error", err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"id": id, "provider": sess.Provider})
 }
 
 func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {

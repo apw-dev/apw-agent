@@ -54,6 +54,9 @@ export interface SessionSummary {
   turn_count: number;
   first_instruction?: string;
   last_instruction: string;
+  kind?: "direct" | "group";
+  agent?: "architect" | "reflex";
+  provider?: string;
 }
 
 export interface TurnView {
@@ -223,6 +226,7 @@ export interface TaskEvent {
   message: string;
   timestamp?: string;
   data?: {
+    actor?: string;
     trace?: PromptTrace;
     route_candidates?: RouteCandidateInfo[];
     focus?: string;

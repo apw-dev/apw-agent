@@ -63,14 +63,14 @@ export const SLASH_COMMANDS: Array<{
   {
     cmd: "/symbols",
     label: "/symbols",
-    meta: "Open Workspace AST Symbols",
+    meta: "Find functions, classes, and types",
     metaTh: "เปิดดู AST Symbols ทั้งโปรเจกต์",
     immediate: "symbols"
   },
   {
     cmd: "/graph",
     label: "/graph",
-    meta: "Open Cross-File Call Impact Graph",
+    meta: "See which functions call each other",
     metaTh: "เปิดดู Cross-File Call Impact Graph",
     immediate: "graph"
   },

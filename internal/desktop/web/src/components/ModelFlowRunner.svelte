@@ -2,6 +2,7 @@
   import { Eye, Sparkles, AlertCircle, CheckCircle2, RotateCcw, GripVertical } from "lucide-svelte";
   import type { TaskJob, TaskEvent, PromptTrace, RouteCandidateInfo } from "../lib/api";
   import { extractRouteCandidates, extractTaskPromptTraces, ACTIVE_TASK_STATUSES } from "../lib/stores/tasks";
+  import { modelsState } from "../lib/stores/workspace";
   import { t } from "../lib/i18n";
 
   let {
@@ -39,24 +40,38 @@
       }
       return list.slice(0, 4);
     }
-    return [
-      {
-        provider_key: "primary",
-        provider: "agy",
-        model: "claude-sonnet-5-5-high",
+    const ms = $modelsState;
+    if (ms && ms.architect) {
+      const list: RouteCandidateInfo[] = [];
+      const archKey = ms.architect;
+      const provObj = ms.providers?.find((p) => p.key === archKey);
+      const provType = provObj?.type || (archKey.includes(":") ? archKey.split(":")[0] : "ai");
+      const modelName = provObj?.model || (archKey.includes(":") ? archKey.split(":")[1] : archKey);
+      list.push({
+        provider_key: archKey,
+        provider: provType,
+        model: modelName,
         priority: 1,
         role: "primary",
         status: isTaskRunning ? "active" : "ready"
-      },
-      {
-        provider_key: "fallback-1",
-        provider: "agy",
-        model: "claude-opus-5-5-high",
-        priority: 2,
-        role: "fallback",
-        status: "ready"
+      });
+      if (Array.isArray(ms.architect_fallbacks)) {
+        for (let i = 0; i < ms.architect_fallbacks.length; i++) {
+          const fbKey = ms.architect_fallbacks[i];
+          const fbObj = ms.providers?.find((p) => p.key === fbKey);
+          list.push({
+            provider_key: fbKey,
+            provider: fbObj?.type || (fbKey.includes(":") ? fbKey.split(":")[0] : "ai"),
+            model: fbObj?.model || (fbKey.includes(":") ? fbKey.split(":")[1] : fbKey),
+            priority: i + 2,
+            role: "fallback",
+            status: "ready"
+          });
+        }
       }
-    ];
+      return list.slice(0, 4);
+    }
+    return [];
   });
 
   function getCandidateTrace(modelName: string): PromptTrace | undefined {

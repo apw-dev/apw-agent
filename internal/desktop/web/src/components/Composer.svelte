@@ -3,7 +3,9 @@
   import MentionMenu from "./MentionMenu.svelte";
   import {
     composerMode,
+    tasks,
     submitComposerInstruction,
+    steerGroupTask,
     runProjectVerify,
     type ComposerMode
   } from "../lib/stores/tasks";
@@ -15,7 +17,7 @@
     fetchWorkspaceSymbols,
     fetchWorkspaceGraph
   } from "../lib/stores/workspace";
-  import { createNewConversation } from "../lib/stores/sessions";
+  import { createNewConversation, currentSessionId, sessions } from "../lib/stores/sessions";
   import {
     settingsModalOpen,
     centerView,
@@ -42,7 +44,17 @@
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let busy = $state(false);
   let submitError = $state("");
+  let steerMode = $state(false);
   const activeSkills = $derived(parseInstructionSkillPills(text).skills);
+  const activeGroupTask = $derived.by(() => {
+    const room = $sessions.find((item) => item.id === $currentSessionId);
+    if (room?.kind !== "group") return null;
+    return $tasks.find((item) => item.session_id === $currentSessionId && ["execute", "preview", "unverified"].includes(item.mode) && ["analyzing", "planning", "patching", "verifying", "applying"].includes(item.status)) || null;
+  });
+
+  $effect(() => {
+    if (!activeGroupTask) steerMode = false;
+  });
 
   const currentProjectPath = $derived(
     $activeProjectPath ||
@@ -180,16 +192,14 @@
         });
         break;
       case "symbols":
-        void fetchWorkspaceSymbols().then(() => {
-          rightCollapsed.set(false);
-          rightPanelView.set("symbols");
-        });
+        rightCollapsed.set(false);
+        rightPanelView.set("symbols");
+        void fetchWorkspaceSymbols();
         break;
       case "graph":
-        void fetchWorkspaceGraph().then(() => {
-          rightCollapsed.set(false);
-          rightPanelView.set("graph");
-        });
+        rightCollapsed.set(false);
+        rightPanelView.set("graph");
+        void fetchWorkspaceGraph();
         break;
       case "autonomy":
         centerView.set("autonomy");
@@ -299,10 +309,14 @@
     const currentText = text;
     text = "";
     clearMentionCandidates();
-    const res = await submitComposerInstruction(currentText);
+    const res = steerMode && activeGroupTask
+      ? await steerGroupTask(activeGroupTask.id, currentText)
+      : await submitComposerInstruction(currentText);
     if (!res.ok) {
       text = currentText;
       submitError = res.message;
+    } else if (steerMode) {
+      steerMode = false;
     }
     busy = false;
   }
@@ -363,6 +377,19 @@
             </button>
           </span>
         {/each}
+      </div>
+    {/if}
+
+    {#if activeGroupTask}
+      <div class="steer-control">
+        <button
+          type="button"
+          class:active={steerMode}
+          aria-pressed={steerMode}
+          data-testid="steer-mode-toggle"
+          onclick={() => (steerMode = !steerMode)}
+        >{steerMode ? $t("Steering this group run", "กำลังสั่งแทรกรอบนี้") : $t("Steer current group run", "สั่งแทรกงานกลุ่มที่กำลังทำ")}</button>
+        <span>{$t("Applied between agent turns", "ใช้เมื่อ agent จบรอบปัจจุบัน")}</span>
       </div>
     {/if}
 
@@ -566,6 +593,30 @@
   }
   .composer:focus-within {
     border-color: var(--line-strong);
+  }
+  .steer-control {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .steer-control button {
+    min-height: 32px;
+    padding: 5px 9px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .steer-control button:hover { background: var(--hover); }
+  .steer-control button.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
   }
   .skill-pills-bar {
     display: flex;

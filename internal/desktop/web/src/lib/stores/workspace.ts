@@ -1,4 +1,4 @@
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import { tNow } from "../i18n";
 import {
   getAPI,
@@ -21,6 +21,7 @@ export const activeProjectPath = writable<string>("");
 export function setActiveProjectPath(path: string) {
   const clean = (path || "").trim();
   if (clean && clean !== "__current__") {
+    if (clean !== get(activeProjectPath)) resetWorkspaceIndexes();
     activeProjectPath.set(clean);
     workspaceStatus.update((cur) => (cur ? { ...cur, workspace: clean } : cur));
   }
@@ -34,10 +35,25 @@ export const autonomyState = writable<AutonomyPayload | null>(null);
 export const instructionsContent = writable<{ path: string; content: string; truncated: boolean } | null>(null);
 export const workspaceSymbols = writable<FileSymbols[]>([]);
 export const workspaceGraph = writable<GraphPayload | null>(null);
+export type WorkspaceIndexState = "idle" | "loading" | "loaded" | "error";
+export const workspaceSymbolsState = writable<WorkspaceIndexState>("idle");
+export const workspaceGraphState = writable<WorkspaceIndexState>("idle");
 export const workspaceFiles = writable<FileTreeEntry[]>([]);
 export const workspaceFilesSource = writable<string>("workspace");
 export const activeFileView = writable<FilePayload | null>(null);
 export const inlineWorkspaceError = writable<string>("");
+
+let symbolsRequest: Promise<{ ok: boolean; message: string }> | null = null;
+let graphRequest: Promise<{ ok: boolean; message: string }> | null = null;
+
+function resetWorkspaceIndexes() {
+  workspaceSymbols.set([]);
+  workspaceGraph.set(null);
+  workspaceSymbolsState.set("idle");
+  workspaceGraphState.set("idle");
+  symbolsRequest = null;
+  graphRequest = null;
+}
 
 export async function loadStatus(): Promise<StatusPayload | null> {
   const res = await getAPI<StatusPayload>("/api/status");
@@ -48,7 +64,7 @@ export async function loadStatus(): Promise<StatusPayload | null> {
   }
   workspaceStatus.set(res.data);
   if (res.data.workspace) {
-    activeProjectPath.set(res.data.workspace);
+    setActiveProjectPath(res.data.workspace);
   }
   connectionState.set("connected");
   connectionError.set("");
@@ -229,18 +245,50 @@ export async function fetchWorkspaceFile(path: string, taskId?: string): Promise
   return { ok: true, message: "" };
 }
 
-export async function fetchWorkspaceSymbols(): Promise<{ ok: boolean; message: string }> {
-  const res = await getAPI<FileSymbols[]>("/api/symbols");
-  if (!res.ok) return { ok: false, message: res.message };
-  workspaceSymbols.set(res.data || []);
-  return { ok: true, message: "" };
+export async function fetchWorkspaceSymbols(force = false): Promise<{ ok: boolean; message: string }> {
+  if (!force && get(workspaceSymbolsState) === "loaded") return { ok: true, message: "" };
+  if (symbolsRequest) return symbolsRequest;
+
+  const requestedPath = get(activeProjectPath);
+  workspaceSymbolsState.set("loading");
+  const request = (async () => {
+    const res = await getAPI<FileSymbols[]>("/api/symbols");
+    if (requestedPath !== get(activeProjectPath)) return { ok: false, message: "Workspace changed" };
+    if (!res.ok) {
+      workspaceSymbolsState.set("error");
+      return { ok: false, message: res.message };
+    }
+    workspaceSymbols.set(res.data || []);
+    workspaceSymbolsState.set("loaded");
+    return { ok: true, message: "" };
+  })();
+  symbolsRequest = request;
+  const result = await request;
+  if (symbolsRequest === request) symbolsRequest = null;
+  return result;
 }
 
-export async function fetchWorkspaceGraph(): Promise<{ ok: boolean; message: string }> {
-  const res = await getAPI<GraphPayload>("/api/graph");
-  if (!res.ok || !res.data) return { ok: false, message: res.message };
-  workspaceGraph.set(res.data);
-  return { ok: true, message: "" };
+export async function fetchWorkspaceGraph(force = false): Promise<{ ok: boolean; message: string }> {
+  if (!force && get(workspaceGraphState) === "loaded") return { ok: true, message: "" };
+  if (graphRequest) return graphRequest;
+
+  const requestedPath = get(activeProjectPath);
+  workspaceGraphState.set("loading");
+  const request = (async () => {
+    const res = await getAPI<GraphPayload>("/api/graph");
+    if (requestedPath !== get(activeProjectPath)) return { ok: false, message: "Workspace changed" };
+    if (!res.ok || !res.data) {
+      workspaceGraphState.set("error");
+      return { ok: false, message: res.message };
+    }
+    workspaceGraph.set(res.data);
+    workspaceGraphState.set("loaded");
+    return { ok: true, message: "" };
+  })();
+  graphRequest = request;
+  const result = await request;
+  if (graphRequest === request) graphRequest = null;
+  return result;
 }
 
 export async function fetchWorkspaceFiles(taskId?: string): Promise<{ ok: boolean; message: string }> {

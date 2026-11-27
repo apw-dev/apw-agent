@@ -375,6 +375,37 @@ func (e *Executor) architectCandidates() []FailoverCandidate {
 	return result
 }
 
+// emitInitialRouteStack announces the configured model route candidates at task startup
+// so client UIs immediately show the actual active route and fallbacks.
+func (e *Executor) emitInitialRouteStack() {
+	candidates := e.architectCandidates()
+	if len(candidates) == 0 {
+		return
+	}
+	var candInfos []core.RouteCandidateInfo
+	for idx, c := range candidates {
+		r := "fallback"
+		if idx == 0 {
+			r = "primary"
+		}
+		candInfos = append(candInfos, core.RouteCandidateInfo{
+			ProviderKey: candidateID(c),
+			Provider:    c.Provider.Name(),
+			Model:       c.Model,
+			Priority:    idx + 1,
+			Role:        r,
+			Status:      "ready",
+		})
+	}
+	if len(candInfos) > 0 {
+		e.emit(ProgressEvent{
+			Stage:           "route_stack",
+			Message:         fmt.Sprintf("Architect route combo ready (%d candidates)", len(candInfos)),
+			RouteCandidates: candInfos,
+		})
+	}
+}
+
 // withArchitectFailover runs attempt against the architect pool in order. It
 // moves to the next candidate only for failover-eligible errors (quota, rate
 // limit, timeout, empty or incomplete output) and shares cooldowns with

@@ -58,6 +58,7 @@ type Service struct {
 	mu           sync.Mutex
 	activeID     string
 	activeCancel context.CancelFunc
+	steers       map[string][]string
 	failure      error
 	cfgMu        sync.Mutex
 	cfgCache     *config.Config
@@ -260,6 +261,51 @@ func (s *Service) Cancel(ctx context.Context, id, owner string) error {
 	s.signal()
 	return nil
 }
+
+// Steer adds a human direction to an active group orchestrator. The direction is applied
+// between coordinator turns; it never interrupts a model/tool call already in progress.
+func (s *Service) Steer(ctx context.Context, id, owner, instruction string) error {
+	instruction = strings.TrimSpace(instruction)
+	if instruction == "" {
+		return errors.New("instruction is required")
+	}
+	job, err := s.Store.Job(ctx, id, owner)
+	if err != nil {
+		return err
+	}
+	if job.SessionID == "" {
+		return errors.New("task is not attached to a group chat")
+	}
+	if (job.Action != "run" && job.Action != "resume") || (core.TaskMode(job.Mode) != core.ModeExecute && core.TaskMode(job.Mode) != core.ModePreview && core.TaskMode(job.Mode) != core.ModeUnverified) {
+		return errors.New("this task mode cannot receive live directions")
+	}
+	cfg, err := s.taskConfig()
+	if err != nil {
+		return err
+	}
+	sess, err := session.Load(cfg.Workspace, SessionFileID(owner, job.SessionID))
+	if err != nil {
+		return err
+	}
+	if sess.Kind != "group" {
+		return errors.New("only group chat tasks accept live directions")
+	}
+	s.mu.Lock()
+	if s.activeID != id {
+		s.mu.Unlock()
+		return errors.New("task is not currently running")
+	}
+	if s.steers == nil {
+		s.steers = make(map[string][]string)
+	}
+	if err := s.Store.AddEventPhase(ctx, id, "human_steer", instruction, nil, job.Status); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.steers[id] = append(s.steers[id], instruction)
+	s.mu.Unlock()
+	return nil
+}
 func (s *Service) Resume(ctx context.Context, id, owner string) (*store.Job, error) {
 	cfg, refreshErr := s.taskConfig()
 	if refreshErr != nil {
@@ -353,7 +399,13 @@ func (s *Service) run(j *store.Job) {
 	s.activeID = j.ID
 	s.activeCancel = cancel
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); s.activeID = ""; s.activeCancel = nil; s.mu.Unlock() }()
+	defer func() {
+		s.mu.Lock()
+		s.activeID = ""
+		s.activeCancel = nil
+		delete(s.steers, j.ID)
+		s.mu.Unlock()
+	}()
 	current, err := s.Store.Job(ctx, j.ID, j.Owner)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -368,15 +420,6 @@ func (s *Service) run(j *store.Job) {
 	}
 	var e *executor.Executor
 	closeProvider := func() {}
-	if core.TaskMode(j.Mode) == core.ModeVerify || j.Action == "apply" {
-		e = executor.New(cfg.Workspace, nil, nil, "", "", cfg.Budget.MaxRepairs)
-	} else {
-		providerCfg := cfg
-		if core.TaskMode(j.Mode) == core.ModeReview {
-			providerCfg = readOnlyConfig(cfg)
-		}
-		e, closeProvider, err = s.factory(providerCfg)
-	}
 	sessionID := SessionFileID(j.Owner, j.SessionID)
 	sess, loadErr := session.Load(cfg.Workspace, sessionID)
 	if loadErr != nil {
@@ -386,6 +429,37 @@ func (s *Service) run(j *store.Job) {
 		}
 		sess = session.New(cfg.Workspace)
 		sess.ID = sessionID
+	}
+	if core.TaskMode(j.Mode) == core.ModeVerify || j.Action == "apply" {
+		e = executor.New(cfg.Workspace, nil, nil, "", "", cfg.Budget.MaxRepairs)
+	} else {
+		providerCfg := cfg
+		if core.TaskMode(j.Mode) == core.ModeReview {
+			providerCfg = readOnlyConfig(cfg)
+		}
+		if sess.Kind == "direct" {
+			cfgCopy := *providerCfg
+			providerCfg = &cfgCopy
+			role := sess.Agent
+			if role == "" {
+				role = "architect"
+			}
+			if sess.Provider != "" {
+				if _, ok := cfg.Providers[sess.Provider]; !ok {
+					s.persistJob(j.ID, core.StatusFailed, nil, "conversation provider is no longer configured: "+sess.Provider)
+					return
+				}
+				providerCfg.Roles.Architect = sess.Provider
+				providerCfg.Roles.Reflex = sess.Provider
+			} else if role == "reflex" {
+				providerCfg.Roles.Architect = cfg.Roles.Reflex
+				providerCfg.Roles.Reflex = cfg.Roles.Reflex
+			} else {
+				providerCfg.Roles.Architect = cfg.Roles.Architect
+				providerCfg.Roles.Reflex = cfg.Roles.Architect
+			}
+		}
+		e, closeProvider, err = s.factory(providerCfg)
 	}
 	if sess.Owner == "" {
 		sess.Owner = j.Owner
@@ -411,6 +485,17 @@ func (s *Service) run(j *store.Job) {
 		e.BrowserCheck = cfg.Verify.Browser
 		e.EpisodicContext = s.Store.RecallEpisodicContext(ctx, j.Owner, j.Instruction, 5)
 		configurePlanning(e, cfg)
+		if sess.Kind == "direct" {
+			e.OrchestratorMode = ""
+		} else if sess.Kind == "group" {
+			e.OnSteer = func() []string {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				messages := s.steers[j.ID]
+				delete(s.steers, j.ID)
+				return messages
+			}
+		}
 
 		e.TaskID = j.ID
 		e.Mode = core.TaskMode(j.Mode)
@@ -420,7 +505,7 @@ func (s *Service) run(j *store.Job) {
 			switch ev.Stage {
 			case "analyzing", "reviewing", "review_attempt", "review_done", "review_failed", "review_fallback":
 				status = core.StatusAnalyzing
-			case "planning", "replanning", "planning_attempt", "replanning_attempt", "research", "research_attempt", "research_source", "research_done", "proposals", "proposal", "proposal_chosen", "proposal_judge", "plan_ready", "planning_fallback", "research_fallback", "orchestrator_start", "orchestrator_focus", "orchestrator_checklist", "orchestrator_attempt", "orchestrator_done", "orchestrator_failed":
+			case "planning", "replanning", "planning_attempt", "replanning_attempt", "research", "research_attempt", "research_source", "research_done", "proposals", "proposal", "proposal_chosen", "proposal_judge", "plan_ready", "planning_fallback", "research_fallback", "orchestrator_start", "orchestrator_focus", "orchestrator_checklist", "orchestrator_attempt", "orchestrator_done", "orchestrator_failed", "human_steer":
 				status = core.StatusPlanning
 			case "step_start", "step_done", "directive_attempt", "step_directive_fallback", "patch_retry", "subagent_wave", "subagent_start", "subagent_done", "worktree_start", "worktree_ready", "orchestrator_action", "worker_wave", "worker_start", "worker_done":
 				status = core.StatusPatching

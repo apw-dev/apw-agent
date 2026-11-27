@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { X, ArrowLeft } from "lucide-svelte";
+  import { X, ArrowLeft, RefreshCw } from "lucide-svelte";
   import ConflictCard from "./cards/ConflictCard.svelte";
   import StatusCard from "./cards/StatusCard.svelte";
   import SubagentsCard from "./cards/SubagentsCard.svelte";
@@ -30,6 +30,8 @@
     workspaceFiles,
     workspaceSymbols,
     workspaceGraph,
+    workspaceSymbolsState,
+    workspaceGraphState,
     fetchWorkspaceFiles,
     fetchWorkspaceSymbols,
     fetchWorkspaceGraph
@@ -40,7 +42,33 @@
   let fullFileContainer = $state<HTMLDivElement | null>(null);
   let changeCursor = $state(0);
   let mdPreview = $state(false);
+  let graphSearch = $state("");
+  let graphVisibleLimit = $state(100);
   const isMarkdownFile = $derived(Boolean($activeFileView?.path && /\.mdx?$/i.test($activeFileView.path)));
+
+  const matchingGraphCalls = $derived.by(() => {
+    const calls = $workspaceGraph?.calls ?? [];
+    const query = graphSearch.trim().toLocaleLowerCase();
+    if (!query) return calls;
+    return calls.filter((edge) =>
+      `${edge.from_symbol} ${edge.to_symbol} ${edge.from_file}`.toLocaleLowerCase().includes(query)
+    );
+  });
+  const visibleGraphCalls = $derived(matchingGraphCalls.slice(0, graphVisibleLimit));
+
+  function openSymbols(force = false) {
+    rightPanelView.set("symbols");
+    void fetchWorkspaceSymbols(force);
+  }
+
+  function openGraph(force = false) {
+    if (force) {
+      graphSearch = "";
+      graphVisibleLimit = 100;
+    }
+    rightPanelView.set("graph");
+    void fetchWorkspaceGraph(force);
+  }
 
   interface FullFileAnnotatedLine {
     kind: "ctx" | "add" | "del";
@@ -222,10 +250,7 @@
         type="button"
         class="nav-tab"
         class:active={$rightPanelView === "symbols"}
-        onclick={async () => {
-          await fetchWorkspaceSymbols();
-          rightPanelView.set("symbols");
-        }}
+        onclick={() => openSymbols()}
         data-testid="tab-symbols"
       >
         Symbols
@@ -234,10 +259,7 @@
         type="button"
         class="nav-tab"
         class:active={$rightPanelView === "graph"}
-        onclick={async () => {
-          await fetchWorkspaceGraph();
-          rightPanelView.set("graph");
-        }}
+        onclick={() => openGraph()}
         data-testid="tab-graph"
       >
         Graph
@@ -314,11 +336,20 @@
             <ArrowLeft size={13} />
             <span>{$t("Back", "กลับ")}</span>
           </button>
-          <span>AST Symbols</span>
+          <span>{$t("Code symbols", "สัญลักษณ์ในโค้ด")}</span>
+          <button type="button" class="index-refresh" onclick={() => openSymbols(true)} disabled={$workspaceSymbolsState === "loading"}>
+            <RefreshCw size={12} class={$workspaceSymbolsState === "loading" ? "spin" : ""} />
+            <span>{$t("Refresh", "อัปเดต")}</span>
+          </button>
         </div>
         <div class="code-box mono selectable">
-          {#if $workspaceSymbols.length === 0}
-            <div>{$t("No AST Symbols found", "ไม่พบ AST Symbols")}</div>
+          <p class="index-help">{$t("Find functions, methods, classes, and types by file.", "ค้นหาฟังก์ชัน เมธอด คลาส และชนิดข้อมูลแยกตามไฟล์")}</p>
+          {#if $workspaceSymbolsState === "loading"}
+            <div class="index-state" role="status">{$t("Reading source files…", "กำลังอ่านไฟล์โค้ด…")}</div>
+          {:else if $workspaceSymbolsState === "error"}
+            <div class="index-state error">{$t("Could not read code symbols. Try again.", "อ่านสัญลักษณ์ในโค้ดไม่สำเร็จ ลองอีกครั้ง")}</div>
+          {:else if $workspaceSymbols.length === 0}
+            <div class="index-state">{$t("No code symbols found in this workspace.", "ไม่พบสัญลักษณ์ในโค้ดของ workspace นี้")}</div>
           {:else}
             {#each $workspaceSymbols as f (f.file)}
               <div class="sym-file">=== {f.file} ===</div>
@@ -336,15 +367,48 @@
             <ArrowLeft size={13} />
             <span>{$t("Back", "กลับ")}</span>
           </button>
-          <span>Cross-File Call Impact Graph</span>
+          <span>{$t("Call map", "แผนผังการเรียกใช้")}</span>
+          <button type="button" class="index-refresh" onclick={() => openGraph(true)} disabled={$workspaceGraphState === "loading"}>
+            <RefreshCw size={12} class={$workspaceGraphState === "loading" ? "spin" : ""} />
+            <span>{$t("Refresh", "อัปเดต")}</span>
+          </button>
         </div>
         <div class="code-box mono selectable">
-          <div>Symbols Indexed : {$workspaceGraph?.definitions?.length ?? 0}</div>
-          <div>Call Edges      : {$workspaceGraph?.calls?.length ?? 0}</div>
-          <hr />
-          {#each $workspaceGraph?.calls || [] as edge, idx (idx)}
-            <div>{edge.from_file}:L{edge.line} {edge.from_symbol} ──► {edge.to_symbol}</div>
-          {/each}
+          <p class="index-help">{$t("See which functions call other functions across the workspace.", "ดูว่าฟังก์ชันใดเรียกใช้ฟังก์ชันใดในโปรเจกต์")}</p>
+          {#if $workspaceGraphState === "loading"}
+            <div class="index-state" role="status">{$t("Building the call map from source files…", "กำลังสร้างแผนผังจากไฟล์โค้ด…")}</div>
+          {:else if $workspaceGraphState === "error"}
+            <div class="index-state error">{$t("Could not build the call map. Try again.", "สร้างแผนผังการเรียกใช้ไม่สำเร็จ ลองอีกครั้ง")}</div>
+          {:else if $workspaceGraph}
+            <div class="index-counts">
+              <span>{$t(`${$workspaceGraph.definitions.length} symbols`, `${$workspaceGraph.definitions.length} สัญลักษณ์`)}</span>
+              <span>{$t(`${$workspaceGraph.calls.length} calls`, `${$workspaceGraph.calls.length} การเรียกใช้`)}</span>
+            </div>
+            {#if $workspaceGraph.calls.length === 0}
+              <div class="index-state">{$t("No cross-file calls found.", "ไม่พบการเรียกใช้ข้ามไฟล์")}</div>
+            {:else}
+              <div class="graph-tools">
+                <input
+                  type="search"
+                  bind:value={graphSearch}
+                  aria-label={$t("Search calls by symbol or file", "ค้นหาการเรียกใช้ตามชื่อฟังก์ชันหรือไฟล์")}
+                  placeholder={$t("Search functions or files…", "ค้นหาฟังก์ชันหรือไฟล์…")}
+                />
+                <span>{$t(`${matchingGraphCalls.length} matches`, `${matchingGraphCalls.length} รายการ`)}</span>
+              </div>
+              {#if matchingGraphCalls.length === 0}
+                <div class="index-state">{$t("No calls match this search.", "ไม่พบการเรียกใช้ที่ตรงกับคำค้น")}</div>
+              {/if}
+              {#each visibleGraphCalls as edge, idx (idx)}
+                <div class="graph-edge"><span>{edge.from_symbol}</span><span class="edge-arrow">→</span><span>{edge.to_symbol}</span><small>{edge.from_file}:L{edge.line}</small></div>
+              {/each}
+              {#if visibleGraphCalls.length < matchingGraphCalls.length}
+                <button type="button" class="graph-more" onclick={() => graphVisibleLimit += 100}>
+                  {$t(`Show 100 more (${matchingGraphCalls.length - visibleGraphCalls.length} remaining)`, `แสดงเพิ่ม 100 รายการ (เหลือ ${matchingGraphCalls.length - visibleGraphCalls.length})`)}
+                </button>
+              {/if}
+            {/if}
+          {/if}
         </div>
       </div>
     {:else}
@@ -492,6 +556,110 @@
     border-bottom: 1px solid var(--line);
     background: var(--bg);
     font-size: 11.5px;
+  }
+
+  .index-refresh {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    border-radius: 6px;
+    padding: 5px 7px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .index-refresh:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .index-refresh:disabled {
+    cursor: wait;
+    opacity: 0.7;
+  }
+  .index-refresh :global(.spin) {
+    animation: index-spin 0.9s linear infinite;
+  }
+  @keyframes index-spin {
+    to { transform: rotate(360deg); }
+  }
+  .index-help {
+    margin: 0 0 10px;
+    color: var(--muted);
+    font: 12px/1.5 var(--font-sans, sans-serif);
+  }
+  .index-state {
+    padding: 12px 0;
+    color: var(--muted);
+    font: 12px/1.5 var(--font-sans, sans-serif);
+  }
+  .index-state.error {
+    color: var(--err);
+  }
+  .index-counts {
+    display: flex;
+    gap: 14px;
+    margin-bottom: 8px;
+    color: var(--muted);
+    font: 11px var(--font-sans, sans-serif);
+  }
+  .graph-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    color: var(--muted);
+    font: 11px var(--font-sans, sans-serif);
+  }
+  .graph-tools input {
+    flex: 1;
+    min-width: 120px;
+    height: 30px;
+    padding: 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    outline: none;
+    background: var(--panel);
+    color: var(--text);
+    font: 11px var(--font-sans, sans-serif);
+  }
+  .graph-tools input:focus { border-color: var(--accent); }
+  .graph-more {
+    display: block;
+    margin: 10px auto;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--text);
+    font: 11px var(--font-sans, sans-serif);
+    cursor: pointer;
+  }
+  .graph-more:hover { border-color: var(--accent); }
+  .graph-edge {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+    font-size: 11px;
+  }
+  .graph-edge > span:first-child,
+  .graph-edge > span:nth-child(3) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .graph-edge .edge-arrow {
+    color: var(--accent);
+  }
+  .graph-edge small {
+    grid-column: 1 / -1;
+    color: var(--faint);
+    font: 10px var(--font-mono, monospace);
   }
   .file-title {
     flex: 1;

@@ -105,6 +105,7 @@ type ExecutionReport struct {
 type ProgressEvent struct {
 	Stage           string                    `json:"stage"` // "planning", "plan_ready", "step_start", "step_done", "verifying", "verified", "synthesizing", "done"
 	Message         string                    `json:"message"`
+	Actor           string                    `json:"actor,omitempty"`
 	StepIndex       int                       `json:"step_index,omitempty"`
 	TotalSteps      int                       `json:"total_steps,omitempty"`
 	Duration        time.Duration             `json:"duration,omitempty"`
@@ -146,6 +147,8 @@ type Executor struct {
 	Session              *session.Session
 	SkipReflexOnEmpty    bool
 	OnProgress           ProgressCallback
+	// OnSteer drains human directions queued for the active group run.
+	OnSteer func() []string
 	// VerifyOverride replaces the detected verification pipeline (apw.json verify.stages).
 	VerifyOverride []project.Stage
 	// WorktreeRoot overrides where task worktrees are created (apw.json worktree_root).

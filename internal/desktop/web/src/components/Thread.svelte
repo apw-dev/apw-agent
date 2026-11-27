@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { ArrowDown } from "lucide-svelte";
   import Message from "./Message.svelte";
   import TaskCard from "./TaskCard.svelte";
   import ApprovalCard from "./ApprovalCard.svelte";
   import RunConsoleDock from "./RunConsoleDock.svelte";
   import Composer from "./Composer.svelte";
-  import { sessionTurns, currentSessionId } from "../lib/stores/sessions";
+  import { sessionTurns, currentSessionId, sessions, conversationProviders, loadConversationProviders, updateConversationProvider } from "../lib/stores/sessions";
   import { t } from "../lib/i18n";
   import type { TurnView, TaskJob } from "../lib/api";
   import {
@@ -23,6 +24,10 @@
   let lastApprovalCount = 0;
   let lastTurnCount = 0;
   let lastTaskCount = 0;
+
+  onMount(() => {
+    void loadConversationProviders();
+  });
 
   function onFeedScroll() {
     if (!scrollEl) return;
@@ -157,6 +162,33 @@
 </script>
 
 <main class="thread-view" aria-label={$t("Conversation and tasks", "บทสนทนาและงาน")}>
+  {#each $sessions.filter((s) => s.id === $currentSessionId) as room (room.id)}
+    {@const roomBusy = visibleTasks.some((j) => j.session_id === $currentSessionId && ["queued", "analyzing", "planning", "patching", "verifying", "applying"].includes(j.status))}
+    <div class="room-strip">
+      <strong>{room.kind === "direct" ? room.agent === "reflex" ? "1:1 · Reflex" : "1:1 · Architect" : $t("Agent group", "กลุ่มเอเจนต์ · APW team")}</strong>
+      {#if room.kind !== "direct"}<span>Architect + Reflex + APW subagents</span>{/if}
+      {#if room.kind === "direct"}
+        <label class="provider-switch">
+          <span>{$t("Model", "โมเดล")}</span>
+          <select
+            aria-label={$t("Model for this conversation", "โมเดลของบทสนทนานี้")}
+            value={room.provider || ""}
+            disabled={roomBusy}
+            onchange={(event) => void updateConversationProvider(room.id, event.currentTarget.value)}
+          >
+            <option value="">{$t("Workspace default", "ค่าเริ่มต้นโปรเจกต์")}</option>
+            {#each $conversationProviders as provider (provider.key)}
+              <option value={provider.key}>{provider.model}</option>
+            {/each}
+          </select>
+          <small>{roomBusy ? $t("Available after the current run", "เลือกได้หลังงานปัจจุบันเสร็จ") : $t("Next message", "ข้อความถัดไป")}</small>
+        </label>
+      {/if}
+      {#if roomBusy}
+        <span class="queue-hint">{room.kind === "group" ? $t("Steer the next agent turn from the composer", "สั่งแทรกรอบถัดไปได้จากช่องพิมพ์") : $t("New instructions queue after the current task", "คำสั่งใหม่จะต่อคิวหลังงานรอบนี้")}</span>
+      {/if}
+    </div>
+  {/each}
   <div class="thread-scroll" id="feed" bind:this={scrollEl} onscroll={onFeedScroll}>
     <div class="col">
       {#if $sessionTurns.length === 0 && visibleTasks.length === 0 && $latestPlans.length === 0}
@@ -200,6 +232,19 @@
         <div class="conv-pair">
           <Message turn={entry.turn} />
           {#if entry.job}
+            {#if $sessions.some((room) => room.id === $currentSessionId && room.kind === "group")}
+              {@const agentMessages = ($taskEvents[entry.job.id] || []).filter((event) => event.stage === "agent_message" && event.message.trim())}
+              {#if agentMessages.length > 0}
+                <div class="agent-message-list" data-testid="agent-message-list">
+                  {#each agentMessages as message (message.seq)}
+                    <article class="agent-message">
+                      <div class="agent-message-author">{message.data?.actor || $t("APW agent", "เอเจนต์ APW")}</div>
+                      <div class="agent-message-text selectable">{message.message}</div>
+                    </article>
+                  {/each}
+                </div>
+              {/if}
+            {/if}
             <TaskCard job={entry.job} events={$taskEvents[entry.job.id] || []} />
           {/if}
         </div>
@@ -255,6 +300,37 @@
     height: 100%;
     background: var(--bg);
   }
+  .room-strip {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 20px;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .room-strip strong { color: var(--text); font-weight: 600; }
+  .queue-hint { color: var(--accent, #d8a34d); }
+  .provider-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .provider-switch select {
+    max-width: 190px;
+    min-height: 30px;
+    padding: 4px 7px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+  }
+  .provider-switch small { color: var(--faint); }
   .thread-scroll {
     flex: 1;
     overflow-y: auto;
@@ -298,6 +374,32 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  .agent-message-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-width: 680px;
+    margin-left: 42px;
+  }
+  .agent-message {
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel-subtle);
+  }
+  .agent-message-author {
+    margin-bottom: 4px;
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 650;
+  }
+  .agent-message-text {
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .empty-state {
     margin: 48px auto 16px;

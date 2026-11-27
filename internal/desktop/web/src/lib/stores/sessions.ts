@@ -1,5 +1,5 @@
 import { writable, derived, get } from "svelte/store";
-import { getAPI, postAPI, type SessionSummary, type TurnView } from "../api";
+import { getAPI, postAPI, type ModelsPayload, type ProviderOption, type SessionSummary, type TurnView } from "../api";
 import { locale, tr, type AppLocale } from "../i18n";
 import { workspaceStatus, activeProjectPath, setActiveProjectPath, loadStatus, loadAutonomy } from "./workspace";
 import {
@@ -24,6 +24,7 @@ import {
 } from "./tasks";
 
 export const sessions = writable<SessionSummary[]>([]);
+export const conversationProviders = writable<ProviderOption[]>([]);
 export const currentSessionId = writable<string>("");
 export const sessionTurns = writable<TurnView[]>([]);
 export const localPendingTurns = writable<Record<string, TurnView[]>>({});
@@ -76,6 +77,20 @@ export async function loadSessions(): Promise<SessionSummary[]> {
   return [];
 }
 
+export async function loadConversationProviders(): Promise<void> {
+  const res = await getAPI<ModelsPayload>("/api/models");
+  if (res.ok && res.data) conversationProviders.set(res.data.providers || []);
+}
+
+export async function updateConversationProvider(sessionId: string, provider: string): Promise<void> {
+  if (!sessionId) return;
+  const res = await postAPI<{ id: string; provider: string }>(
+    "/api/sessions/" + encodeURIComponent(sessionId) + "/provider",
+    { provider }
+  );
+  if (res.ok) await loadSessions();
+}
+
 function mergeTurns(sessionId: string, serverTurns: TurnView[]): TurnView[] {
   const pending = get(localPendingTurns)[sessionId] || [];
   if (!pending.length) return serverTurns;
@@ -120,7 +135,15 @@ function normWsPath(p?: string): string {
   return (p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
-export async function createNewConversation(targetProjectPath?: string): Promise<string> {
+export interface ConversationOptions {
+  kind?: "direct" | "group";
+  agent?: "architect" | "reflex";
+}
+
+export async function createNewConversation(
+  targetProjectPath?: string,
+  options: ConversationOptions = { kind: "direct", agent: "architect" }
+): Promise<string> {
   const prevBackendWs = get(workspaceStatus)?.workspace || "";
   const explicitTarget =
     targetProjectPath && targetProjectPath !== "__current__" ? targetProjectPath.trim() : "";
@@ -162,7 +185,7 @@ export async function createNewConversation(targetProjectPath?: string): Promise
     await openWorkspaceDir(latestProject);
   }
 
-  const res = await postAPI<{ id: string }>("/api/sessions", {});
+  const res = await postAPI<{ id: string }>("/api/sessions", options);
   const id = res.ok && res.data?.id ? res.data.id : fallbackId;
   explicitNewSessionId = id;
   if (get(currentSessionId) === fallbackId && get(selectedTaskId) === "") {

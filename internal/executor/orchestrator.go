@@ -404,6 +404,7 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 	start := time.Now()
 	e.emit(ProgressEvent{Stage: "analyzing", Message: "Scanning workspace structure and building AST context..."})
 	e.emit(ProgressEvent{Stage: "orchestrator_start", Message: "Starting Agentic Orchestrator..."})
+	e.emitInitialRouteStack()
 
 	if pinned := expandPromptMentions(e.Workspace, instruction, nil); pinned != "" && !strings.Contains(e.ReadContext, pinned) {
 		e.ReadContext += pinned
@@ -462,6 +463,7 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 func (e *Executor) resumeOrchestrated(ctx context.Context, plan *architect.ExecutionPlan, wt *surgeon.Worktree, cp *PlanCheckpoint) (*ExecutionReport, error) {
 	start := time.Now()
 	e.emit(ProgressEvent{Stage: "orchestrator_start", Message: "Resuming Agentic Orchestrator from checkpoint..."})
+	e.emitInitialRouteStack()
 
 	instruction := plan.Objective
 	if instruction == "" && cp.Report != nil && cp.Report.Plan != nil {
@@ -578,6 +580,7 @@ func (e *Executor) runOrchestratorLoop(
 
 	startTurn := len(turns) + 1
 	endTurn := startTurn + turnBudget - 1
+	steerExtensions := 0
 
 	cachePrefix := e.orchestratorCachePrefix(instruction, contextText)
 	surg := surgeon.NewSurgeon()
@@ -605,6 +608,11 @@ func (e *Executor) runOrchestratorLoop(
 	for turn := startTurn; turn <= endTurn; turn++ {
 		if err := ctx.Err(); err != nil {
 			return report, errors.Join(err, save())
+		}
+		incomingSteers := e.drainSteers()
+		for _, message := range incomingSteers {
+			transcript.WriteString("\n[Human direction for the group]\n" + message + "\n")
+			e.emit(ProgressEvent{Stage: "human_steer", Message: message})
 		}
 		tailPrompt := orchestratorTailPrompt(
 			turn, endTurn, checklist, modified,
@@ -735,6 +743,9 @@ func (e *Executor) runOrchestratorLoop(
 			}
 			transcript.WriteString(fmt.Sprintf("\n[Turn %d · review]\n%s\n", turn, reviewMsg))
 			turnRec.Outcome = firstLine(reviewMsg)
+			if strings.TrimSpace(reviewMsg) != "" {
+				e.emit(ProgressEvent{Stage: "agent_message", Actor: "Reflex - Review", Message: clip(strings.TrimSpace(reviewMsg), 1400)})
+			}
 
 		case "finish":
 			coordinatorSummary = strings.TrimSpace(dec.Summary)
@@ -817,6 +828,28 @@ func (e *Executor) runOrchestratorLoop(
 			doneLoop = true
 		}
 
+		lateSteers := e.drainSteers()
+		for _, message := range lateSteers {
+			transcript.WriteString("\n[Human direction for the group]\n" + message + "\n")
+			e.emit(ProgressEvent{Stage: "human_steer", Message: message})
+		}
+		if len(lateSteers) > 0 {
+			turnRec.Actions = append(turnRec.Actions, "human_steer")
+			if doneLoop {
+				doneLoop = false
+				coordinatorSummary = ""
+			}
+			if turn == endTurn && steerExtensions < 3 {
+				endTurn++
+				steerExtensions++
+			}
+		}
+		if len(incomingSteers) > 0 && len(lateSteers) == 0 {
+			turnRec.Actions = append(turnRec.Actions, "human_steer")
+		}
+		if doneLoop && coordinatorSummary != "" {
+			e.emit(ProgressEvent{Stage: "agent_message", Actor: "Architect", Message: clip(coordinatorSummary, 1800)})
+		}
 		turns = append(turns, turnRec)
 		if saveErr := save(); saveErr != nil {
 			return report, saveErr
@@ -945,6 +978,13 @@ func (e *Executor) runOrchestratorLoop(
 		return report, err
 	}
 	return report, nil
+}
+
+func (e *Executor) drainSteers() []string {
+	if e.OnSteer == nil {
+		return nil
+	}
+	return e.OnSteer()
 }
 
 func hasCoderWorker(specs []workerSpec) bool {

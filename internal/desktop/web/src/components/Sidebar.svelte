@@ -11,7 +11,8 @@
     ShieldCheck,
     ShieldAlert,
     FileText,
-    Loader2
+    Loader2,
+    ChevronDown
   } from "lucide-svelte";
   import {
     workspaceStatus,
@@ -63,6 +64,13 @@
 
   let expandedProjects = $state<Record<string, boolean>>({});
   let collapsedFolders = $state<Record<string, boolean>>({});
+  let chatMenuOpen = $state(false);
+
+  function startChat(kind: "direct" | "group", agent?: "architect" | "reflex") {
+    chatMenuOpen = false;
+    centerView.set("thread");
+    void createNewConversation(undefined, { kind, agent });
+  }
 
   function workspaceName(p?: string): string {
     if (!p) return "apw-agent";
@@ -253,6 +261,7 @@
     </div>
   </div>
 
+  <div class="new-chat-wrap">
   <button
     type="button"
     class="new-conv-btn"
@@ -268,6 +277,23 @@
     </span>
     <kbd>Ctrl+N</kbd>
   </button>
+
+  <button
+    type="button"
+    class="new-chat-menu-btn"
+    aria-label={$t("Choose chat type", "เลือกประเภทแชท")}
+    aria-expanded={chatMenuOpen}
+    onclick={() => (chatMenuOpen = !chatMenuOpen)}
+  ><ChevronDown size={14} /></button>
+
+  {#if chatMenuOpen}
+  <div class="chat-menu" role="group" aria-label={$t("New chat type", "ประเภทแชทใหม่")}>
+    <button type="button" onclick={() => startChat("direct", "architect")}>{$t("1:1 Architect", "คุยกับ Architect")}</button>
+    <button type="button" onclick={() => startChat("direct", "reflex")}>{$t("1:1 Reflex", "คุยกับ Reflex")}</button>
+    <button type="button" onclick={() => startChat("group")}>{$t("Agent group", "กลุ่มเอเจนต์")}</button>
+  </div>
+  {/if}
+  </div>
 
   <!-- Global Agent Manager Navigation (Antigravity Style) -->
   <div class="global-nav">
@@ -450,9 +476,10 @@
                       <Loader2 size={13} class="spin-loader" />
                     </span>
                   {/if}
-                  <span class="label"
-                    >{sess.first_instruction || sess.last_instruction || sess.id}</span
-                  >
+                  <span class="label">
+                    <span class="session-kind">{sess.kind === "direct" ? sess.agent === "reflex" ? "Reflex" : "Architect" : $t("Group", "กลุ่ม")}</span>
+                    {sess.first_instruction || sess.last_instruction || sess.id}
+                  </span>
                   {#if sessRunning}
                     <span class="rel-time running-txt">{$t("working", "กำลังทำ")}</span>
                   {:else if sess.updated_at}
@@ -641,7 +668,9 @@
     background: var(--hover);
   }
   .new-conv-btn {
-    margin: 6px 0 8px;
+    flex: 1;
+    min-width: 0;
+    min-height: 38px;
     padding: 6px 8px;
     border: 1px solid var(--line);
     border-radius: 6px;
@@ -656,6 +685,60 @@
   .new-conv-btn:hover {
     border-color: var(--line-strong);
     background: var(--hover);
+  }
+  .new-chat-wrap {
+    position: relative;
+    display: flex;
+    gap: 4px;
+    margin: 6px 0 8px;
+  }
+  .new-chat-menu-btn {
+    width: 38px;
+    min-height: 38px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--text);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .new-chat-menu-btn:hover { background: var(--hover); }
+  .chat-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    left: 0;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    padding: 4px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--panel);
+    box-shadow: var(--shadow-md);
+  }
+  .chat-menu button {
+    min-height: 40px;
+    padding: 7px 9px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .chat-menu button:hover, .chat-menu button:focus-visible { background: var(--hover); outline: none; }
+  .session-kind {
+    display: inline-block;
+    margin-right: 5px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--hover);
+    color: var(--faint);
+    font-size: 9px;
+    vertical-align: 1px;
   }
   .new-left {
     display: flex;

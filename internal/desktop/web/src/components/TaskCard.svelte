@@ -54,6 +54,7 @@
   let commandsExpanded = $state(false);
   let allAcceptanceExpanded = $state(false);
   let orchestratorChecklistExpanded = $state(true);
+  let completedDetailsOpen = $state(false);
   let busy = $state(false);
   let skillNotice = $state("");
   let copiedCmdKey = $state("");
@@ -184,6 +185,7 @@
     return Math.max(0, Math.floor((nowMs - refMs) / 1000));
   });
   const canApply = $derived(job.status === "ready_to_apply");
+  const isCompactCompleted = $derived(job.status === "succeeded" || job.status === "ready_to_apply");
   const canResume = $derived(RESUMABLE_TASK_STATUSES.has(job.status));
   const changedFiles = $derived.by(() => {
     const mod = job.report?.modified_files || [];
@@ -529,7 +531,15 @@
     let badgeTone: FormattedLogEvent["badgeTone"] = "step";
     let category: FormattedLogEvent["category"] = "steps";
 
-    if (rawStage === "planning" || rawStage === "plan_ready" || rawStage.startsWith("research")) {
+    if (rawStage === "agent_message") {
+      badgeLabel = "MESSAGE";
+      badgeTone = "agent";
+      category = "other";
+    } else if (rawStage === "human_steer") {
+      badgeLabel = "YOU STEERED";
+      badgeTone = "plan";
+      category = "other";
+    } else if (rawStage === "planning" || rawStage === "plan_ready" || rawStage.startsWith("research")) {
       badgeLabel = rawStage === "plan_ready" ? "PLAN READY" : rawStage.startsWith("research") ? "CONTEXT" : "PLAN";
       badgeTone = "plan";
       category = rawStage === "research_skipped" ? "alerts" : "steps";
@@ -661,6 +671,18 @@
 <div class="task-card" data-testid="task-card" data-task-id={job.id} data-task-status={job.status}>
   <div class="hdr">
     <div class="hdr-left">
+      {#if isCompactCompleted}
+        <button
+          type="button"
+          class="worked-toggle"
+          onclick={() => (completedDetailsOpen = !completedDetailsOpen)}
+          aria-expanded={completedDetailsOpen}
+          data-testid="completed-details-toggle"
+        >
+          {#if completedDetailsOpen}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
+          <span>Worked for {elapsedText || "—"}</span>
+        </button>
+      {:else}
       {#if isRunning}
         <span class="pulse-dot" aria-hidden="true"></span>
       {/if}
@@ -681,15 +703,12 @@
         {/each}
       {/if}
       <span class="instr">{parsedInstruction.cleanText || job.instruction || job.id}</span>
+      {/if}
     </div>
     <div class="hdr-right">
       {#if isRunning}
         <span class="timer-pill running mono" data-testid="task-live-timer" title={$t("Total elapsed time for this task", "เวลาที่ใช้ไปทั้งหมดในงานนี้")}>
           ⏱ {formatLiveClock(liveElapsedSec)}
-        </span>
-      {:else if elapsedText}
-        <span class="timer-pill done mono" data-testid="task-elapsed-pill" title={$t("Total elapsed time", "เวลาที่ใช้ทั้งหมด")}>
-          ⏱ {elapsedText}
         </span>
       {/if}
       <span
@@ -704,6 +723,7 @@
     </div>
   </div>
 
+  {#if isRunning || !isCompactCompleted || completedDetailsOpen}
   {#if commandEntries.length > 0}
     <div class="ran-commands-wrap" data-testid="ran-commands-wrap">
       <button
@@ -1117,6 +1137,7 @@
       </span>
     </div>
   {/if}
+  {/if}
 
   {#if job.error || actionErr}
     {#if isInterruptedRestart && !actionErr}
@@ -1176,7 +1197,7 @@
 
       {#if elapsedText || changedFiles.length > 0}
         <div class="completion-meta-bar mono">
-          {#if elapsedText}
+          {#if elapsedText && !isCompactCompleted}
             <span>Elapsed time: {elapsedText}</span>
           {/if}
           {#if changedFiles.length > 0}
@@ -1187,6 +1208,7 @@
         </div>
       {/if}
 
+      {#if job.status !== "succeeded"}
       <div class="completion-prompt">
         {#if job.status === "preview_ready"}
           {#if $locale === "th"}
@@ -1217,8 +1239,9 @@
           {/if}
         {/if}
       </div>
+      {/if}
 
-      {#if launchItems.length > 0 && (job.status === "succeeded" || job.status === "ready_to_apply")}
+      {#if launchItems.length > 0 && (job.status === "succeeded" || job.status === "ready_to_apply") && (!isCompactCompleted || completedDetailsOpen)}
         <div class="task-launch-strip" data-testid="task-launch-strip">
           <div class="launch-strip-hdr">
             <span class="launch-strip-title">{$t("⚡ Project Run Commands & Ports (Click to run or copy)", "⚡ คำสั่งรันโปรเจกต์ & พอร์ต (กดรันหรือคัดลอกได้ทันที)")}</span>
@@ -1399,6 +1422,20 @@
     gap: 6px;
     min-width: 0;
     flex: 1;
+  }
+  .worked-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+  }
+  .worked-toggle:hover {
+    color: var(--text);
   }
   .mode-label {
     font-size: 11px;

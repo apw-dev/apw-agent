@@ -59,9 +59,9 @@
         <button
           type="button"
           class="mini-btn"
-          onclick={async () => {
-            await fetchWorkspaceSymbols();
+          onclick={() => {
             rightPanelView.set("symbols");
+            void fetchWorkspaceSymbols();
           }}
           data-testid="open-symbols-btn"
         >
@@ -70,9 +70,9 @@
         <button
           type="button"
           class="mini-btn"
-          onclick={async () => {
-            await fetchWorkspaceGraph();
+          onclick={() => {
             rightPanelView.set("graph");
+            void fetchWorkspaceGraph();
           }}
           data-testid="open-graph-btn"
         >

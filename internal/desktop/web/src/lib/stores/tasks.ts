@@ -603,6 +603,13 @@ export async function submitComposerInstruction(
   return { ok: true, message: "" };
 }
 
+export async function steerGroupTask(taskId: string, instruction: string): Promise<{ ok: boolean; message: string }> {
+  const text = instruction.trim();
+  if (!taskId || !text) return { ok: false, message: "Enter a direction for the active group run." };
+  const res = await postAPI<{ ok: boolean }>("/v1/tasks/" + encodeURIComponent(taskId) + "/steer", { instruction: text });
+  return res.ok ? { ok: true, message: "" } : { ok: false, message: res.message };
+}
+
 export async function runProjectVerify(): Promise<{ ok: boolean; message: string }> {
   const res = await postAPI<TaskJob>("/api/verify", {});
   if (!res.ok || !res.data) {

@@ -164,6 +164,27 @@ func HandlerWith(backend app.API, token string, health any, stop func(), allow f
 		}
 		WriteJSON(w, events)
 	})
+	mux.HandleFunc("POST /v1/tasks/{id}/steer", func(w http.ResponseWriter, r *http.Request) {
+		steerer, ok := backend.(interface {
+			Steer(context.Context, string, string, string) error
+		})
+		if !ok {
+			http.Error(w, "live steering is unavailable", http.StatusNotImplemented)
+			return
+		}
+		var request struct {
+			Instruction string `json:"instruction"`
+		}
+		if err := Decode(r, &request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := steerer.Steer(r.Context(), r.PathValue("id"), "local", request.Instruction); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		WriteJSON(w, map[string]bool{"ok": true})
+	})
 	for _, action := range []string{"cancel", "resume", "apply"} {
 		mux.HandleFunc("POST /v1/tasks/{id}/"+action, func(w http.ResponseWriter, r *http.Request) {
 			id := r.PathValue("id")
@@ -291,6 +312,12 @@ func (c *Client) operation(ctx context.Context, id, owner, action string) (*stor
 func (c *Client) Cancel(ctx context.Context, id, owner string) error {
 	_, err := c.operation(ctx, id, owner, "cancel")
 	return err
+}
+func (c *Client) Steer(ctx context.Context, id, owner, instruction string) error {
+	if err := localOwner(owner); err != nil {
+		return err
+	}
+	return c.Call(ctx, "POST", "/v1/tasks/"+url.PathEscape(id)+"/steer", map[string]string{"instruction": instruction}, nil)
 }
 func (c *Client) Resume(ctx context.Context, id, owner string) (*store.Job, error) {
 	return c.operation(ctx, id, owner, "resume")

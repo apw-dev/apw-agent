@@ -235,6 +235,9 @@ func (e *Executor) runOrchestratorWorkers(
 					Status:     status,
 					Detail:     detail,
 				})
+				if strings.TrimSpace(out.summary) != "" {
+					e.emit(ProgressEvent{Stage: "agent_message", Actor: spec.Name, Message: clip(strings.TrimSpace(out.summary), 1400)})
+				}
 				e.emit(ProgressEvent{
 					Stage:   "worker_done",
 					Passed:  out.err == nil,
@@ -282,6 +285,9 @@ func (e *Executor) runOrchestratorWorkers(
 			Status:     status,
 			Detail:     detail,
 		})
+		if strings.TrimSpace(detail) != "" {
+			e.emit(ProgressEvent{Stage: "agent_message", Actor: out.display, Message: clip(strings.TrimSpace(detail), 1400)})
+		}
 		e.emit(ProgressEvent{
 			Stage:   "worker_done",
 			Passed:  commitErr == nil,
@@ -328,6 +334,9 @@ func (e *Executor) runOrchestratorWorkers(
 			Status:     status,
 			Detail:     detail,
 		})
+		if strings.TrimSpace(detail) != "" {
+			e.emit(ProgressEvent{Stage: "agent_message", Actor: spec.Name, Message: clip(strings.TrimSpace(detail), 1400)})
+		}
 		e.emit(ProgressEvent{
 			Stage:   "worker_done",
 			Passed:  seqErr == nil,
