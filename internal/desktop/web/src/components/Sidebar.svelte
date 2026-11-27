@@ -8,6 +8,7 @@
     Trash2,
     History,
     PanelLeft,
+    Users,
     ShieldCheck,
     ShieldAlert,
     FileText,
@@ -335,6 +336,25 @@
   </div>
 
   <div class="nav-scroll" id="session-list">
+    <div class="agent-section">
+      <div class="agent-section-heading">
+        <span>{$t("Agents", "เอเจนต์")}</span>
+        <small>{$t("Start a chat", "เริ่มแชต")}</small>
+      </div>
+      <button type="button" class="agent-launch" onclick={() => startChat("direct", "architect")} data-testid="start-architect-chat">
+        <span class="agent-avatar architect">A</span>
+        <span class="agent-launch-copy"><strong>Architect</strong><small>{$t("1:1 · Plan and build", "คุยเดี่ยว · วางแผนและพัฒนา")}</small></span>
+      </button>
+      <button type="button" class="agent-launch" onclick={() => startChat("direct", "reflex")} data-testid="start-reflex-chat">
+        <span class="agent-avatar reflex">R</span>
+        <span class="agent-launch-copy"><strong>Reflex</strong><small>{$t("1:1 · Verify changes", "คุยเดี่ยว · ตรวจสอบงาน")}</small></span>
+      </button>
+      <button type="button" class="agent-launch" onclick={() => startChat("group")} data-testid="start-agent-group-chat">
+        <span class="agent-avatar group"><Users size={14} /></span>
+        <span class="agent-launch-copy"><strong>{$t("Agent team", "ทีมเอเจนต์")}</strong><small>{$t("Group chat · Join the discussion", "แชตกลุ่ม · สั่งแทรกได้")}</small></span>
+      </button>
+    </div>
+
     <!-- Multi-Project Header (Antigravity Style) -->
     <div class="projects-header">
       <span class="projects-title">{$t("Projects", "โปรเจกต์")}</span>
@@ -627,6 +647,53 @@
     gap: 1px;
     margin-bottom: 10px;
   }
+  .agent-section {
+    margin: 2px 0 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .agent-section-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 8px 4px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 650;
+  }
+  .agent-section-heading small { color: var(--faint); font-size: 10px; font-weight: 400; }
+  .agent-launch {
+    width: 100%;
+    min-height: 42px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 5px 7px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+  }
+  .agent-launch:hover, .agent-launch:focus-visible { background: var(--hover); outline: none; }
+  .agent-avatar {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    color: #171717;
+    font-size: 12px;
+    font-weight: 750;
+  }
+  .agent-avatar.architect { background: #e7a83e; }
+  .agent-avatar.reflex { background: #6bb8ef; }
+  .agent-avatar.group { background: #a78bfa; }
+  .agent-launch-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .agent-launch-copy strong { font-size: 12px; font-weight: 600; }
+  .agent-launch-copy small { overflow: hidden; color: var(--faint); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
   .global-nav-item {
     width: 100%;
     padding: 6px 8px;

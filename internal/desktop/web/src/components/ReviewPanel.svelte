@@ -200,7 +200,7 @@
         {:else if $selectedTask}
           Task · {$selectedTask.instruction || $selectedTask.id}
         {:else}
-          Workspace Overview
+          Workspace
         {/if}
       </span>
       <button
@@ -222,7 +222,7 @@
         onclick={() => rightPanelView.set("cards")}
         data-testid="tab-overview"
       >
-        {$t("Overview", "ภาพรวม")}
+        {$t("Workspace", "พื้นที่ทำงาน")}
       </button>
       <button
         type="button"
@@ -245,24 +245,6 @@
         data-testid="tab-files"
       >
         {$t("Files", "ไฟล์")}
-      </button>
-      <button
-        type="button"
-        class="nav-tab"
-        class:active={$rightPanelView === "symbols"}
-        onclick={() => openSymbols()}
-        data-testid="tab-symbols"
-      >
-        Symbols
-      </button>
-      <button
-        type="button"
-        class="nav-tab"
-        class:active={$rightPanelView === "graph"}
-        onclick={() => openGraph()}
-        data-testid="tab-graph"
-      >
-        Graph
       </button>
     </div>
 
