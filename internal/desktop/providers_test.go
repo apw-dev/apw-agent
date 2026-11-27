@@ -11,6 +11,7 @@ import (
 
 	"github.com/apiwat/apw-agent/internal/app"
 	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apiwat/apw-agent/internal/session"
 	"github.com/apiwat/apw-agent/internal/store"
 )
 
@@ -153,5 +154,36 @@ func TestAgentConversationButtonsReuseTheirExistingRoom(t *testing.T) {
 	group := create(`{"kind":"group","reuse":true}`)
 	if got := create(`{"kind":"group","reuse":true}`); got != group {
 		t.Fatalf("group chat created twice: %q then %q", group, got)
+	}
+}
+
+func TestNewConversationReusesBlankRoomUntilFirstMessage(t *testing.T) {
+	e := newEnv(t, true, "")
+	create := func() string {
+		t.Helper()
+		status, body := e.do("POST", "/api/sessions", `{"kind":"direct","agent":"architect","reuse_empty":true}`)
+		if status != http.StatusOK {
+			t.Fatalf("create conversation status=%d body=%s", status, body)
+		}
+		return asMap(t, body)["id"].(string)
+	}
+	first := create()
+	if second := create(); second != first {
+		t.Fatalf("repeated New Conversation created another blank room: %q then %q", first, second)
+	}
+	sess, err := session.Load(e.ws, app.SessionFileID(desktopOwner, first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.RecordTurn(session.Turn{Instruction: "first message"})
+	if err := sess.Save(); err != nil {
+		t.Fatal(err)
+	}
+	third := create()
+	if third == first {
+		t.Fatal("New Conversation should create a fresh room after the blank room has a message")
+	}
+	if fourth := create(); fourth != third {
+		t.Fatalf("repeated New Conversation created a second blank room: %q then %q", third, fourth)
 	}
 }

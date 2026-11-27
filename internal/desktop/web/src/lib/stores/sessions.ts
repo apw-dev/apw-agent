@@ -140,11 +140,12 @@ export interface ConversationOptions {
   kind?: "direct" | "group";
   agent?: "architect" | "reflex";
   reuse?: boolean;
+  reuse_empty?: boolean;
 }
 
 export async function createNewConversation(
   targetProjectPath?: string,
-  options: ConversationOptions = { kind: "direct", agent: "architect" }
+  options: ConversationOptions = { kind: "direct", agent: "architect", reuse_empty: true }
 ): Promise<string> {
   if (conversationCreationPromise) return conversationCreationPromise;
   conversationCreationPending.set(true);
@@ -164,7 +165,7 @@ let conversationCreationPromise: Promise<string> | null = null;
 
 async function createConversation(
   targetProjectPath?: string,
-  options: ConversationOptions = { kind: "direct", agent: "architect" }
+  options: ConversationOptions = { kind: "direct", agent: "architect", reuse_empty: true }
 ): Promise<string> {
   const prevBackendWs = get(workspaceStatus)?.workspace || "";
   const explicitTarget =

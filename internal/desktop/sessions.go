@@ -46,10 +46,11 @@ type turnView struct {
 }
 
 type createSessionRequest struct {
-	Kind     string `json:"kind,omitempty"`
-	Agent    string `json:"agent,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Reuse    bool   `json:"reuse,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Agent      string `json:"agent,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	Reuse      bool   `json:"reuse,omitempty"`
+	ReuseEmpty bool   `json:"reuse_empty,omitempty"`
 }
 
 // handleCreateSession persists room settings before the first message is sent.
@@ -61,7 +62,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid session settings")
 			return
 		}
-		persistSettings = req.Reuse || req.Kind != "" || req.Agent != "" || req.Provider != ""
+		persistSettings = req.Reuse || req.ReuseEmpty || req.Kind != "" || req.Agent != "" || req.Provider != ""
 	}
 	if req.Kind == "" {
 		req.Kind = "direct"
@@ -91,8 +92,8 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
 		return
 	}
-	if req.Reuse {
-		if id := findReusableConversation(cfg.Workspace, req.Kind, req.Agent); id != "" {
+	if req.Reuse || req.ReuseEmpty {
+		if id := findReusableConversation(cfg.Workspace, req.Kind, req.Agent, req.ReuseEmpty && !req.Reuse); id != "" {
 			writeJSON(w, map[string]string{"id": id})
 			return
 		}
@@ -124,7 +125,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"id": id})
 }
 
-func findReusableConversation(workspace, kind, agent string) string {
+func findReusableConversation(workspace, kind, agent string, emptyOnly bool) string {
 	entries, err := os.ReadDir(filepath.Join(workspace, ".apw", "sessions"))
 	if err != nil {
 		return ""
@@ -139,6 +140,9 @@ func findReusableConversation(workspace, kind, agent string) string {
 			continue
 		}
 		if kind == "direct" && candidate.Agent != agent {
+			continue
+		}
+		if emptyOnly && len(candidate.History) != 0 {
 			continue
 		}
 		if best == nil || candidate.UpdatedAt.After(best.UpdatedAt) {
