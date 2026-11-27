@@ -167,12 +167,29 @@
     return list;
   });
 
-  async function refreshActiveProjectState(targetSessionId?: string) {
+  let projectNavigationQueue: Promise<void> = Promise.resolve();
+  let projectNavigationRevision = 0;
+
+  function enqueueProjectNavigation(run: (isLatest: () => boolean) => Promise<void>) {
+    const revision = ++projectNavigationRevision;
+    projectNavigationQueue = projectNavigationQueue.catch(() => {}).then(async () => {
+      const isLatest = () => revision === projectNavigationRevision;
+      if (isLatest()) await run(isLatest);
+    });
+    return projectNavigationQueue;
+  }
+
+  async function refreshActiveProjectState(
+    targetSessionId?: string,
+    isLatest: () => boolean = () => true
+  ) {
     await Promise.all([refreshProjectFolders(), loadStatus()]);
+    if (!isLatest()) return;
     await Promise.all([loadSessions(), loadTasks(), loadApprovals(), loadAutonomy()]);
+    if (!isLatest()) return;
     if (targetSessionId) {
       await selectSession(targetSessionId);
-    } else {
+    } else if (isLatest()) {
       await ensureActiveSession();
     }
   }
@@ -182,23 +199,29 @@
       collapsedFolders[path] = !(collapsedFolders[path] ?? false);
       return;
     }
-    centerView.set("thread");
-    if (path && path !== "__current__") {
-      setActiveProjectPath(path);
-    }
-    currentSessionId.set("");
-    await openWorkspaceDir(path);
-    await refreshActiveProjectState();
+    await enqueueProjectNavigation(async (isLatest) => {
+      centerView.set("thread");
+      await openWorkspaceDir(path);
+      if (!isLatest()) return;
+      if (path && path !== "__current__") {
+        setActiveProjectPath(path);
+      }
+      currentSessionId.set("");
+      await refreshActiveProjectState(undefined, isLatest);
+    });
   }
 
   async function handleSelectProjectConversation(path: string, sessionId: string) {
-    centerView.set("thread");
-    if (path && path !== "__current__") {
-      setActiveProjectPath(path);
-    }
-    currentSessionId.set(sessionId);
-    await switchProjectSession(path, sessionId);
-    await refreshActiveProjectState(sessionId);
+    await enqueueProjectNavigation(async (isLatest) => {
+      centerView.set("thread");
+      await switchProjectSession(path, sessionId);
+      if (!isLatest()) return;
+      if (path && path !== "__current__") {
+        setActiveProjectPath(path);
+      }
+      currentSessionId.set(sessionId);
+      await refreshActiveProjectState(sessionId, isLatest);
+    });
   }
 
   async function handleNewConversationInProject(path: string) {
