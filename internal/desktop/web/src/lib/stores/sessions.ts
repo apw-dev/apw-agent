@@ -28,6 +28,7 @@ export const conversationProviders = writable<ProviderOption[]>([]);
 export const currentSessionId = writable<string>("");
 export const sessionTurns = writable<TurnView[]>([]);
 export const localPendingTurns = writable<Record<string, TurnView[]>>({});
+export const conversationCreationPending = writable(false);
 
 export interface SessionGroup {
   label: string;
@@ -141,6 +142,26 @@ export interface ConversationOptions {
 }
 
 export async function createNewConversation(
+  targetProjectPath?: string,
+  options: ConversationOptions = { kind: "direct", agent: "architect" }
+): Promise<string> {
+  if (conversationCreationPromise) return conversationCreationPromise;
+  conversationCreationPending.set(true);
+  const pending = createConversation(targetProjectPath, options);
+  conversationCreationPromise = pending;
+  try {
+    return await pending;
+  } finally {
+    if (conversationCreationPromise === pending) {
+      conversationCreationPromise = null;
+      conversationCreationPending.set(false);
+    }
+  }
+}
+
+let conversationCreationPromise: Promise<string> | null = null;
+
+async function createConversation(
   targetProjectPath?: string,
   options: ConversationOptions = { kind: "direct", agent: "architect" }
 ): Promise<string> {

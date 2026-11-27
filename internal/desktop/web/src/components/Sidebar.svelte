@@ -31,6 +31,7 @@
     sessions,
     groupedSessions,
     currentSessionId,
+    conversationCreationPending,
     localPendingTurns,
     selectSession,
     createNewConversation,
@@ -69,6 +70,7 @@
   let chatMenuOpen = $state(false);
 
   function startChat(kind: "direct" | "group", agent?: "architect" | "reflex") {
+    if ($conversationCreationPending) return;
     chatMenuOpen = false;
     centerView.set("thread");
     void createNewConversation(undefined, { kind, agent });
@@ -263,7 +265,7 @@
     </div>
   </div>
 
-  <div class="new-chat-wrap">
+  <div class="new-chat-wrap" inert={$conversationCreationPending} aria-busy={$conversationCreationPending}>
   <button
     type="button"
     class="new-conv-btn"
@@ -337,7 +339,7 @@
   </div>
 
   <div class="nav-scroll" id="session-list">
-    <div class="agent-section">
+    <div class="agent-section" inert={$conversationCreationPending} aria-busy={$conversationCreationPending}>
       <div class="agent-section-heading">
         <span>{$t("Agents", "เอเจนต์")}</span>
         <button
@@ -663,6 +665,11 @@
     margin: 2px 0 12px;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--line);
+  }
+  .agent-section[aria-busy="true"],
+  .new-chat-wrap[aria-busy="true"] {
+    opacity: 0.65;
+    cursor: wait;
   }
   .agent-section-heading {
     display: flex;
