@@ -3,9 +3,7 @@
   import {
     workspaceStatus,
     connectionState,
-    fetchWorkspaceFiles,
-    fetchWorkspaceSymbols,
-    fetchWorkspaceGraph
+    fetchWorkspaceFiles
   } from "../../lib/stores/workspace";
   import { selectedTask } from "../../lib/stores/tasks";
   import { collapsedCards, toggleCardCollapsed, rightPanelView } from "../../lib/stores/settings";
@@ -55,28 +53,6 @@
           data-testid="open-files-btn"
         >
           /files
-        </button>
-        <button
-          type="button"
-          class="mini-btn"
-          onclick={() => {
-            rightPanelView.set("symbols");
-            void fetchWorkspaceSymbols();
-          }}
-          data-testid="open-symbols-btn"
-        >
-          /symbols
-        </button>
-        <button
-          type="button"
-          class="mini-btn"
-          onclick={() => {
-            rightPanelView.set("graph");
-            void fetchWorkspaceGraph();
-          }}
-          data-testid="open-graph-btn"
-        >
-          /graph
         </button>
       </div>
     </div>

@@ -61,20 +61,6 @@ export const SLASH_COMMANDS: Array<{
     immediate: "files"
   },
   {
-    cmd: "/symbols",
-    label: "/symbols",
-    meta: "Find functions, classes, and types",
-    metaTh: "เปิดดู AST Symbols ทั้งโปรเจกต์",
-    immediate: "symbols"
-  },
-  {
-    cmd: "/graph",
-    label: "/graph",
-    meta: "See which functions call each other",
-    metaTh: "เปิดดู Cross-File Call Impact Graph",
-    immediate: "graph"
-  },
-  {
     cmd: "/board",
     label: "/board",
     meta: "Open Agent Board (Interactive Canvas, Structural Diff & Decision Log)",
