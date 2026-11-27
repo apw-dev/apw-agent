@@ -239,22 +239,42 @@ export async function deleteSession(id: string): Promise<boolean> {
       void postAPI("/v1/tasks/" + encodeURIComponent(job.id) + "/cancel", {});
     }
   }
+  const res = await postAPI<{ id: string; deleted: boolean }>(
+    "/api/sessions/" + encodeURIComponent(id) + "/delete",
+    {}
+  );
+  if (!res.ok) {
+    await loadSessions();
+    if (wasCurrent) await loadSessionDetail(id);
+    return false;
+  }
   sessions.update((list) => list.filter((s) => s.id !== id));
   localPendingTurns.update((cur) => {
     const next = { ...cur };
     delete next[id];
     return next;
   });
-  const res = await postAPI<{ id: string; deleted: boolean }>(
-    "/api/sessions/" + encodeURIComponent(id) + "/delete",
-    {}
-  );
   if (wasCurrent) {
-    await createNewConversation();
+    const remaining = await loadSessions();
+    if (remaining.length > 0) {
+      await selectSession(remaining[0].id);
+    } else {
+      currentSessionId.set("");
+      sessionTurns.set([]);
+      selectedTaskId.set("");
+      latestPlans.set([]);
+      selectedDiffFile.set("");
+      conflictBanner.set(null);
+      rightPanelView.set("cards");
+      centerView.set("thread");
+      explicitNewSessionId = "";
+      const ws = get(activeProjectPath) || get(workspaceStatus)?.workspace || "";
+      rememberSelectionForWorkspace(ws, { session_id: "", task_id: "" });
+    }
   } else {
     await loadSessions();
   }
-  return res.ok;
+  return true;
 }
 
 export async function ensureActiveSession(): Promise<string> {
