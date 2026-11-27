@@ -146,3 +146,16 @@ func (a *invalidatingAPI) Apply(ctx context.Context, id, owner string) (*store.J
 	j, err := a.API.Apply(ctx, id, owner)
 	return j, a.check(err)
 }
+
+// Steer forwards live group-chat instructions through the Desktop bridge.
+// app.API predates live steering, so keep the capability optional for older
+// or test backends while exposing it to the transport handler when available.
+func (a *invalidatingAPI) Steer(ctx context.Context, id, owner, instruction string) error {
+	steerer, ok := a.API.(interface {
+		Steer(context.Context, string, string, string) error
+	})
+	if !ok {
+		return errors.New("live steering is unavailable")
+	}
+	return a.check(steerer.Steer(ctx, id, owner, instruction))
+}

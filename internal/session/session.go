@@ -208,7 +208,18 @@ func (s *Session) BuildContextSummary() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if len(s.History) == 0 && len(s.Memory.TouchedFiles) == 0 {
+	history := s.History
+	// The service persists a pending turn before execution so interrupted work
+	// is not lost. It is already the current prompt, though, and must not be
+	// summarized as a previous failed turn while that prompt is being built.
+	if len(history) > 0 {
+		last := history[len(history)-1]
+		if last.TaskID != "" && !last.Success && last.Error == "" && last.Summary == "" && len(last.ModifiedFiles) == 0 {
+			history = history[:len(history)-1]
+		}
+	}
+
+	if len(history) == 0 && len(s.Memory.TouchedFiles) == 0 {
 		return ""
 	}
 
@@ -233,13 +244,13 @@ func (s *Session) BuildContextSummary() string {
 
 	// Show the most recent turns in detail and older ones as compact digests.
 	recentCount := recentTurns
-	if len(s.History) < recentCount {
-		recentCount = len(s.History)
+	if len(history) < recentCount {
+		recentCount = len(history)
 	}
-	startIdx := len(s.History) - recentCount
+	startIdx := len(history) - recentCount
 	var older []string
 	older = append(older, s.Memory.Earlier...)
-	for _, turn := range s.History[:startIdx] {
+	for _, turn := range history[:startIdx] {
 		older = append(older, digest(turn))
 	}
 	if len(older) > 0 {
@@ -259,8 +270,8 @@ func (s *Session) BuildContextSummary() string {
 	}
 
 	sb.WriteString("\nRecent session conversation history:\n")
-	for i := startIdx; i < len(s.History); i++ {
-		turn := s.History[i]
+	for i := startIdx; i < len(history); i++ {
+		turn := history[i]
 		statusStr := "SUCCESS"
 		switch {
 		case !turn.Success && len(turn.ModifiedFiles) > 0 && !turn.Applied:
