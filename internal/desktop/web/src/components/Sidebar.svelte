@@ -46,6 +46,7 @@
   } from "../lib/stores/tasks";
   import {
     settingsModalOpen,
+    settingsRequestedTab,
     centerView,
     projectFolders,
     refreshProjectFolders,
@@ -339,7 +340,18 @@
     <div class="agent-section">
       <div class="agent-section-heading">
         <span>{$t("Agents", "เอเจนต์")}</span>
-        <small>{$t("Start a chat", "เริ่มแชต")}</small>
+        <button
+          type="button"
+          class="agent-config-button"
+          onclick={() => {
+            settingsRequestedTab.set("models");
+            settingsModalOpen.set(true);
+          }}
+          data-testid="agent-model-settings-btn"
+        >
+          <Settings size={12} />
+          {$t("Models", "ตั้งค่าโมเดล")}
+        </button>
       </div>
       <button type="button" class="agent-launch" onclick={() => startChat("direct", "architect")} data-testid="start-architect-chat">
         <span class="agent-avatar architect">A</span>
@@ -661,7 +673,21 @@
     font-size: 11px;
     font-weight: 650;
   }
-  .agent-section-heading small { color: var(--faint); font-size: 10px; font-weight: 400; }
+  .agent-config-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 5px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 10px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .agent-config-button:hover, .agent-config-button:focus-visible { background: var(--hover); color: var(--text); outline: none; }
   .agent-launch {
     width: 100%;
     min-height: 42px;

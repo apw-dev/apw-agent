@@ -1,7 +1,9 @@
 <script lang="ts">
   import { X } from "lucide-svelte";
+  import { get } from "svelte/store";
   import {
     settingsModalOpen,
+    settingsRequestedTab,
     themeMode,
     updateTheme,
     updateLanguage,
@@ -34,9 +36,13 @@
   let busy = $state(false);
   let errorMsg = $state("");
   let savedMsg = $state("");
+  let wasOpen = false;
 
   $effect(() => {
-    if ($settingsModalOpen) {
+    const isOpen = $settingsModalOpen;
+    if (isOpen && !wasOpen) {
+      activeTab = get(settingsRequestedTab);
+      settingsRequestedTab.set("general");
       errorMsg = "";
       savedMsg = "";
       void loadModels().then((m) => {
@@ -57,6 +63,7 @@
         }
       });
     }
+    wasOpen = isOpen;
   });
 
   function switchTab(tab: "general" | "models" | "messaging" | "workspace") {
