@@ -49,6 +49,7 @@ type createSessionRequest struct {
 	Kind     string `json:"kind,omitempty"`
 	Agent    string `json:"agent,omitempty"`
 	Provider string `json:"provider,omitempty"`
+	Reuse    bool   `json:"reuse,omitempty"`
 }
 
 // handleCreateSession persists room settings before the first message is sent.
@@ -60,7 +61,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_request", "invalid session settings")
 			return
 		}
-		persistSettings = req.Kind != "" || req.Agent != "" || req.Provider != ""
+		persistSettings = req.Reuse || req.Kind != "" || req.Agent != "" || req.Provider != ""
 	}
 	if req.Kind == "" {
 		req.Kind = "direct"
@@ -81,6 +82,21 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		req.Agent = ""
 		req.Provider = ""
 	}
+	if persistSettings {
+		s.sessionMu.Lock()
+		defer s.sessionMu.Unlock()
+	}
+	cfg, _, err := daemon.LoadConfig(s.ConfigPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
+		return
+	}
+	if req.Reuse {
+		if id := findReusableConversation(cfg.Workspace, req.Kind, req.Agent); id != "" {
+			writeJSON(w, map[string]string{"id": id})
+			return
+		}
+	}
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -89,11 +105,6 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	id := "conv-" + hex.EncodeToString(b[:])
 	if !persistSettings {
 		writeJSON(w, map[string]string{"id": id})
-		return
-	}
-	cfg, _, err := daemon.LoadConfig(s.ConfigPath)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
 		return
 	}
 	if req.Provider != "" {
@@ -111,6 +122,33 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{"id": id})
+}
+
+func findReusableConversation(workspace, kind, agent string) string {
+	entries, err := os.ReadDir(filepath.Join(workspace, ".apw", "sessions"))
+	if err != nil {
+		return ""
+	}
+	var best *session.Session
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		candidate, err := session.Load(workspace, strings.TrimSuffix(entry.Name(), ".json"))
+		if err != nil || candidate.Owner != desktopOwner || candidate.Conversation == "" || candidate.Kind != kind {
+			continue
+		}
+		if kind == "direct" && candidate.Agent != agent {
+			continue
+		}
+		if best == nil || candidate.UpdatedAt.After(best.UpdatedAt) {
+			best = candidate
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.Conversation
 }
 
 // handleListSessions lists the Desktop/CLI conversations, newest first. Sessions of other owners

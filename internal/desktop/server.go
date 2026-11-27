@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/apiwat/apw-agent/internal/app"
@@ -38,8 +39,9 @@ type Server struct {
 	// handler is served in-process (the Desktop shell) rather than on a loopback listener.
 	InProcessHost string
 
-	cache   backendCache
-	connect func(context.Context) (app.API, error) // defaults to daemon.Connect(ConfigPath)
+	cache     backendCache
+	connect   func(context.Context) (app.API, error) // defaults to daemon.Connect(ConfigPath)
+	sessionMu sync.Mutex
 }
 
 func NewServer(path, version string) *Server {

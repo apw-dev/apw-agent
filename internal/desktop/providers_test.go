@@ -127,3 +127,31 @@ func TestProviderSettingsCannotDeleteProviderUsedByRole(t *testing.T) {
 		t.Fatalf("status=%d body=%s", status, body)
 	}
 }
+
+func TestAgentConversationButtonsReuseTheirExistingRoom(t *testing.T) {
+	e := newEnv(t, true, "")
+	create := func(request string) string {
+		t.Helper()
+		status, body := e.do("POST", "/api/sessions", request)
+		if status != http.StatusOK {
+			t.Fatalf("create conversation status=%d body=%s", status, body)
+		}
+		id, _ := asMap(t, body)["id"].(string)
+		if id == "" {
+			t.Fatalf("missing conversation ID: %s", body)
+		}
+		return id
+	}
+	reflex := create(`{"kind":"direct","agent":"reflex","reuse":true}`)
+	if got := create(`{"kind":"direct","agent":"reflex","reuse":true}`); got != reflex {
+		t.Fatalf("Reflex chat created twice: %q then %q", reflex, got)
+	}
+	architect := create(`{"kind":"direct","agent":"architect","reuse":true}`)
+	if architect == reflex {
+		t.Fatal("Architect and Reflex must have separate conversations")
+	}
+	group := create(`{"kind":"group","reuse":true}`)
+	if got := create(`{"kind":"group","reuse":true}`); got != group {
+		t.Fatalf("group chat created twice: %q then %q", group, got)
+	}
+}

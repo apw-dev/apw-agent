@@ -73,7 +73,7 @@
     if ($conversationCreationPending) return;
     chatMenuOpen = false;
     centerView.set("thread");
-    void createNewConversation(undefined, { kind, agent });
+    void createNewConversation(undefined, { kind, agent, reuse: true });
   }
 
   function workspaceName(p?: string): string {

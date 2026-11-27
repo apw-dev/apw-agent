@@ -139,6 +139,7 @@ function normWsPath(p?: string): string {
 export interface ConversationOptions {
   kind?: "direct" | "group";
   agent?: "architect" | "reflex";
+  reuse?: boolean;
 }
 
 export async function createNewConversation(
