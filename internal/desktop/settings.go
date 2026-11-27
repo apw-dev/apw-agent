@@ -1,9 +1,12 @@
 package desktop
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -17,6 +20,28 @@ type providerOption struct {
 	Key   string              `json:"key"`
 	Type  config.ProviderType `json:"type"`
 	Model string              `json:"model"`
+}
+
+type managedProvider struct {
+	Key              string              `json:"key"`
+	Type             config.ProviderType `json:"type"`
+	Endpoint         string              `json:"endpoint,omitempty"`
+	Model            string              `json:"model"`
+	CredentialSet    bool                `json:"credential_set"`
+	CredentialMasked string              `json:"credential_masked,omitempty"`
+}
+
+type connectionOption struct {
+	Name       string `json:"name"`
+	Source     string `json:"source"`
+	Connected  bool   `json:"connected"`
+	AuthMethod string `json:"auth_method"`
+	Detail     string `json:"detail"`
+}
+
+type providersPayload struct {
+	Providers   []managedProvider  `json:"providers"`
+	Connections []connectionOption `json:"connections"`
 }
 
 type modelsPayload struct {
@@ -127,6 +152,165 @@ func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {
 		_ = cfg.Save(cfgFile)
 	}
 	writeJSON(w, buildModelsPayload(cfg))
+}
+
+func buildProvidersPayload(cfg *config.Config, credentialRoot string, statuses []auth.ConnectionStatus) providersPayload {
+	keys := make([]string, 0, len(cfg.Providers))
+	for key := range cfg.Providers {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	providers := make([]managedProvider, 0, len(keys))
+	for _, key := range keys {
+		p := cfg.Providers[key]
+		secret := ""
+		if p.APIKeyEnv != "" {
+			secret = strings.TrimSpace(os.Getenv(p.APIKeyEnv))
+			if secret == "" {
+				secret = config.LoadSavedKey(credentialRoot, p.APIKeyEnv)
+			}
+		}
+		providers = append(providers, managedProvider{Key: key, Type: p.Type, Endpoint: p.Endpoint, Model: p.Model, CredentialSet: secret != "", CredentialMasked: config.MaskSecret(secret)})
+	}
+	connections := make([]connectionOption, 0, len(statuses))
+	for _, st := range statuses {
+		connections = append(connections, connectionOption{Name: st.Name, Source: st.Source, Connected: st.Connected, AuthMethod: st.AuthMethod, Detail: st.Detail})
+	}
+	return providersPayload{Providers: providers, Connections: connections}
+}
+
+func (s *Server) handleGetProviders(w http.ResponseWriter, r *http.Request) {
+	cfg, cfgFile, err := daemon.LoadConfig(s.ConfigPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
+		return
+	}
+	root := resolveCredentialRoot(cfg, cfgFile)
+	statuses := auth.DiscoverAll(root, r.URL.Query().Get("refresh") == "1")
+	writeJSON(w, buildProvidersPayload(cfg, root, statuses))
+}
+
+func (s *Server) handleUpdateProviders(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Action   string              `json:"action"`
+		Key      string              `json:"key"`
+		Type     config.ProviderType `json:"type"`
+		Endpoint string              `json:"endpoint"`
+		Model    string              `json:"model"`
+		APIKey   string              `json:"api_key"`
+	}
+	if err := transport.Decode(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	cfg, cfgFile, err := daemon.LoadConfig(s.ConfigPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
+		return
+	}
+	root := resolveCredentialRoot(cfg, cfgFile)
+	key := strings.TrimSpace(body.Key)
+	if key == "" {
+		writeError(w, http.StatusBadRequest, "invalid_provider", "Provider name is required")
+		return
+	}
+	current, exists := cfg.Providers[key]
+	envName := current.APIKeyEnv
+	if envName == "" {
+		envName = providerKeyEnv(key)
+	}
+	secretToSave := ""
+	credentialToDelete := ""
+	switch body.Action {
+	case "delete":
+		if !exists {
+			writeError(w, http.StatusNotFound, "provider_not_found", "Provider not found")
+			return
+		}
+		if cfg.Roles.Architect == key || cfg.Roles.Reflex == key || contains(cfg.Failover.Architect, key) || contains(cfg.Failover.Reflex, key) {
+			writeError(w, http.StatusConflict, "provider_in_use", "Select another model before removing this provider")
+			return
+		}
+		delete(cfg.Providers, key)
+		credentialToDelete = current.APIKeyEnv
+	case "", "save":
+		if body.Type != config.ProviderAPI && body.Type != config.ProviderOpenAI && body.Type != config.ProviderLocal {
+			writeError(w, http.StatusBadRequest, "invalid_provider_type", "Choose Anthropic API, OpenAI-compatible API, or Local")
+			return
+		}
+		provider := config.ProviderConfig{Type: body.Type, Endpoint: strings.TrimSpace(body.Endpoint), Model: strings.TrimSpace(body.Model), APIKeyEnv: "", TimeoutSec: 120}
+		if body.Type == config.ProviderAPI || body.Type == config.ProviderOpenAI {
+			provider.APIKeyEnv = envName
+			secretToSave = strings.TrimSpace(body.APIKey)
+			if provider.APIKeyEnv == "" || (secretToSave == "" && config.LoadSavedKey(root, envName) == "" && strings.TrimSpace(os.Getenv(envName)) == "") {
+				writeError(w, http.StatusBadRequest, "credential_required", "Enter an API key for this provider")
+				return
+			}
+		} else {
+			credentialToDelete = current.APIKeyEnv
+			if strings.TrimSpace(provider.Endpoint) == "" {
+				provider.Endpoint = "http://127.0.0.1:11434"
+			}
+		}
+		cfg.Providers = cloneProviders(cfg.Providers)
+		cfg.Providers[key] = provider
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_action", "Unsupported provider action")
+		return
+	}
+	if err := cfg.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_config", err.Error())
+		return
+	}
+	if secretToSave != "" {
+		if err := config.SaveAuthKey(root, envName, secretToSave); err != nil {
+			writeError(w, http.StatusInternalServerError, "credential_error", "Could not save provider credential")
+			return
+		}
+	}
+	if err := cfg.Save(cfgFile); err != nil {
+		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
+		return
+	}
+	if credentialToDelete != "" {
+		if err := config.DeleteAuthKey(root, credentialToDelete); err != nil {
+			writeError(w, http.StatusInternalServerError, "credential_error", "Provider was saved but its old credential could not be removed")
+			return
+		}
+	}
+	writeJSON(w, buildProvidersPayload(cfg, root, auth.DiscoverAll(root, false)))
+}
+
+var providerEnvUnsafe = regexp.MustCompile(`[^A-Z0-9]+`)
+
+func providerKeyEnv(key string) string {
+	clean := providerEnvUnsafe.ReplaceAllString(strings.ToUpper(key), "_")
+	clean = strings.Trim(clean, "_")
+	if clean == "" {
+		clean = "PROVIDER"
+	}
+	if len(clean) > 40 {
+		clean = clean[:40]
+	}
+	digest := sha256.Sum256([]byte(strings.TrimSpace(key)))
+	return "APW_PROVIDER_" + clean + "_" + hex.EncodeToString(digest[:4]) + "_API_KEY"
+}
+
+func contains(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneProviders(in map[string]config.ProviderConfig) map[string]config.ProviderConfig {
+	out := make(map[string]config.ProviderConfig, len(in)+1)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func (s *Server) handleUpdateModels(w http.ResponseWriter, r *http.Request) {

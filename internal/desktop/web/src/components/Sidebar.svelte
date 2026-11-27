@@ -344,13 +344,13 @@
           type="button"
           class="agent-config-button"
           onclick={() => {
-            settingsRequestedTab.set("models");
+            settingsRequestedTab.set("providers");
             settingsModalOpen.set(true);
           }}
-          data-testid="agent-model-settings-btn"
+          data-testid="agent-provider-settings-btn"
         >
           <Settings size={12} />
-          {$t("Models", "ตั้งค่าโมเดล")}
+          {$t("Providers", "บัญชี Provider")}
         </button>
       </div>
       <button type="button" class="agent-launch" onclick={() => startChat("direct", "architect")} data-testid="start-architect-chat">

@@ -26,6 +26,28 @@ export interface ProviderOption {
   model: string;
 }
 
+export interface ManagedProvider {
+  key: string;
+  type: string;
+  endpoint?: string;
+  model: string;
+  credential_set: boolean;
+  credential_masked?: string;
+}
+
+export interface ProviderConnection {
+  name: string;
+  source: string;
+  connected: boolean;
+  auth_method: string;
+  detail: string;
+}
+
+export interface ProvidersPayload {
+  providers: ManagedProvider[];
+  connections: ProviderConnection[];
+}
+
 export interface ModelsPayload {
   architect: string;
   reflex: string;

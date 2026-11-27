@@ -85,3 +85,45 @@ func TestRunWithoutModelReportsNoModel(t *testing.T) {
 		t.Fatalf("status=%d body=%s", status, body)
 	}
 }
+
+func TestProviderSettingsStoreEachAPIKeyOutsideWorkspaceConfig(t *testing.T) {
+	e := newEnv(t, true, "")
+	secret := "test-provider-secret-12345"
+	status, response := e.do("POST", "/api/providers", `{"key":"personal-openai","type":"openai","endpoint":"https://api.openai.com/v1","model":"gpt-4.1-mini","api_key":"`+secret+`"}`)
+	if status != http.StatusOK {
+		t.Fatalf("save provider status=%d body=%s", status, response)
+	}
+	if strings.Contains(string(response), secret) {
+		t.Fatal("provider response exposed the raw API key")
+	}
+	cfg, err := config.Load(e.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := cfg.Providers["personal-openai"]
+	if provider.APIKeyEnv == "" || provider.APIKeyEnv == "OPENAI_API_KEY" {
+		t.Fatalf("provider key must use a distinct credential reference: %+v", provider)
+	}
+	if got := config.LoadSavedKey(e.ws, provider.APIKeyEnv); got != secret {
+		t.Fatalf("saved key = %q", got)
+	}
+	configData, err := os.ReadFile(e.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(configData), secret) {
+		t.Fatal("apw.json contains the raw API key")
+	}
+	status, payload := e.do("GET", "/api/providers", "")
+	if status != http.StatusOK || !strings.Contains(string(payload), `"credential_set":true`) {
+		t.Fatalf("provider status endpoint status=%d body=%s", status, payload)
+	}
+}
+
+func TestProviderSettingsCannotDeleteProviderUsedByRole(t *testing.T) {
+	e := newEnv(t, true, "")
+	status, body := e.do("POST", "/api/providers", `{"action":"delete","key":"m"}`)
+	if status != http.StatusConflict || !strings.Contains(string(body), "provider_in_use") {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+}

@@ -58,7 +58,7 @@ export const selectedDiffFile = writable<string>("");
 export const highlightedFileLine = writable<number | null>(null);
 export const composerDraftText = writable<string>("");
 export const settingsModalOpen = writable<boolean>(false);
-export const settingsRequestedTab = writable<"general" | "models" | "messaging" | "workspace">("general");
+export const settingsRequestedTab = writable<"general" | "providers" | "models" | "messaging" | "workspace">("general");
 export const workspacePopoverOpen = writable<boolean>(false);
 export const contextMenu = writable<ContextMenuState | null>(null);
 

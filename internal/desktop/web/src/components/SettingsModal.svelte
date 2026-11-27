@@ -12,16 +12,25 @@
   import { locale, t, tNow, type AppLocale } from "../lib/i18n";
   import {
     modelsState,
+    providersState,
     channelsState,
     workspaceStatus,
     loadModels,
+    loadProviders,
+    saveProviderConfig,
     saveModelsConfig,
     loadChannels,
     saveChannelsConfig,
     toggleWorkspaceTrust
   } from "../lib/stores/workspace";
 
-  let activeTab = $state<"general" | "models" | "messaging" | "workspace">("general");
+  let activeTab = $state<"general" | "providers" | "models" | "messaging" | "workspace">("general");
+  let providerKey = $state("");
+  let providerType = $state("api");
+  let providerEndpoint = $state("https://api.anthropic.com");
+  let providerModel = $state("");
+  let providerAPIKey = $state("");
+  let editingProvider = $state("");
   let architect = $state("");
   let reflex = $state("");
   let architectFallback = $state("");
@@ -55,6 +64,7 @@
           sandboxMode = m.sandbox_mode || "off";
         }
       });
+      void loadProviders();
       void loadChannels().then((c) => {
         if (c?.telegram) {
           telegramEnabled = c.telegram.enabled;
@@ -66,10 +76,78 @@
     wasOpen = isOpen;
   });
 
-  function switchTab(tab: "general" | "models" | "messaging" | "workspace") {
+  function switchTab(tab: "general" | "providers" | "models" | "messaging" | "workspace") {
     activeTab = tab;
     errorMsg = "";
     savedMsg = "";
+  }
+
+  function startNewProvider() {
+    editingProvider = "";
+    providerKey = "";
+    providerType = "api";
+    providerEndpoint = "https://api.anthropic.com";
+    providerModel = "";
+    providerAPIKey = "";
+    errorMsg = "";
+  }
+
+  function selectProvider(key: string) {
+    const p = $providersState?.providers.find((item) => item.key === key);
+    if (!p) return startNewProvider();
+    editingProvider = p.key;
+    providerKey = p.key;
+    providerType = p.type;
+    providerEndpoint = p.endpoint || "";
+    providerModel = p.model;
+    providerAPIKey = "";
+    errorMsg = "";
+  }
+
+  async function onSaveProvider() {
+    if (busy) return;
+    busy = true;
+    errorMsg = "";
+    savedMsg = "";
+    const res = await saveProviderConfig({
+      key: providerKey.trim(),
+      type: providerType,
+      endpoint: providerEndpoint.trim(),
+      model: providerModel.trim(),
+      api_key: providerAPIKey
+    });
+    if (!res.ok) errorMsg = res.message;
+    else {
+      providerAPIKey = "";
+      editingProvider = providerKey.trim();
+      savedMsg = tNow("Provider saved. Its key is stored separately in .apw/auth.json.", "บันทึก Provider แล้ว โดยเก็บ key แยกใน .apw/auth.json");
+      await loadProviders();
+    }
+    busy = false;
+  }
+
+  async function onDeleteProvider() {
+    if (busy || !editingProvider) return;
+    busy = true;
+    errorMsg = "";
+    savedMsg = "";
+    const res = await saveProviderConfig({ action: "delete", key: editingProvider });
+    if (!res.ok) errorMsg = res.message;
+    else {
+      savedMsg = tNow("Provider removed", "ลบ Provider แล้ว");
+      startNewProvider();
+      await loadProviders();
+    }
+    busy = false;
+  }
+
+  async function onRefreshProviders() {
+    if (busy) return;
+    busy = true;
+    const result = await loadProviders(true);
+    if (!result) errorMsg = tNow("Could not refresh provider connections", "รีเฟรชสถานะ Provider ไม่สำเร็จ");
+    else savedMsg = tNow("Provider connections refreshed", "รีเฟรชสถานะ Provider แล้ว");
+    busy = false;
   }
 
   function parseAllowUsersInput(raw: string): { ok: boolean; ids: number[]; error: string } {
@@ -232,6 +310,15 @@
       <button
         type="button"
         class="tab"
+        class:active={activeTab === "providers"}
+        onclick={() => switchTab("providers")}
+        data-testid="settings-tab-providers"
+      >
+        {$t("Providers", "บัญชี Provider")}
+      </button>
+      <button
+        type="button"
+        class="tab"
         class:active={activeTab === "general"}
         onclick={() => switchTab("general")}
         data-testid="settings-tab-general"
@@ -308,6 +395,55 @@
               </button>
             {/each}
           </div>
+        </div>
+      {:else if activeTab === "providers"}
+        <div class="field">
+          <div class="lbl-row">
+            <label for="provider-select">{$t("Configured providers", "Provider ที่ตั้งค่าไว้")}</label>
+            <button type="button" class="btn" onclick={onRefreshProviders} disabled={busy} data-testid="refresh-providers-btn">{$t("Refresh sign-in status", "รีเฟรชสถานะการเชื่อมต่อ")}</button>
+          </div>
+          <select id="provider-select" value={editingProvider} onchange={(event) => selectProvider(event.currentTarget.value)}>
+            <option value="">{$t("+ Add a provider", "+ เพิ่ม Provider")}</option>
+            {#each $providersState?.providers || [] as p (p.key)}
+              <option value={p.key}>{p.key} · {p.type} · {p.credential_set ? $t("Connected", "เชื่อมต่อแล้ว") : $t("Needs sign-in / key", "รอเข้าสู่ระบบ / API key")}</option>
+            {/each}
+          </select>
+          <div class="provider-list" data-testid="provider-connection-list">
+            {#each $providersState?.connections || [] as c (`${c.source}-${c.name}`)}
+              <div class="provider-connection"><span class:connected={c.connected} class="connection-dot"></span><span><strong>{c.name}</strong><small>{c.source} · {c.auth_method || (c.connected ? $t("Signed in", "เข้าสู่ระบบแล้ว") : $t("Not signed in", "ยังไม่ได้เข้าสู่ระบบ"))}</small>{#if c.detail}<small>{c.detail}</small>{/if}</span></div>
+            {/each}
+          </div>
+        </div>
+        <div class="field">
+          <label for="provider-key">{$t("Provider name", "ชื่อ Provider")}</label>
+          <input id="provider-key" class="text-inp mono" bind:value={providerKey} placeholder="openai-work" disabled={!!editingProvider} data-testid="provider-name-input" />
+        </div>
+        <div class="field">
+          <label for="provider-type">{$t("Connection type", "ประเภทการเชื่อมต่อ")}</label>
+          <select id="provider-type" bind:value={providerType}>
+            <option value="api">Anthropic API</option>
+            <option value="openai">OpenAI-compatible API</option>
+            <option value="local">Local / Ollama</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="provider-endpoint">{$t("Endpoint", "Endpoint")}</label>
+          <input id="provider-endpoint" class="text-inp mono" bind:value={providerEndpoint} placeholder={providerType === "api" ? "https://api.anthropic.com" : "http://127.0.0.1:11434"} />
+        </div>
+        <div class="field">
+          <label for="provider-model">{$t("Model ID", "ชื่อ Model")}</label>
+          <input id="provider-model" class="text-inp mono" bind:value={providerModel} placeholder={providerType === "api" ? "claude-sonnet-4-20250514" : "model name"} data-testid="provider-model-input" />
+        </div>
+        {#if providerType !== "local"}
+          <div class="field">
+            <div class="lbl-row"><label for="provider-api-key">{$t("API key", "API key")}</label>{#if $providersState?.providers.find((p) => p.key === editingProvider)?.credential_set}<span class="hint">{$t("Key saved separately", "บันทึก key แยกแล้ว")}</span>{/if}</div>
+            <input id="provider-api-key" type="password" autocomplete="new-password" class="text-inp mono" bind:value={providerAPIKey} placeholder={$providersState?.providers.find((p) => p.key === editingProvider)?.credential_masked || $t("Paste this provider's API key", "วาง API key ของ Provider นี้")} data-testid="provider-api-key-input" />
+            <div class="hint">{$t("Each provider has its own credential. The secret is never written to apw.json.", "แต่ละ Provider เก็บ credential แยกกัน และจะไม่เขียน secret ลง apw.json")}</div>
+          </div>
+        {/if}
+        <div class="provider-actions">
+          <button type="button" class="btn primary" onclick={onSaveProvider} disabled={busy} data-testid="save-provider-btn">{$t("Save provider", "บันทึก Provider")}</button>
+          {#if editingProvider}<button type="button" class="link-btn" onclick={onDeleteProvider} disabled={busy} data-testid="delete-provider-btn">{$t("Remove provider", "ลบ Provider")}</button>{/if}
         </div>
       {:else if activeTab === "models"}
         <div class="field">
@@ -470,7 +606,7 @@
 
     <div class="ftr">
       <button type="button" class="btn" onclick={() => settingsModalOpen.set(false)}>{$t("Close", "ปิด")}</button>
-      {#if activeTab !== "general"}
+      {#if activeTab !== "general" && activeTab !== "providers"}
         <button
           type="button"
           class="btn primary"
@@ -506,6 +642,7 @@
     z-index: 70;
     display: flex;
     flex-direction: column;
+    max-height: calc(100vh - 32px);
   }
   .hdr {
     display: flex;
@@ -556,6 +693,7 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    overflow-y: auto;
   }
   .field {
     display: flex;
@@ -613,6 +751,39 @@
     font-size: 11.5px;
     color: var(--muted);
     line-height: 1.4;
+  }
+  .provider-list {
+    display: grid;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+  .provider-connection {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 24px;
+  }
+  .provider-connection strong,
+  .provider-connection small {
+    display: block;
+  }
+  .provider-connection strong { font-size: 11.5px; }
+  .provider-connection small { color: var(--muted); font-size: 10.5px; }
+  .connection-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+    flex: 0 0 auto;
+  }
+  .connection-dot.connected { background: var(--ok); }
+  .provider-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
   }
   .theme-group {
     display: flex;

@@ -5,6 +5,7 @@ import {
   postAPI,
   type StatusPayload,
   type ModelsPayload,
+  type ProvidersPayload,
   type ChannelsPayload,
   type AutonomyPayload,
   type FileSymbols,
@@ -30,6 +31,7 @@ export const agentBoardState = writable<AgentBoardPayload | null>(null);
 export const connectionState = writable<"connecting" | "connected" | "error">("connecting");
 export const connectionError = writable<string>("");
 export const modelsState = writable<ModelsPayload | null>(null);
+export const providersState = writable<ProvidersPayload | null>(null);
 export const channelsState = writable<ChannelsPayload | null>(null);
 export const autonomyState = writable<AutonomyPayload | null>(null);
 export const instructionsContent = writable<{ path: string; content: string; truncated: boolean } | null>(null);
@@ -95,6 +97,28 @@ export async function saveModelsConfig(patch: {
   }
   modelsState.set(res.data);
   await loadStatus();
+  return { ok: true, message: "" };
+}
+
+export async function loadProviders(forceRefresh = false): Promise<ProvidersPayload | null> {
+  const res = await getAPI<ProvidersPayload>(forceRefresh ? "/api/providers?refresh=1" : "/api/providers");
+  if (!res.ok || !res.data) return null;
+  providersState.set(res.data);
+  return res.data;
+}
+
+export async function saveProviderConfig(patch: {
+  action?: "save" | "delete";
+  key: string;
+  type?: string;
+  endpoint?: string;
+  model?: string;
+  api_key?: string;
+}): Promise<{ ok: boolean; message: string }> {
+  const res = await postAPI<ProvidersPayload>("/api/providers", patch);
+  if (!res.ok || !res.data) return { ok: false, message: res.message };
+  providersState.set(res.data);
+  await loadModels();
   return { ok: true, message: "" };
 }
 

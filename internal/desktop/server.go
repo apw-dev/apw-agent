@@ -73,6 +73,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/models", s.handleGetModels)
 	mux.HandleFunc("POST /api/models", s.handleUpdateModels)
+	mux.HandleFunc("GET /api/providers", s.handleGetProviders)
+	mux.HandleFunc("POST /api/providers", s.handleUpdateProviders)
 	mux.HandleFunc("GET /api/channels", s.handleGetChannels)
 	mux.HandleFunc("POST /api/channels", s.handleUpdateChannels)
 	mux.HandleFunc("GET /api/symbols", s.handleSymbols)
