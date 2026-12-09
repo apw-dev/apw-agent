@@ -3,7 +3,7 @@
 **An AI coding agent that plans, edits, and tests your code in a safe copy of your repo — and only touches your files when you say so.**
 
 [![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](go.mod)
-[![Frontend](https://img.shields.io/badge/Desktop-Wails_v2_%2B_Svelte_5-FF3E00?logo=svelte&logoColor=white)](internal/desktop/web)
+[![Frontend](https://img.shields.io/badge/Desktop-Wails_v2_%2B_React_19-61DAFB?logo=react&logoColor=white)](internal/desktop/web)
 [![Protocol](https://img.shields.io/badge/Protocol-ACP_%7C_JSON--RPC_2.0-4A90E2)](internal/acp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 

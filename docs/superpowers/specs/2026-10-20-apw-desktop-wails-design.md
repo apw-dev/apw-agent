@@ -2,6 +2,8 @@
 
 Date: 2026-10-20 · Status: approved in brainstorming, pending written-spec review
 
+> **Historical note:** The frontend section of this spec is superseded by the React migration (commit `7913167`).
+
 ## 1. Intent
 
 **Problem (user's words, summarized):** the Desktop is an Edge `--app` window, not a real app. The window and taskbar entry are Edge's, browser behaviors leak through (right-click Back/Reload/Inspect, `Ctrl+R`, `Ctrl+F`, zoom), the user's Edge extensions run inside it, and the layout looks like a web page that is not pleasant to use.

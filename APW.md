@@ -7,7 +7,7 @@ APW reads this file before it plans, reviews, or patches changes.
 - `apw-agent` is a Go 1.27+ AI Developer OS built around the Triad architecture:
   - `cmd/apw` (CLI & interactive shell), `cmd/apwd` (24/7 background daemon), `cmd/apw-desktop` (native Windows Wails v2 shell `APW.exe`).
   - `internal/architect` (Spec-First planner), `internal/surgeon` (Read-Before-Write snapshot, SHA-256 drift guard, AST & cross-file symbol graph), `internal/reflex` (multi-language verification pipeline & self-healing loop), `internal/executor` (Triad orchestrator & iterative re-planner).
-  - `internal/desktop` (backend server) + `internal/desktop/web` (embedded Svelte 5 + TypeScript + Vite frontend).
+  - `internal/desktop` (backend server) + `internal/desktop/web` (embedded React 19 + TypeScript + Vite frontend).
   - `internal/store` (SQLite task store, episodic memory, 24/7 autonomy schedules & goals).
 
 ## Conventions

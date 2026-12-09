@@ -68,7 +68,7 @@ apw-agent/
 │   ├── surgeon/                    # [Surgeon] Read-Before-Write, SHA-256 Guard, AST & Call Graph
 │   ├── executor/                   # Triad Orchestrator, Subagent Waves, Delegates & Failover Routing
 │   ├── daemon/                     # Lifecycle Manager for apwd & Skill Discovery
-│   ├── desktop/                    # Desktop Server & Embedded Svelte 5 Frontend (internal/desktop/web/)
+│   ├── desktop/                    # Desktop Server & Embedded React Frontend (internal/desktop/web/)
 │   ├── acp/                        # Agent Client Protocol (ACP) stdio server for IDE/Editor integration
 │   ├── eval/                       # Benchmark Runner with Hidden Test Fixtures (apw eval)
 │   ├── project/                    # Automatic Language & Build Pipeline Detection (Go/TS/Rust/Python/.NET/HTML)

@@ -40,23 +40,31 @@ Remaining before claiming all supported transports and channels production-ready
 - Run a non-dry `apw cleanup` on a long-lived workspace after reviewing protected legacy tasks.
 - Verify live Telegram channel delivery against the real service with an authorized token and allowlist.
 
-## 4. Desktop — Native Windows Shell (`APW.exe`) & Svelte 5 Frontend
+## 4. Desktop — Native Windows Shell (`APW.exe`) & React 19 Frontend
 
-Implemented on top of the shared `app.API` service and stored task/events (no separate Desktop executor), per [the Wails + Svelte 5 design spec](superpowers/specs/2026-10-20-apw-desktop-wails-design.md):
+Implemented on top of the shared `app.API` service and stored task/events (no separate Desktop executor); the native Wails shell follows [the Wails desktop design spec](superpowers/specs/2026-10-20-apw-desktop-wails-design.md), while the frontend was migrated from Svelte 5 to React 19 in commit `7913167`:
 
 - **Native Windows shell (`cmd/apw-desktop` → `APW.exe`)**:
   - Wails v2.17 native window with in-process `AssetServer.Handler` (no localhost port opened), single-instance lock with workspace forwarding, plus `--new-window` support for independent side-by-side windows.
   - Multi-workspace host (`WorkspaceHost`) keeping opened project servers cached in memory so background tasks continue running across instantaneous project switches.
   - Win32 geometry persistence in `%APPDATA%\APW\desktop.json`, embedded multi-size window/taskbar icons (`WM_SETICON`), Windows 11 Mica backdrop and light/dark caption sync, native folder dialog (`Ctrl+O`), and automatic sibling `APW.exe` launch from `apw desktop`.
-- **Svelte 5 + TypeScript + Vite frontend (`internal/desktop/web/`, embedded via `internal/desktop/embed.go`)**:
-  - Strict CSP (`script-src 'self'`) with `<meta name="apw-token">` injection, bundled `Noto Sans` & `Noto Sans Thai` fonts, Warm Paper light / Warm Ink dark themes (WCAG 2.1 AA contrast tokens), and instant Bilingual UI (`en` / `th` via `i18n.ts`).
-  - Freely resizable left sidebar and right review/file panels with persisted widths:
-    - **Multi-Project Sidebar (`Sidebar.svelte`)**: Antigravity-style `Projects` tree across active and recent workspaces with inline sessions, active/running indicators, New Window / Remove Project actions, search filter (`Ctrl+K`), Unified Thread & Recent Tasks, Agent Board, and Autonomy view switches.
-    - **Center Thread & Composer (`Thread.svelte`, `Composer.svelte`)**: rich `MarkdownView` (Mermaid diagrams, syntax-highlighted code blocks), inline live `TaskCard`, `ApprovalCard`, `@file` mention autocomplete, model role/failover selector pills, and mode selector (`ask`/`auto`/`plan`/`unverified`).
-    - **Agent Board, Model Flow Runner & Prompt Inspector (`AgentBoardView.svelte`, `FlowCanvas.svelte`, `ModelFlowRunner.svelte`, `PromptInspectorModal.svelte`, `RunConsoleDock.svelte`)**: interactive XYFlow canvas for parallel subagent waves, live Architect/Reflex failover route visualization, full outgoing prompt & response inspection (`PromptTrace` with size, latency, model, and stage), and docked terminal/run console.
-    - **Right Review & File Tree Panel (`ReviewPanel.svelte`, `FileTreeView.svelte`, `DiffView.svelte`)**: unified/split diff toggle, Shiki syntax highlighting, structured acceptance/verification/reflex evidence, workspace file explorer, conflict banner, and explicit Apply/Discard footer.
+- **React 19 + TypeScript + Vite 6 + Tailwind CSS 4 frontend (`internal/desktop/web/`, embedded via `internal/desktop/embed.go`)**:
+  - Strict CSP (`script-src 'self'`) with `<meta name="apw-token">` injection, bundled `IBM Plex Sans Thai Looped` (weights 400–700) & `Google Sans Code` variable fonts (`@fontsource/ibm-plex-sans-thai-looped`, `@fontsource-variable/google-sans-code`), light/dark `.dark` theme and `en`/`th` language persisted in `localStorage`, UI text scale (`A-` / `A` / `A+`), global codebase search modal (`Ctrl+K` via `/api/search`), and keyboard-accessible resizable left sidebar (`220px–420px`) and right review panel (`280px–560px`).
+  - **Sidebar & Agent Workspace (`WorkspaceSidebar.tsx`, `AgentWorkspaceView.tsx`)**: multi-workspace switcher (`Repositories`), native folder picker button, thread/agent filter, `Lead & Specialist Team` roster (with auto-hired agent saving), `Parallel Worktrees` switcher, session history (`Threads`) with delete, 6 view tabs, run-mode selector (`execute`, `preview`, `review`, `unverified`), `All`/`Chat`/`MCP` stream filter, live `token_stream` and checklist card, and floating composer with `@Agent` mentions, drag-and-drop file attachments, Team/Direct toggle, live steering, and task stop.
+  - **Rich Trace Cards & Markdown (`RichAgentTraceCard.tsx`, `MarkdownMessage.tsx`)**: `TimelineMarker`, `ThinkingReasoningBlock`, `ChainOfThoughtStepper`, `CommitBadgeCard`, `InlineFileTree`, `RichCodeBlock` (regex/keyword tokenization, `+`/`-` diff tinting, embedded line numbers, collapse/wrap/download/copy), `McpConversationTurnCard`, and `McpGroupedTurnCard` (grouped MCP turn progress, thinking windows, expandable step rows, and changed-files bar), plus custom `MarkdownContent` (headings, lists, tables, `[!NOTE]`/`[!TIP]`/`[!WARNING]` callouts, clickable file-path chips, and clickable `@Agent` badges).
+  - **Right Review Panel, Settings & Agent Studio (`ReviewPanel.tsx`, `SettingsModal.tsx`, `NewAgentView.tsx`)**: `Diff & Verify` and `Files` tabs with pending tool/apply approvals (`Allow Once` / `Always` / `Deny`), `Verification Gate` (`Trust Repo`, `reflex_attempts`, `Run Project Verify`), `App & Dev Runner` script/log controls, unified diff and file previews (`CodeBlock`), and explicit `Apply Verified Changes to Repo` footer; 2-column `SettingsModal` (`CEO & Team Routing`, `Models & Credentials`, `Workspace & Policy`, `Appearance & Language`); and `NewAgentView` with CEO/Builder/Auditor presets and 3D clay `AgentAvatar` customizer.
+  - **Visual Pod, Workflow Graph, MCP & Traffic (`VisualAgentConversationView.tsx`, `WorkflowGraphView.tsx`, `McpServerView.tsx`, `TrafficDashboardView.tsx`)**: animated `Visual Agent Collaboration Pod` canvas with acoustic FX (`motion` + `dolphinAcousticEngine.ts`) and live steering; zoomable horizontal/vertical `WorkflowGraphView` execution node graph with detail popover; `McpServerView` for Streamable HTTP MCP, Cloudflare Tunnel (`cloudflared`), semi-harness approvals, and per-agent URL/JSON config copying; and `TrafficDashboardView` for live request/token/latency metrics and USD/THB cost estimates.
 
-Desktop completion gate: covered by Playwright E2E (`internal/desktop/web/e2e/desktop.spec.ts`), frontend contract tests (`src/contract.test.ts` + `TestFrontendFixturesMatchGoTypes`), Vitest unit suites, and Go desktop server tests (`internal/desktop`, `cmd/apw-desktop`).
+Desktop completion gate: covered by Playwright E2E (`internal/desktop/web/e2e/desktop.spec.ts` against `go run ./internal/desktop/e2ehelper`), `tsc --noEmit`, Vitest + Testing Library unit tests (`src/agentkit.test.tsx`), `TestFrontendFixturesMatchGoTypes` (`internal/desktop/devfixture`), and Go desktop tests (`internal/desktop`, `cmd/apw-desktop`).
+
+Known gaps after the React migration:
+
+- No Resume action in the UI for interrupted/cancelled tasks (`POST /v1/tasks/{id}/resume` is only reachable via API/CLI).
+- Theme is not synced with the native shell (`SetTheme` / `GetShellState().theme` / `<html data-theme>` are unused; `App.tsx` only toggles `.dark` in `localStorage`).
+- No Telegram/Messaging settings tab in `SettingsModal`.
+- No "Open in Explorer" context menu on changed files (`RevealInExplorer` is unused).
+- Markdown links are not routed through the native external-link handler (`openExternalURL` / `BrowserOpenURL`).
+- Browser shortcut guard in `App.tsx` does not block `Ctrl+P`, zoom keys (`Ctrl +/-/0`), or `Ctrl+Shift+I` (`isBlockedBrowserShortcut` in `src/lib/shell.ts` is unused).
 
 ## 5. Multi-Agent Orchestration, Subagents & Self-Evolving Autonomy
 

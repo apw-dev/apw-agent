@@ -224,7 +224,7 @@ func (s *Server) handleGetBoard(w http.ResponseWriter, r *http.Request) {
 		Architecture: BoardArchitectureInfo{
 			AppType:           "Open-source Local-first Desktop Application",
 			License:           "MIT License",
-			CoreBase:          "Code OSS Core + Native Workbench (Go / Wails v2 / Svelte 5)",
+			CoreBase:          "Code OSS Core + Native Workbench (Go / Wails v2 / React 19)",
 			DiffEngine:        "Rust / AST Structural Diff Engine (แยกโครงสร้าง Core, Tests, Docs)",
 			PluginSystem:      "Declarative Display & Auto-Collapse Plugin Pipeline",
 			SupportedOS:       []string{"macOS", "Linux (Fedora)", "Windows (Beta)", "Web Self-hosted / Cloud (Roadmap)"},

@@ -12,7 +12,7 @@ The output is a new directory and ZIP under `.apw/releases`, a SHA-256 checksum,
 
 ## Native Desktop (`APW.exe`) and NSIS installer
 
-`APW.exe` is the native Windows Desktop shell built with Wails v2 (`cmd/apw-desktop`). It hosts the workspace's `internal/desktop` server in-process via the Wails AssetServer (no localhost port opened) and embeds the compiled Svelte 5 + TypeScript + Vite frontend (`internal/desktop/web/dist`).
+`APW.exe` is the native Windows Desktop shell built with Wails v2 (`cmd/apw-desktop`). It hosts the workspace's `internal/desktop` server in-process via the Wails AssetServer (no localhost port opened) and embeds the compiled React + TypeScript + Vite frontend (`internal/desktop/web/dist`).
 
 To build the NSIS installer (`APW-Setup-<version>.exe`) with Start Menu shortcut, uninstaller, and optional PATH registration:
 

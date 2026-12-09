@@ -33,6 +33,8 @@ Remaining acceptance: API transports and real local-model servers have no config
 
 ## APW.exe native shell & Svelte 5 frontend (phases 1–3)
 
+> Note: Phases 1–3 below were accepted on the former Svelte 5 UI; the frontend was replaced by React 19 in commit `7913167`.
+
 Build under test: `cmd/apw-desktop` (Wails v2.17.0) + `internal/desktop/web` (Svelte 5 + TypeScript + Vite), with `apw.exe` and `apwd.exe` built next to it. Each result names its evidence. **Automated** means a named test that runs in CI. **Live** means it was observed on this machine (Windows 11, two monitors, 100% scaling). **NOT VERIFIED** means nobody has checked it in the running window yet.
 
 | # | Check | Expected | Result |
@@ -61,3 +63,13 @@ Latest run (2026-10-20, `0.1.0-rc.14`):
 - Go: 373 passed across all 35 packages (`go test -mod=readonly -count=1 -skip TestLive ./...`) and `cmd/apw-desktop` (`-tags desktop`) passes
 - Wails native build: `wails build -s -clean -skipbindings` produces `cmd/apw-desktop/build/bin/APW.exe` cleanly
 - CLI & Daemon acceptance (`scripts/accept_cli.py`): passed all checks (`matching_sibling_daemon_with_original_path`, `crash_resume_exact_step`, `restart_did_not_replay_model`, `real_console_ctrl_c_exit_130`, `cancel_persisted`)
+
+## React desktop UI (2026-12-09)
+
+Build under test: `internal/desktop/web` (React 19 + TypeScript + Vite 6 + Tailwind CSS 4, commit `7913167`) embedded in `internal/desktop`.
+
+- `tsc`: ok
+- Vitest: 12 passed (30 consecutive runs)
+- Playwright E2E: 1 passed (flow: load, new conversation, review, preview, diff, execute -> apply with approval, reload, delete)
+- `go test ./internal/desktop/...`: ok
+- Live status: not yet live-tested in `APW.exe` on a clean machine.
