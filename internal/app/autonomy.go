@@ -13,9 +13,9 @@ import (
 
 func (s *Service) isIdle() bool {
 	s.mu.Lock()
-	active := s.activeID
+	activeCount := len(s.activeCancels)
 	s.mu.Unlock()
-	if active != "" {
+	if activeCount > 0 {
 		return false
 	}
 	if _, err := s.Store.Pending(s.ctx); err == nil {

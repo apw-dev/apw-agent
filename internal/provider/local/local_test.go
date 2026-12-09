@@ -195,3 +195,97 @@ func TestProviderRequiresExplicitCompletedResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestPromptCachingPrefixAndChatCompletionsURL(t *testing.T) {
+	cases := map[string]string{
+		"http://127.0.0.1:11434":                                  "http://127.0.0.1:11434/v1/chat/completions",
+		"https://api.openai.com":                                  "https://api.openai.com/v1/chat/completions",
+		"https://api.openai.com/v1":                               "https://api.openai.com/v1/chat/completions",
+		"https://generativelanguage.googleapis.com/v1beta/openai": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+		"https://example.com/v1/chat/completions":                 "https://example.com/v1/chat/completions",
+	}
+	for in, want := range cases {
+		if got := chatCompletionsURL(in); got != want {
+			t.Fatalf("chatCompletionsURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	var captured chatCompletionRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"message":       map[string]string{"content": "ok"},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{
+				"prompt_tokens":     120,
+				"completion_tokens": 15,
+				"prompt_tokens_details": map[string]any{
+					"cached_tokens": 96,
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	provider := newTestLocalProvider(t, server.URL)
+	resp, err := provider.Ask(context.Background(), core.ModelRequest{
+		System:      "You are APW.",
+		CachePrefix: "STATIC_REPO_CONTEXT",
+		Prompt:      "STATIC_REPO_CONTEXT\nFix bug in main.go",
+	})
+	if err != nil {
+		t.Fatalf("Ask failed: %v", err)
+	}
+	if len(captured.Messages) != 2 || captured.Messages[0].Role != "system" || captured.Messages[1].Role != "user" {
+		t.Fatalf("expected [system, user] messages for prefix caching, got %+v", captured.Messages)
+	}
+	if captured.Messages[1].Content != "Fix bug in main.go" {
+		t.Fatalf("expected user message to contain only dynamic tail, got %q", captured.Messages[1].Content)
+	}
+	if resp.Usage == nil || resp.Usage.CacheReadInputTokens != 96 {
+		t.Fatalf("expected CacheReadInputTokens=96, got %+v", resp.Usage)
+	}
+}
+
+func TestOpenAISSETokenStreaming(t *testing.T) {
+	var sawStreamFlag bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sawStreamFlag, _ = body["stream"].(bool)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"data: {\"model\":\"gpt-4.1\",\"choices\":[{\"delta\":{\"content\":\"Stream \"}}]}\n\n" +
+				"data: {\"model\":\"gpt-4.1\",\"choices\":[{\"delta\":{\"content\":\"works\"},\"finish_reason\":\"stop\"}]}\n\n" +
+				"data: {\"model\":\"gpt-4.1\",\"choices\":[],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":6,\"prompt_tokens_details\":{\"cached_tokens\":64}}}\n\n" +
+				"data: [DONE]\n\n",
+		))
+	}))
+	defer server.Close()
+
+	provider := newTestLocalProvider(t, server.URL)
+	var chunks []string
+	resp, err := provider.Ask(context.Background(), core.ModelRequest{
+		RequestID: "oa-stream-1",
+		Prompt:    "hi",
+		OnToken:   func(delta string) { chunks = append(chunks, delta) },
+	})
+	if err != nil {
+		t.Fatalf("OpenAI streaming Ask failed: %v", err)
+	}
+	if !sawStreamFlag {
+		t.Fatal("expected stream=true in OpenAI request body")
+	}
+	if resp.Content != "Stream works" || len(chunks) != 2 || !resp.Completed {
+		t.Fatalf("unexpected OpenAI stream result: content=%q chunks=%v completed=%v", resp.Content, chunks, resp.Completed)
+	}
+	if resp.Usage == nil || resp.Usage.CacheReadInputTokens != 64 {
+		t.Fatalf("expected cached_tokens=64, got %+v", resp.Usage)
+	}
+}
+
+

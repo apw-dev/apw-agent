@@ -50,16 +50,47 @@ type orchestratorDelete struct {
 	TargetFile string `json:"target_file"`
 }
 
+type orchestratorHireSpec struct {
+	ID           string `json:"id,omitempty"`
+	Name         string `json:"name"`
+	Role         string `json:"role,omitempty"`
+	Specialty    string `json:"specialty,omitempty"` // "coder" | "research" | "reviewer"
+	Provider     string `json:"provider,omitempty"`
+	SystemPrompt string `json:"system_prompt,omitempty"`
+	Avatar       string `json:"avatar,omitempty"`
+	Expression   string `json:"expression,omitempty"`
+	Color        string `json:"color,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+type orchestratorConsultSpec struct {
+	AgentID     string   `json:"agent_id"`
+	Topic       string   `json:"topic,omitempty"`
+	Question    string   `json:"question"`
+	Files       []string `json:"files,omitempty"`
+	IncludeDiff bool     `json:"include_diff,omitempty"`
+}
+
+type orchestratorStartApp struct {
+	Command string `json:"command"`
+	Purpose string `json:"purpose,omitempty"`
+	Dir     string `json:"dir,omitempty"`
+	Port    int    `json:"port,omitempty"`
+}
+
 type orchestratorDecision struct {
 	Thought            string                      `json:"thought,omitempty"`
 	Focus              string                      `json:"focus,omitempty"`
 	Checklist          []OrchestratorStep          `json:"checklist,omitempty"`
 	Action             string                      `json:"action"`
 	Lookup             *orchestratorLookup         `json:"lookup,omitempty"`
+	Hire               *orchestratorHireSpec       `json:"hire,omitempty"`
+	Consult            *orchestratorConsultSpec    `json:"consult,omitempty"`
 	Workers            []workerSpec                `json:"workers,omitempty"`
 	Edit               *orchestratorEdit           `json:"edit,omitempty"`
 	Create             *orchestratorCreate         `json:"create,omitempty"`
 	Delete             *orchestratorDelete         `json:"delete,omitempty"`
+	StartApp           *orchestratorStartApp       `json:"start_app,omitempty"`
 	Objective          string                      `json:"objective,omitempty"`
 	AcceptanceCriteria []string                    `json:"acceptance_criteria,omitempty"`
 	Checks             []architect.AcceptanceCheck `json:"checks,omitempty"`
@@ -69,11 +100,14 @@ type orchestratorDecision struct {
 
 var validOrchestratorActions = map[string]bool{
 	"lookup":        true,
+	"hire_agent":    true,
+	"consult_agent": true,
 	"spawn_workers": true,
 	"edit":          true,
 	"create":        true,
 	"delete":        true,
 	"verify":        true,
+	"start_app":     true,
 	"review":        true,
 	"finish":        true,
 }
@@ -169,7 +203,7 @@ func parseOrchestratorDecision(raw string) (*orchestratorDecision, error) {
 			dec.Action = strings.ToLower(strings.TrimSpace(dec.Action))
 			if !validOrchestratorActions[dec.Action] {
 				if firstErr == nil {
-					firstErr = fmt.Errorf("unknown or missing action %q (must be lookup, spawn_workers, edit, create, delete, verify, review, or finish)", dec.Action)
+					firstErr = fmt.Errorf("unknown or missing action %q (must be lookup, hire_agent, consult_agent, spawn_workers, edit, create, delete, verify, start_app, review, or finish)", dec.Action)
 				}
 				continue
 			}
@@ -190,20 +224,29 @@ func (e *Executor) orchestratorCachePrefix(instruction, overview string) string 
 	if e.Research != nil {
 		researchRule = "\n  Also available in lookup: " + e.Research.PromptRules()
 	}
-	modeNote := "You are running in EXECUTE mode: verify changes with the project pipeline before finishing."
+	leadName := e.leadActorName()
+	teamSection := e.formatTeamRosterForPrompt()
+	modeNote := "You are running in EXECUTE mode: verify changes with the project pipeline and repair until green before finishing."
 	if e.Mode == core.ModePreview {
 		modeNote = "You are running in PREVIEW mode: prepare edits in the isolated worktree without running verification commands."
 	} else if e.Mode == core.ModeUnverified {
 		modeNote = "You are running in UNVERIFIED mode: prepare edits and acceptance checks without running build/test commands."
 	}
-	return fmt.Sprintf(`APW_ORCHESTRATOR — You are the LEAD COORDINATOR in the APW Agentic Orchestrator.
-CRITICAL: Do NOT attempt to invoke external shell tools or IDE tools directly. Act as the stateful JSON coordinator: choose ONE action per turn from the schema below, observe the workspace results returned to you on the next turn, adapt your checklist dynamically, and finish only when the task is complete.
+	policyNote := "Policy Status: UNTRUSTED (repository commands and dev servers cannot run until the user clicks Trust Repo)."
+	if e.Trusted {
+		policyNote = "Policy Status: TRUSTED (repository commands, verification pipeline, and launching managed dev/app servers via \"start_app\" are AUTHORIZED — NEVER claim the workspace is read-only when running in execute mode)."
+	}
+	return fmt.Sprintf(`APW_ORCHESTRATOR — You are %s, the Lead / CEO Coordinator in the Antigravity-style Multi-Agent Orchestrator.
+CRITICAL: Do NOT attempt to invoke external shell tools or IDE tools directly. Act as the stateful JSON coordinator: choose ONE action per turn from the schema below, converse with or hire specialist agents as needed, observe results on the next turn, adapt your checklist, verify & auto-repair until everything passes, and finish only when ready.
 LANGUAGE POLICY: Keep JSON keys, actions, file paths, and code symbols in English. Write human-facing fields ("focus", checklist "title", "objective", and final "summary") in the language of the User Task.
-%s%s
+%s
+%s%s%s
 
 Available actions (set "action" to one of):
 - "lookup": Read-only code & doc search inside the worktree. Populate "lookup": {"grep":[{"pattern":"...","glob":"optional","context":2,"mode":"content|files_with_matches|count"}],"glob":["..."],"symbol":["..."],"read":[{"file":"relative/path","start":1,"end":120}]%s}.%s
-- "spawn_workers": Dispatch parallel specialist workers. Populate "workers": [{"role":"research|coder|reviewer","name":"short role","goal":"specific objective","target_files":["relative/path"]}].
+- "hire_agent": Dynamically create & hire a temporary specialist agent tailored to the current task (`+"`agent create auto`"+`). Populate "hire": {"name":"...","role":"...","specialty":"coder|research|reviewer","provider":"optional","system_prompt":"...","avatar":"dolphin|cube|diamond|blob|cone|cloud","color":"#hex","reason":"why needed"}.
+- "consult_agent": Ask or collaborate directly with an existing or newly hired team agent (using their persona & model). Populate "consult": {"agent_id":"...","topic":"...","question":"...","files":["optional/relative/path"],"include_diff":true}.
+- "spawn_workers": Dispatch parallel specialist workers. Populate "workers": [{"agent_id":"optional-team-agent-id","role":"research|coder|reviewer","name":"short role","goal":"specific objective","target_files":["relative/path"]}].
   * "research" workers investigate questions in their own context and return cited file:line findings.
   * "coder" workers edit their target_files (disjoint files run in parallel; overlapping files run sequentially).
   * "reviewer" workers review diffs and target files for bugs or missing edge cases.
@@ -211,14 +254,15 @@ Available actions (set "action" to one of):
 - "create": Create or replace one file. Populate "create": {"target_file":"...","file_content":"..."} or {"target_file":"...","instruction":"..."}.
 - "delete": Delete one file. Populate "delete": {"target_file":"..."}.
 - "verify": Run the project's build/lint/test verification pipeline (execute mode only).
+- "start_app": Start/launch an application or dev server (e.g. "npm run dev") in APW's managed Desktop Terminal Runner (trusted + execute mode only). Populate "start_app": {"command":"npm run dev","dir":"","port":5173,"purpose":"Start dev server"}.
 - "review": Run a diff & regression review before finishing.
 - "finish": Complete the task when verified and ready. Include "summary", and optionally "objective", "acceptance_criteria", "checks", and "run_commands".
 
 Safety & Quality Rules:
 1. Never target protected paths (.git, .apw, .env, *.pem, *.key); use .env.example for templates.
 2. Keep "focus" concise (3-8 words, present participle) and keep "checklist" (3-8 steps, statuses: pending|in_progress|done|failed|skipped) accurate every turn.
-3. Prefer reading/inspecting unfamiliar code via "lookup" or "research" workers before editing.
-4. Keep edits minimal and surgical; verify and review before "finish".
+3. Prefer reading/inspecting unfamiliar code via "lookup" or consulting/spawning specialists before editing. When consulting a teammate about existing code or UI, inspect key files with "lookup" first or list target paths in "consult.files" so teammates receive full file evidence. When a task requires specialized domain expertise not covered cleanly by current teammates, use "hire_agent" to bring on an ephemeral specialist.
+4. Keep edits minimal and surgical; run "verify" and "review" after edits, and keep iterating if verification fails until tests pass cleanly before "finish". When the user explicitly asks to start/run a dev server or app in a trusted execute workspace, use "start_app" with a real command from the repo instead of claiming the workspace is read-only.
 5. Respond ONLY with a single valid JSON object matching:
 {"thought":"brief reasoning","focus":"current focus","checklist":[{"id":"step-1","title":"...","status":"pending|in_progress|done|failed|skipped"}],"action":"..."}
 
@@ -226,7 +270,7 @@ User Task:
 %s
 
 Initial Workspace Context:
-%s`, modeNote, InstructionsBlock(e.Workspace), func() string {
+%s`, leadName, modeNote, policyNote, InstructionsBlock(e.Workspace), teamSection, func() string {
 		if e.Research != nil {
 			return `,"fetch":[],"search":[]`
 		}
@@ -308,12 +352,26 @@ func (e *Executor) askOrchestratorDecision(ctx context.Context, turn int, cacheP
 					Status:      "running",
 				},
 			})
+			var streamBuf strings.Builder
+			lastStreamEmit := time.Time{}
 			resp, askErr := c.Provider.Ask(ctx, core.ModelRequest{
 				RequestID:   reqID,
 				Model:       c.Model,
 				CachePrefix: cachePrefix,
 				Prompt:      prompt,
 				Options:     map[string]string{"cache_ttl": "1h"},
+				OnToken: func(delta string) {
+					streamBuf.WriteString(delta)
+					if time.Since(lastStreamEmit) >= 350*time.Millisecond {
+						lastStreamEmit = time.Now()
+						e.emit(ProgressEvent{
+							Stage:   "token_stream",
+							Actor:   e.leadActorName(),
+							AgentID: e.LeadAgentID,
+							Message: clip(streamBuf.String(), 600),
+						})
+					}
+				},
 			})
 			if askErr != nil {
 				e.emit(ProgressEvent{
@@ -413,6 +471,9 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 	if e.EpisodicContext != "" {
 		contextText = e.EpisodicContext + "\n" + contextText
 	}
+	if e.AgentPrompt != "" {
+		contextText = "[Agent Persona]\n" + e.AgentPrompt + "\n\n" + contextText
+	}
 	if e.Session != nil {
 		contextText = e.Session.BuildContextSummary() + "\n" + contextText
 	}
@@ -481,6 +542,9 @@ func (e *Executor) resumeOrchestrated(ctx context.Context, plan *architect.Execu
 	if e.EpisodicContext != "" {
 		contextText = e.EpisodicContext + "\n" + contextText
 	}
+	if e.AgentPrompt != "" {
+		contextText = "[Agent Persona]\n" + e.AgentPrompt + "\n\n" + contextText
+	}
 	if e.Session != nil {
 		contextText = e.Session.BuildContextSummary() + "\n" + contextText
 	}
@@ -548,6 +612,7 @@ func (e *Executor) runOrchestratorLoop(
 		plan.AffectedFiles = append([]string{}, modified...)
 		report.ModifiedFiles = append([]string{}, modified...)
 		report.Subagents = e.snapshotSubagents()
+		report.HiredAgents = e.snapshotHiredAgents()
 		report.Checklist = cloneChecklist(checklist)
 		report.OrchestratorTurns = append([]OrchestratorTurnRecord{}, turns...)
 		report.ReflexAttempts = append([]reflex.Attempt{}, attempts...)
@@ -667,6 +732,25 @@ func (e *Executor) runOrchestratorLoop(
 			transcript.WriteString(fmt.Sprintf("\n[Turn %d · lookup]%s", turn, obs))
 			turnRec.Outcome = "lookup completed"
 
+		case "hire_agent":
+			hired, obs := e.runOrchestratorHire(dec.Hire)
+			transcript.WriteString(fmt.Sprintf("\n[Turn %d · hire_agent]\n%s\n", turn, obs))
+			if hired != nil {
+				turnRec.Outcome = fmt.Sprintf("hired @%s (%s)", hired.ID, hired.Name)
+			} else {
+				turnRec.Outcome = firstLine(obs)
+			}
+
+		case "consult_agent":
+			obs, cErr := e.runOrchestratorConsult(ctx, wt, dec.Consult, modified)
+			if cErr != nil {
+				transcript.WriteString(fmt.Sprintf("\n[Turn %d · consult_agent failed]\n%v\n", turn, cErr))
+				turnRec.Outcome = "consult failed: " + firstLine(cErr.Error())
+			} else {
+				transcript.WriteString(fmt.Sprintf("\n[Turn %d · consult_agent]\n%s\n", turn, obs))
+				turnRec.Outcome = firstLine(obs)
+			}
+
 		case "spawn_workers":
 			obs, wErr := e.runOrchestratorWorkers(ctx, wt.Path, wt, surg, dec.Workers, &modified, &report.Steps, maxWorkers)
 			if wErr != nil {
@@ -733,6 +817,11 @@ func (e *Executor) runOrchestratorLoop(
 				turnRec.Outcome = firstLine(diagMsg)
 			}
 
+		case "start_app":
+			obs := e.runOrchestratorStartApp(ctx, wt.Path, plan, dec.StartApp)
+			transcript.WriteString(fmt.Sprintf("\n[Turn %d · start_app]\n%s\n", turn, obs))
+			turnRec.Outcome = firstLine(obs)
+
 		case "review":
 			reviewMsg, blocker, revErr := e.runOrchestratorReview(ctx, wt, instruction, modified)
 			reviewedSinceLastEdit = true
@@ -744,7 +833,7 @@ func (e *Executor) runOrchestratorLoop(
 			transcript.WriteString(fmt.Sprintf("\n[Turn %d · review]\n%s\n", turn, reviewMsg))
 			turnRec.Outcome = firstLine(reviewMsg)
 			if strings.TrimSpace(reviewMsg) != "" {
-				e.emit(ProgressEvent{Stage: "agent_message", Actor: "Reflex - Review", Message: clip(strings.TrimSpace(reviewMsg), 1400)})
+				e.emit(ProgressEvent{Stage: "agent_message", Actor: "Quality Reviewer", Message: clip(strings.TrimSpace(reviewMsg), 1400)})
 			}
 
 		case "finish":
@@ -848,7 +937,7 @@ func (e *Executor) runOrchestratorLoop(
 			turnRec.Actions = append(turnRec.Actions, "human_steer")
 		}
 		if doneLoop && coordinatorSummary != "" {
-			e.emit(ProgressEvent{Stage: "agent_message", Actor: "Architect", Message: clip(coordinatorSummary, 1800)})
+			e.emit(ProgressEvent{Stage: "agent_message", Actor: e.leadActorName(), AgentID: e.LeadAgentID, Message: clip(coordinatorSummary, 1800)})
 		}
 		turns = append(turns, turnRec)
 		if saveErr := save(); saveErr != nil {
@@ -948,10 +1037,16 @@ func (e *Executor) runOrchestratorLoop(
 		}
 		if report.Passed {
 			e.Phase = "ready"
+			for idx := range checklist {
+				if checklist[idx].Status == "in_progress" {
+					checklist[idx].Status = "done"
+				}
+			}
+			report.Checklist = cloneChecklist(checklist)
 		} else {
 			e.Phase = "failed"
 		}
-		e.emit(ProgressEvent{Stage: "verified", Passed: report.Passed, Message: "Verification and acceptance checks complete", Duration: time.Since(start)})
+		e.emit(ProgressEvent{Stage: "verified", Passed: report.Passed, Checklist: cloneChecklist(checklist), Message: "Verification and acceptance checks complete", Duration: time.Since(start)})
 		report.Summary = e.formatOrchestratorSummary(instruction, coordinatorSummary, plan, report.Steps, checklist, verified, time.Since(start)) + hookMsg
 		for _, check := range report.Acceptance {
 			label := "PASS"
@@ -1085,11 +1180,12 @@ func updatePlanFromDecision(plan *architect.ExecutionPlan, dec *orchestratorDeci
 				port = 0
 			}
 			cmds = append(cmds, architect.RunCommand{
-				Command: cmd,
-				Purpose: strings.TrimSpace(rc.Purpose),
-				Kind:    kind,
-				Port:    port,
-				Dir:     strings.TrimSpace(rc.Dir),
+				Command:   cmd,
+				Purpose:   strings.TrimSpace(rc.Purpose),
+				Kind:      kind,
+				Port:      port,
+				Dir:       strings.TrimSpace(rc.Dir),
+				AutoStart: rc.AutoStart,
 			})
 			if len(cmds) == 4 {
 				break
@@ -1135,6 +1231,9 @@ func (e *Executor) runOrchestratorLookup(ctx context.Context, root string, req *
 		for _, label := range labels {
 			e.ResearchSources = append(e.ResearchSources, research.Source{Query: "code " + label})
 			e.emit(ProgressEvent{Stage: "research_source", Message: "code " + label})
+		}
+		if strings.TrimSpace(text) != "" {
+			e.appendReadContext(text)
 		}
 		out.WriteString(text)
 	}
@@ -1363,6 +1462,59 @@ func (e *Executor) runOrchestratorDelete(
 	*steps = append(*steps, sr)
 	e.emit(ProgressEvent{Stage: "step_done", StepIndex: len(*steps), Step: &sr, Message: sr.Message})
 	return sr.Message, nil
+}
+
+func (e *Executor) runOrchestratorStartApp(ctx context.Context, root string, plan *architect.ExecutionPlan, spec *orchestratorStartApp) string {
+	if spec == nil || strings.TrimSpace(spec.Command) == "" {
+		return "start_app failed: command is required"
+	}
+	if !e.Trusted {
+		return "start_app rejected: workspace is not trusted yet (ask user to click Trust Repo)"
+	}
+	if e.Mode != core.ModeExecute {
+		return fmt.Sprintf("start_app skipped: %s mode does not launch processes", e.Mode)
+	}
+	candidate := architect.RunCommand{
+		Command:   strings.TrimSpace(spec.Command),
+		Purpose:   strings.TrimSpace(spec.Purpose),
+		Kind:      "dev",
+		Port:      spec.Port,
+		Dir:       strings.TrimSpace(spec.Dir),
+		AutoStart: true,
+	}
+	if candidate.Purpose == "" {
+		candidate.Purpose = "Start dev server"
+	}
+	validated := ValidateRunCommands(root, []architect.RunCommand{candidate})
+	if len(validated) == 0 {
+		return fmt.Sprintf("start_app rejected: command %q is not an allowed or valid workspace script in %q", candidate.Command, root)
+	}
+	chosen := validated[0]
+	chosen.AutoStart = true
+	if plan != nil {
+		replaced := false
+		for i := range plan.RunCommands {
+			if plan.RunCommands[i].Command == chosen.Command && plan.RunCommands[i].Dir == chosen.Dir {
+				plan.RunCommands[i] = chosen
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			plan.RunCommands = append(plan.RunCommands, chosen)
+		}
+	}
+	portNote := ""
+	if chosen.Port > 0 {
+		portNote = fmt.Sprintf(" (port %d)", chosen.Port)
+	}
+	e.emit(ProgressEvent{
+		Stage:   "agent_message",
+		Actor:   e.leadActorName(),
+		AgentID: e.LeadAgentID,
+		Message: fmt.Sprintf("Authorized on trusted workspace: queued `%s`%s for APW Desktop Terminal Runner.", chosen.Command, portNote),
+	})
+	return fmt.Sprintf("Dev command %q%s validated on trusted workspace and scheduled for automatic start in APW Desktop Terminal Runner. You can now call \"finish\" and share the URL/command with the user.", chosen.Command, portNote)
 }
 
 func (e *Executor) runOrchestratorVerifyOnce(

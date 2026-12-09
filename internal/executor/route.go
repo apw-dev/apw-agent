@@ -62,5 +62,5 @@ func isQuestion(instruction string) bool {
 
 // answerPrompt asks for a direct, evidence-based answer to a question about the workspace.
 func answerPrompt(question, overview string) string {
-	return "Answer the user's question directly and concisely from the supplied source and project files. Cite relevant file paths (file:line) as evidence. If the user asks about an issue or how to implement something, explain clearly. Answer in the language of the question.\nQuestion: " + question + "\n" + overview
+	return "Answer the user's question directly and concisely from the supplied source and project files. Do NOT invoke external shell commands or local CLI file readers (rely only on the APW-supplied context; if essential omitted files must be inspected first, respond once with ONLY {\"lookup\":{\"grep\":[{\"pattern\":\"...\"}],\"glob\":[\"**/*\"],\"read\":[{\"file\":\"relative/path\",\"start\":1,\"end\":200}],\"symbol\":[]}}). Cite relevant file paths (file:line) as evidence. If the user asks about an issue or how to implement something, explain clearly. Answer in the language of the question.\nQuestion: " + question + "\n" + overview
 }

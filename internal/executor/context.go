@@ -398,15 +398,23 @@ func omittedSymbolSkeleton(omitted []string, graph *surgeon.WorkspaceGraph) stri
 var (
 	rePromptMention  = regexp.MustCompile(`(?:^|\s)@(#?[A-Za-z0-9_./\\-]+(?:#L?\d+(?:-\d+)?)?)`)
 	reBarePathTokens = regexp.MustCompile(`(?:^|[\s` + "`" + `"'(:])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]+)(?:#L?\d+(?:-\d+)?)?`)
+	reAttachedFiles  = regexp.MustCompile(`(?m)^\[Attached files:\s*([^\]]+)\]\s*$`)
 )
 
-// expandPromptMentions resolves @file/path, @file/path#L10-20, @#SymbolName, and bare relative
-// file paths (e.g. docs/specs/design.md) referenced in instruction.
+// expandPromptMentions resolves @file/path, @file/path#L10-20, @#SymbolName, [Attached files: ...],
+// and bare relative file paths (e.g. docs/specs/design.md) referenced in instruction.
 func expandPromptMentions(root, instruction string, graph *surgeon.WorkspaceGraph) string {
 	if strings.TrimSpace(instruction) == "" {
 		return ""
 	}
 	var tokens []string
+	for _, m := range reAttachedFiles.FindAllStringSubmatch(instruction, 4) {
+		for _, part := range strings.Split(m[1], ",") {
+			if clean := strings.TrimSpace(part); clean != "" {
+				tokens = append(tokens, filepath.ToSlash(clean))
+			}
+		}
+	}
 	if strings.Contains(instruction, "@") {
 		for _, m := range rePromptMention.FindAllStringSubmatch(instruction, 8) {
 			tokens = append(tokens, strings.TrimSpace(m[1]))
@@ -583,6 +591,24 @@ func promptSourceSnippet(filePath, content string) string {
 	return content
 }
 
+func (e *Executor) appendReadContext(entry string) {
+	if strings.TrimSpace(entry) == "" {
+		return
+	}
+	e.delegateMu.Lock()
+	defer e.delegateMu.Unlock()
+	e.ReadContext += entry
+	if len(e.ReadContext) > maxReadContext {
+		e.ReadContext = tailUTF8(e.ReadContext, maxReadContext)
+	}
+}
+
+func (e *Executor) snapshotReadContext() string {
+	e.delegateMu.Lock()
+	defer e.delegateMu.Unlock()
+	return e.ReadContext
+}
+
 func (e *Executor) rememberRead(path, content string) {
 	limit := maxReadEntry
 	if isLockFile(path) {
@@ -592,10 +618,7 @@ func (e *Executor) rememberRead(path, content string) {
 	if len(entry) > limit {
 		entry = headUTF8(entry, limit) + "\n[read truncated]\n"
 	}
-	e.ReadContext += entry
-	if len(e.ReadContext) > maxReadContext {
-		e.ReadContext = tailUTF8(e.ReadContext, maxReadContext)
-	}
+	e.appendReadContext(entry)
 }
 
 const (
@@ -634,8 +657,5 @@ func (e *Executor) rememberNote(title, text string) {
 	if len(entry) > maxReadEntry {
 		entry = headUTF8(entry, maxReadEntry) + "\n[note truncated]\n"
 	}
-	e.ReadContext += entry
-	if len(e.ReadContext) > maxReadContext {
-		e.ReadContext = tailUTF8(e.ReadContext, maxReadContext)
-	}
+	e.appendReadContext(entry)
 }

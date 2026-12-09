@@ -111,11 +111,12 @@ func ValidateRunCommands(root string, cmds []architect.RunCommand) []architect.R
 		}
 
 		valid = append(valid, architect.RunCommand{
-			Command: cmdText,
-			Purpose: strings.TrimSpace(cmd.Purpose),
-			Kind:    kind,
-			Port:    port,
-			Dir:     cleanDir,
+			Command:   cmdText,
+			Purpose:   strings.TrimSpace(cmd.Purpose),
+			Kind:      kind,
+			Port:      port,
+			Dir:       cleanDir,
+			AutoStart: cmd.AutoStart && (kind == "app" || kind == "dev" || kind == "preview"),
 		})
 	}
 	return valid

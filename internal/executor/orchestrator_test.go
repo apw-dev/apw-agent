@@ -393,3 +393,240 @@ func TestOrchestrator_ResumeInterruptedTask(t *testing.T) {
 		t.Fatalf("expected persisted file to contain resumed, got:\n%s", gotMain)
 	}
 }
+
+func TestOrchestrator_CEOAutoHireConsultAndVerifyFinish(t *testing.T) {
+	ws := setupOrchestratorRepo(t)
+
+	var mu sync.Mutex
+	orchTurn := 0
+	var consultCalled bool
+
+	ceoProv := &routedOrchestratorProvider{
+		handler: func(req core.ModelRequest) (string, error) {
+			switch {
+			case strings.Contains(req.Prompt, "APW_ORCHESTRATOR"):
+				if !strings.Contains(req.Prompt, "Lead / CEO Coordinator") {
+					t.Fatalf("expected Lead / CEO prompt framing, got:\n%s", req.Prompt[:200])
+				}
+				mu.Lock()
+				orchTurn++
+				turn := orchTurn
+				mu.Unlock()
+				switch turn {
+				case 1:
+					return `{"thought":"Need a Go specialist for edge cases","focus":"Auto-hiring Go Specialist","action":"hire_agent","hire":{"name":"Go Specialist","role":"Idiomatic Go Engineer","specialty":"coder","provider":"spec-mock","avatar":"cube","color":"#38BDF8","reason":"Need Go optimization"}}`, nil
+				case 2:
+					return `{"thought":"Consult newly hired Go Specialist before patching","focus":"Consulting @go-specialist","action":"consult_agent","consult":{"agent_id":"go-specialist","topic":"Greet greeting","question":"Should Greet return hello world?"}}`, nil
+				case 3:
+					return `{"thought":"Apply edit","focus":"Updating main.go","action":"edit","edit":{"target_file":"main.go","old_content":"return \"hi\"","new_content":"return \"hello world\""}}`, nil
+				default:
+					return `{"thought":"All verified","focus":"Task complete","action":"finish","objective":"Update Greet","acceptance_criteria":["Greet returns hello world"],"checks":[{"criterion":"Greet returns hello world","kind":"contains","file":"main.go","value":"return \"hello world\""}],"summary":"CEO completed task with Go Specialist."}`, nil
+				}
+			default:
+				return `{"old_content":"return \"hi\"","new_content":"return \"hello world\""}`, nil
+			}
+		},
+	}
+
+	specProv := &routedOrchestratorProvider{
+		handler: func(req core.ModelRequest) (string, error) {
+			mu.Lock()
+			consultCalled = true
+			mu.Unlock()
+			if !strings.Contains(req.Prompt, "Go Specialist") {
+				t.Fatalf("expected specialist persona in consult prompt, got: %s", req.Prompt)
+			}
+			return "Yes — change Greet() to return \"hello world\" in main.go.", nil
+		},
+	}
+
+	ex := New(ws, ceoProv, ceoProv, "ceo-mock", "ceo-mock", 1)
+	ex.Trusted = true
+	ex.OrchestratorMode = OrchestratorAgentic
+	ex.OrchestratorMaxTurns = 6
+	ex.LeadAgentID = "ceo"
+	ex.LeadAgentName = "CEO Lead"
+	ex.AgentPools = map[string]FailoverCandidate{
+		"spec-mock": {Provider: specProv, Model: "spec-model", ProviderKey: "spec-mock"},
+	}
+
+	var stages []string
+	var actors []string
+	ex.OnProgress = func(ev ProgressEvent) {
+		stages = append(stages, ev.Stage)
+		if ev.Actor != "" {
+			actors = append(actors, ev.Actor)
+		}
+	}
+
+	rep, err := ex.Execute(context.Background(), "Ask specialist and update Greet", "")
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if !rep.Passed {
+		t.Fatalf("expected Passed=true, summary=%s", rep.Summary)
+	}
+	if len(rep.HiredAgents) != 1 || rep.HiredAgents[0].ID != "go-specialist" || !rep.HiredAgents[0].Ephemeral {
+		t.Fatalf("expected 1 ephemeral hired agent go-specialist, got %+v", rep.HiredAgents)
+	}
+	if !consultCalled {
+		t.Fatal("expected consult_agent to invoke spec-mock provider directly")
+	}
+	joinedStages := strings.Join(stages, ",")
+	if !strings.Contains(joinedStages, "agent_hired") {
+		t.Fatalf("expected agent_hired progress event, got %v", stages)
+	}
+	joinedActors := strings.Join(actors, ",")
+	if !strings.Contains(joinedActors, "CEO Lead") || !strings.Contains(joinedActors, "Go Specialist") {
+		t.Fatalf("expected CEO Lead and Go Specialist actors, got %v", actors)
+	}
+}
+
+func TestOrchestrator_ConsultReceivesContextAndSupportsLookup(t *testing.T) {
+	ws := setupOrchestratorRepo(t)
+	if err := os.WriteFile(filepath.Join(ws, "ui_panel.go"), []byte("package main\nfunc PanelTitle() string { return \"Mycelium DB\" }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	specCalls := 0
+	var seenFallbackContext, seenLookupResult bool
+
+	specProv := &routedOrchestratorProvider{
+		handler: func(req core.ModelRequest) (string, error) {
+			mu.Lock()
+			specCalls++
+			call := specCalls
+			mu.Unlock()
+			if call == 1 {
+				if !strings.Contains(req.Prompt, "Initial Workspace Context") {
+					t.Fatalf("expected consult_agent to receive fallback workspace context, got:\n%s", req.Prompt)
+				}
+				seenFallbackContext = true
+				return `{"lookup":{"read":[{"file":"ui_panel.go","start":1,"end":20}]}}`, nil
+			}
+			if strings.Contains(req.Prompt, "Mycelium DB") {
+				seenLookupResult = true
+			}
+			return "Reviewed ui_panel.go: PanelTitle returns Mycelium DB.", nil
+		},
+	}
+
+	ex := New(ws, specProv, specProv, "ceo-mock", "ceo-mock", 1)
+	ex.Trusted = true
+	ex.TeamAgents = []TeamAgentSpec{{ID: "ui-auditor", Name: "UI Auditor", Role: "UI Specialist", Tier: "specialist", Provider: "spec"}}
+	ex.AgentPools = map[string]FailoverCandidate{"spec": {Provider: specProv, Model: "spec-model", ProviderKey: "spec"}}
+
+	reply, err := ex.runOrchestratorConsult(context.Background(), nil, &orchestratorConsultSpec{
+		AgentID:  "ui-auditor",
+		Topic:    "UI panel review",
+		Question: "Check PanelTitle implementation",
+	}, nil)
+	if err != nil {
+		t.Fatalf("runOrchestratorConsult failed: %v", err)
+	}
+	if !seenFallbackContext || !seenLookupResult {
+		t.Fatalf("expected fallback context (%v) and lookup result (%v)", seenFallbackContext, seenLookupResult)
+	}
+	if !strings.Contains(reply, "PanelTitle returns Mycelium DB") {
+		t.Fatalf("unexpected consult reply: %s", reply)
+	}
+}
+
+func TestReviewSupportsAPWLookupTurn(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "ui.tsx"), []byte("export const Header = () => 'Database Studio';\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	calls := 0
+	prov := &routedOrchestratorProvider{
+		handler: func(req core.ModelRequest) (string, error) {
+			mu.Lock()
+			calls++
+			c := calls
+			mu.Unlock()
+			if c == 1 {
+				return `{"lookup":{"read":[{"file":"ui.tsx","start":1,"end":10}]}}`, nil
+			}
+			if !strings.Contains(req.Prompt, "Database Studio") {
+				t.Fatalf("expected APW lookup result in second review turn, got:\n%s", req.Prompt)
+			}
+			return "Verified Header renders Database Studio in ui.tsx.", nil
+		},
+	}
+	ex := New(ws, prov, prov, "rev", "rev", 1)
+	ex.Mode = core.ModeReview
+	rep, err := ex.Execute(context.Background(), "Review header", "")
+	if err != nil {
+		t.Fatalf("review failed: %v", err)
+	}
+	if !rep.Passed || !strings.Contains(rep.Summary, "Database Studio") {
+		t.Fatalf("unexpected review report: %+v", rep)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 calls (lookup + review), got %d", calls)
+	}
+}
+
+func TestExpandPromptMentionsAttachedFiles(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "src", "App.tsx"), []byte("export function App() { return 'ok'; }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ctxText := expandPromptMentions(ws, "[Attached files: src/App.tsx]\nReview UI", nil)
+	if !strings.Contains(ctxText, "Pinned File @src/App.tsx") || !strings.Contains(ctxText, "export function App()") {
+		t.Fatalf("expected attached file content pinned, got:\n%s", ctxText)
+	}
+}
+
+func TestOrchestrator_TrustedPolicyAndStartAppAction(t *testing.T) {
+	ws := setupOrchestratorRepo(t)
+	if err := os.WriteFile(filepath.Join(ws, "package.json"), []byte(`{"name":"demo","scripts":{"dev":"vite --port 5173"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	turn := 0
+	var seenTrustedBanner bool
+	prov := &routedOrchestratorProvider{
+		handler: func(req core.ModelRequest) (string, error) {
+			if strings.Contains(req.Prompt, "Policy Status: TRUSTED") {
+				seenTrustedBanner = true
+			}
+			mu.Lock()
+			turn++
+			cur := turn
+			mu.Unlock()
+			if cur == 1 {
+				return `{"thought":"Workspace is trusted; start dev server","focus":"Starting dev server","action":"start_app","start_app":{"command":"npm run dev","port":5173,"purpose":"Start Vite dev server"}}`, nil
+			}
+			return `{"thought":"Scheduled","focus":"Done","action":"finish","summary":"Started npm run dev at http://localhost:5173"}`, nil
+		},
+	}
+
+	ex := New(ws, prov, prov, "ceo-mock", "ceo-mock", 1)
+	ex.Trusted = true
+	ex.OrchestratorMode = OrchestratorAgentic
+	rep, err := ex.Execute(context.Background(), "start dev please", "")
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if !seenTrustedBanner {
+		t.Fatal("expected Policy Status: TRUSTED in orchestrator prompt")
+	}
+	if len(rep.RunCommands) != 1 || rep.RunCommands[0].Command != "npm run dev" || !rep.RunCommands[0].AutoStart || rep.RunCommands[0].Port != 5173 {
+		t.Fatalf("expected validated auto_start npm run dev command, got %+v", rep.RunCommands)
+	}
+
+	exUntrusted := New(ws, prov, prov, "ceo-mock", "ceo-mock", 1)
+	exUntrusted.Trusted = false
+	exUntrusted.Mode = core.ModeExecute
+	rej := exUntrusted.runOrchestratorStartApp(context.Background(), ws, nil, &orchestratorStartApp{Command: "npm run dev"})
+	if !strings.Contains(rej, "not trusted") {
+		t.Fatalf("expected untrusted rejection, got %q", rej)
+	}
+}

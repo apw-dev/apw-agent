@@ -55,11 +55,12 @@ type ExecutionPlan struct {
 
 // RunCommand describes a command proposed by the architect to start, develop, preview, build, or test.
 type RunCommand struct {
-	Command string `json:"command"`
-	Purpose string `json:"purpose"`
-	Kind    string `json:"kind"` // app|dev|preview|build|test
-	Port    int    `json:"port,omitempty"`
-	Dir     string `json:"dir,omitempty"` // relative, optional
+	Command   string `json:"command"`
+	Purpose   string `json:"purpose"`
+	Kind      string `json:"kind"` // app|dev|preview|build|test
+	Port      int    `json:"port,omitempty"`
+	Dir       string `json:"dir,omitempty"` // relative, optional
+	AutoStart bool   `json:"auto_start,omitempty"`
 }
 
 type AcceptanceCheck struct {

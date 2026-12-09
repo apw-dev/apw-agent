@@ -45,24 +45,28 @@ type API interface {
 	Apply(context.Context, string, string) (*store.Job, error)
 }
 type Factory func(*config.Config) (*executor.Executor, func(), error)
+const defaultMaxParallelTasks = 3
+
 type Service struct {
-	Config       *config.Config
-	ConfigPath   string
-	Store        *store.Store
-	ctx          context.Context
-	cancel       context.CancelFunc
-	lease        *workspace.Lock
-	factory      Factory
-	wake         chan struct{}
-	wg           sync.WaitGroup
-	mu           sync.Mutex
-	activeID     string
-	activeCancel context.CancelFunc
-	steers       map[string][]string
-	failure      error
-	cfgMu        sync.Mutex
-	cfgCache     *config.Config
-	cfgMod       time.Time
+	Config           *config.Config
+	ConfigPath       string
+	Store            *store.Store
+	MaxParallelTasks int
+	ctx              context.Context
+	cancel           context.CancelFunc
+	lease            *workspace.Lock
+	factory          Factory
+	wake             chan struct{}
+	wg               sync.WaitGroup
+	mu               sync.Mutex
+	activeCancels    map[string]context.CancelFunc
+	steers           map[string][]string
+	applyMu          sync.Mutex
+	sessionMu        sync.Mutex
+	failure          error
+	cfgMu            sync.Mutex
+	cfgCache         *config.Config
+	cfgMod           time.Time
 	cfgSize      int64
 }
 
@@ -141,7 +145,17 @@ func Open(ctx context.Context, cfg *config.Config, makeExecutor Factory) (*Servi
 		makeExecutor = DefaultFactory
 	}
 	runCtx, cancel := context.WithCancel(ctx)
-	s := &Service{Config: &copyCfg, Store: db, ctx: runCtx, cancel: cancel, lease: lease, factory: makeExecutor, wake: make(chan struct{}, 1)}
+	s := &Service{
+		Config:           &copyCfg,
+		Store:            db,
+		MaxParallelTasks: defaultMaxParallelTasks,
+		ctx:              runCtx,
+		cancel:           cancel,
+		lease:            lease,
+		factory:          makeExecutor,
+		wake:             make(chan struct{}, 1),
+		activeCancels:    make(map[string]context.CancelFunc),
+	}
 	s.wg.Add(2)
 	go s.worker()
 	go s.autonomyLoop()
@@ -254,8 +268,8 @@ func (s *Service) Cancel(ctx context.Context, id, owner string) error {
 		return s.Store.SetJob(ctx, id, core.StatusCancelled, nil, "cancelled by owner")
 	}
 	s.mu.Lock()
-	if s.activeID == id && s.activeCancel != nil {
-		s.activeCancel()
+	if cancelFn, ok := s.activeCancels[id]; ok && cancelFn != nil {
+		cancelFn()
 	}
 	s.mu.Unlock()
 	s.signal()
@@ -291,7 +305,7 @@ func (s *Service) Steer(ctx context.Context, id, owner, instruction string) erro
 		return errors.New("only group chat tasks accept live directions")
 	}
 	s.mu.Lock()
-	if s.activeID != id {
+	if _, running := s.activeCancels[id]; !running {
 		s.mu.Unlock()
 		return errors.New("task is not currently running")
 	}
@@ -359,6 +373,11 @@ func (s *Service) Apply(ctx context.Context, id, owner string) (*store.Job, erro
 
 func (s *Service) worker() {
 	defer s.wg.Done()
+	maxParallel := s.MaxParallelTasks
+	if maxParallel <= 0 {
+		maxParallel = defaultMaxParallelTasks
+	}
+	sem := make(chan struct{}, maxParallel)
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -366,8 +385,16 @@ func (s *Service) worker() {
 		case <-s.wake:
 		}
 		for s.ctx.Err() == nil {
+			// Wait for a parallel worktree slot before claiming the next queued task.
+			select {
+			case <-s.ctx.Done():
+				return
+			case sem <- struct{}{}:
+			}
+
 			j, err := s.Store.Pending(s.ctx)
 			if err != nil {
+				<-sem
 				if !errors.Is(err, sql.ErrNoRows) && s.ctx.Err() == nil {
 					s.fail(err)
 				}
@@ -375,15 +402,25 @@ func (s *Service) worker() {
 			}
 			claimed, err := s.Store.Claim(s.ctx, j.ID)
 			if err != nil {
+				<-sem
 				if s.ctx.Err() == nil {
 					s.fail(err)
 				}
 				break
 			}
 			if !claimed {
+				<-sem
 				break
 			}
-			s.run(j)
+			s.wg.Add(1)
+			go func(job *store.Job) {
+				defer func() {
+					<-sem
+					s.wg.Done()
+					s.signal()
+				}()
+				s.run(job)
+			}(j)
 		}
 	}
 }
@@ -396,13 +433,14 @@ func (s *Service) run(j *store.Job) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	s.mu.Lock()
-	s.activeID = j.ID
-	s.activeCancel = cancel
+	if s.activeCancels == nil {
+		s.activeCancels = make(map[string]context.CancelFunc)
+	}
+	s.activeCancels[j.ID] = cancel
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		s.activeID = ""
-		s.activeCancel = nil
+		delete(s.activeCancels, j.ID)
 		delete(s.steers, j.ID)
 		s.mu.Unlock()
 	}()
@@ -430,6 +468,8 @@ func (s *Service) run(j *store.Job) {
 		sess = session.New(cfg.Workspace)
 		sess.ID = sessionID
 	}
+	var customAgent config.AgentProfile
+	var isCustomAgent bool
 	if core.TaskMode(j.Mode) == core.ModeVerify || j.Action == "apply" {
 		e = executor.New(cfg.Workspace, nil, nil, "", "", cfg.Budget.MaxRepairs)
 	} else {
@@ -444,6 +484,7 @@ func (s *Service) run(j *store.Job) {
 			if role == "" {
 				role = "architect"
 			}
+			customAgent, isCustomAgent = cfg.FindAgent(role)
 			if sess.Provider != "" {
 				if _, ok := cfg.Providers[sess.Provider]; !ok {
 					s.persistJob(j.ID, core.StatusFailed, nil, "conversation provider is no longer configured: "+sess.Provider)
@@ -451,6 +492,14 @@ func (s *Service) run(j *store.Job) {
 				}
 				providerCfg.Roles.Architect = sess.Provider
 				providerCfg.Roles.Reflex = sess.Provider
+			} else if isCustomAgent && customAgent.Provider != "" {
+				if _, ok := cfg.Providers[customAgent.Provider]; ok {
+					providerCfg.Roles.Architect = customAgent.Provider
+					providerCfg.Roles.Reflex = customAgent.Provider
+				} else {
+					providerCfg.Roles.Architect = cfg.Roles.Architect
+					providerCfg.Roles.Reflex = cfg.Roles.Architect
+				}
 			} else if role == "reflex" {
 				providerCfg.Roles.Architect = cfg.Roles.Reflex
 				providerCfg.Roles.Reflex = cfg.Roles.Reflex
@@ -468,12 +517,14 @@ func (s *Service) run(j *store.Job) {
 		sess.Conversation = j.SessionID
 	}
 	if j.Action == "run" && j.SessionID != "" {
+		s.sessionMu.Lock()
 		sess.RecordTurn(session.Turn{
 			TaskID:      j.ID,
 			Timestamp:   current.CreatedAt,
 			Instruction: j.Instruction,
 		})
 		_ = sess.Save()
+		s.sessionMu.Unlock()
 	}
 	var report *executor.ExecutionReport
 	if err == nil {
@@ -484,10 +535,32 @@ func (s *Service) run(j *store.Job) {
 		e.Sandbox = sandbox.FromConfig(cfg.Sandbox)
 		e.BrowserCheck = cfg.Verify.Browser
 		e.EpisodicContext = s.Store.RecallEpisodicContext(ctx, j.Owner, j.Instruction, 5)
+		if closeTeam, _ := e.ConfigureTeamAgents(cfg); closeTeam != nil {
+			defer closeTeam()
+		}
+		if isCustomAgent {
+			var parts []string
+			if customAgent.Name != "" {
+				parts = append(parts, "Name: "+customAgent.Name)
+			}
+			if customAgent.Role != "" {
+				parts = append(parts, "Role: "+customAgent.Role)
+			}
+			if customAgent.SystemPrompt != "" {
+				parts = append(parts, customAgent.SystemPrompt)
+			}
+			e.AgentPrompt = strings.Join(parts, "\n")
+		}
 		configurePlanning(e, cfg)
-		if sess.Kind == "direct" {
+		isLeadSession := sess.Kind == "group" || sess.Agent == "ceo" || sess.Agent == cfg.LeadAgentID ||
+			customAgent.IsLead || customAgent.Tier == "ceo" || customAgent.Tier == "lead"
+		if sess.Kind == "direct" && !isLeadSession {
 			e.OrchestratorMode = ""
-		} else if sess.Kind == "group" {
+		} else {
+			if isCustomAgent {
+				e.LeadAgentID = customAgent.ID
+				e.LeadAgentName = customAgent.Name
+			}
 			e.OnSteer = func() []string {
 				s.mu.Lock()
 				defer s.mu.Unlock()
@@ -505,7 +578,7 @@ func (s *Service) run(j *store.Job) {
 			switch ev.Stage {
 			case "analyzing", "reviewing", "review_attempt", "review_done", "review_failed", "review_fallback":
 				status = core.StatusAnalyzing
-			case "planning", "replanning", "planning_attempt", "replanning_attempt", "research", "research_attempt", "research_source", "research_done", "proposals", "proposal", "proposal_chosen", "proposal_judge", "plan_ready", "planning_fallback", "research_fallback", "orchestrator_start", "orchestrator_focus", "orchestrator_checklist", "orchestrator_attempt", "orchestrator_done", "orchestrator_failed", "human_steer":
+			case "planning", "replanning", "planning_attempt", "replanning_attempt", "research", "research_attempt", "research_source", "research_done", "proposals", "proposal", "proposal_chosen", "proposal_judge", "plan_ready", "planning_fallback", "research_fallback", "orchestrator_start", "orchestrator_focus", "orchestrator_checklist", "orchestrator_attempt", "orchestrator_done", "orchestrator_failed", "agent_hired", "agent_consult_start", "agent_trace", "agent_message", "human_steer":
 				status = core.StatusPlanning
 			case "step_start", "step_done", "directive_attempt", "step_directive_fallback", "patch_retry", "subagent_wave", "subagent_start", "subagent_done", "worktree_start", "worktree_ready", "orchestrator_action", "worker_wave", "worker_start", "worker_done":
 				status = core.StatusPatching
@@ -540,8 +613,10 @@ func (s *Service) run(j *store.Job) {
 			if loadErr != nil {
 				err = loadErr
 			} else if j.Action == "apply" {
+				s.applyMu.Lock()
 				s.persistJob(j.ID, core.StatusApplying, nil, "")
 				report, err = e.Apply(ctx, *cp)
+				s.applyMu.Unlock()
 			} else {
 				e.Mode = core.ModeExecute
 				if cp.Mode == core.ModeUnverified {
@@ -596,8 +671,11 @@ func (s *Service) run(j *store.Job) {
 				turn.Summary = err.Error()
 			}
 		}
+		s.sessionMu.Lock()
 		sess.RecordTurn(turn)
-		if saveErr := sess.Save(); saveErr != nil {
+		saveErr := sess.Save()
+		s.sessionMu.Unlock()
+		if saveErr != nil {
 			err = errors.Join(err, saveErr)
 			status = core.StatusFailed
 		}

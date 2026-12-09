@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apiwat/apw-agent/internal/app"
+	"github.com/apiwat/apw-agent/internal/config"
 	"github.com/apiwat/apw-agent/internal/daemon"
 	"github.com/apiwat/apw-agent/internal/session"
 )
@@ -71,18 +72,6 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_kind", "kind must be direct or group")
 		return
 	}
-	if req.Kind == "direct" {
-		if req.Agent == "" {
-			req.Agent = "architect"
-		}
-		if req.Agent != "architect" && req.Agent != "reflex" {
-			writeError(w, http.StatusBadRequest, "invalid_agent", "agent must be architect or reflex")
-			return
-		}
-	} else {
-		req.Agent = ""
-		req.Provider = ""
-	}
 	if persistSettings {
 		s.sessionMu.Lock()
 		defer s.sessionMu.Unlock()
@@ -91,6 +80,32 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
 		return
+	}
+	var customAgent config.AgentProfile
+	var hasCustomAgent bool
+	if req.Kind == "direct" {
+		if req.Agent == "" {
+			if lead, ok := cfg.EffectiveLeadAgent(); ok {
+				req.Agent = lead.ID
+			} else {
+				req.Agent = "ceo"
+			}
+		}
+		if req.Agent != "ceo" && req.Agent != "architect" && req.Agent != "reflex" {
+			customAgent, hasCustomAgent = cfg.FindAgent(req.Agent)
+			if !hasCustomAgent {
+				writeError(w, http.StatusBadRequest, "invalid_agent", "agent must be ceo or a configured custom agent")
+				return
+			}
+		}
+		if req.Provider == "" && hasCustomAgent && customAgent.Provider != "" {
+			if _, ok := cfg.Providers[customAgent.Provider]; ok {
+				req.Provider = customAgent.Provider
+			}
+		}
+	} else {
+		req.Agent = ""
+		req.Provider = ""
 	}
 	if req.Reuse || req.ReuseEmpty {
 		if id := findReusableConversation(cfg.Workspace, req.Kind, req.Agent, req.ReuseEmpty && !req.Reuse); id != "" {

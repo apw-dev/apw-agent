@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -101,6 +102,7 @@ type messagesRequest struct {
 	Messages     []apiMessage    `json:"messages"`
 	Thinking     *thinkingConfig `json:"thinking,omitempty"`
 	OutputConfig *outputConfig   `json:"output_config,omitempty"`
+	Stream       bool            `json:"stream,omitempty"`
 }
 
 type apiMessage struct {
@@ -168,6 +170,7 @@ func buildMessagesRequest(model string, req core.ModelRequest) messagesRequest {
 	out := messagesRequest{
 		Model:     model,
 		MaxTokens: maxTokens,
+		Stream:    req.OnToken != nil,
 	}
 
 	cc := makeCacheControl(req.Options)
@@ -262,7 +265,7 @@ func (p *Provider) Ask(ctx context.Context, req core.ModelRequest) (*core.ModelR
 			return nil, err
 		}
 
-		res, retryDelay, shouldRetry, err := p.doOnce(ctx, req.RequestID, payload)
+		res, retryDelay, shouldRetry, err := p.doOnce(ctx, req.RequestID, payload, req.OnToken)
 		if err == nil {
 			return res, nil
 		}
@@ -286,7 +289,7 @@ func (p *Provider) Ask(ctx context.Context, req core.ModelRequest) (*core.ModelR
 	return nil, lastErr
 }
 
-func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte) (*core.ModelResponse, time.Duration, bool, error) {
+func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte, onToken func(string)) (*core.ModelResponse, time.Duration, bool, error) {
 	reqCtx := ctx
 	var cancel context.CancelFunc = func() {}
 	if p.timeout > 0 {
@@ -301,6 +304,9 @@ func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte)
 	httpReq.Header.Set("x-api-key", p.apiKey)
 	httpReq.Header.Set("anthropic-version", anthropicVersion)
 	httpReq.Header.Set("content-type", "application/json")
+	if onToken != nil {
+		httpReq.Header.Set("accept", "text/event-stream")
+	}
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
@@ -313,6 +319,15 @@ func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte)
 		return nil, 0, false, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
+
+	if onToken != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		res, err := p.readAnthropicStream(resp.Body, requestID, onToken)
+		if err != nil {
+			return nil, 0, true, err
+		}
+		return res, 0, false, nil
+	}
 
 	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024+1))
 	if len(rawBytes) > 2*1024*1024 {
@@ -482,6 +497,89 @@ func (p *Provider) sanitizeError(err error) error {
 		return fmt.Errorf("%w: %s", ErrUnauthorized, redacted)
 	}
 	return errors.New(redacted)
+}
+
+func (p *Provider) readAnthropicStream(body io.Reader, requestID string, onToken func(string)) (*core.ModelResponse, error) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+
+	var text strings.Builder
+	var modelObserved string
+	var stopReason string
+	var usage core.Usage
+	hasUsage := false
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var ev struct {
+			Type    string `json:"type"`
+			Message *struct {
+				Model string    `json:"model"`
+				Usage *apiUsage `json:"usage"`
+			} `json:"message"`
+			Delta *struct {
+				Type       string `json:"type"`
+				Text       string `json:"text"`
+				StopReason string `json:"stop_reason"`
+			} `json:"delta"`
+			Usage *apiUsage `json:"usage"`
+		}
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			continue
+		}
+		switch ev.Type {
+		case "message_start":
+			if ev.Message != nil {
+				if ev.Message.Model != "" {
+					modelObserved = ev.Message.Model
+				}
+				if ev.Message.Usage != nil {
+					hasUsage = true
+					usage.InputTokens = ev.Message.Usage.InputTokens
+					usage.CacheCreationInputTokens = ev.Message.Usage.CacheCreationInputTokens
+					usage.CacheReadInputTokens = ev.Message.Usage.CacheReadInputTokens
+				}
+			}
+		case "content_block_delta":
+			if ev.Delta != nil && ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
+				text.WriteString(ev.Delta.Text)
+				onToken(ev.Delta.Text)
+			}
+		case "message_delta":
+			if ev.Delta != nil && ev.Delta.StopReason != "" {
+				stopReason = ev.Delta.StopReason
+			}
+			if ev.Usage != nil {
+				hasUsage = true
+				usage.OutputTokens = ev.Usage.OutputTokens
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read anthropic stream: %w", err)
+	}
+	var usagePtr *core.Usage
+	if hasUsage {
+		u := usage
+		usagePtr = &u
+	}
+	completed := stopReason == "end_turn" || stopReason == "stop_sequence"
+	return &core.ModelResponse{
+		RequestID:     requestID,
+		Provider:      p.Name(),
+		ModelObserved: modelObserved,
+		Content:       text.String(),
+		Completed:     completed,
+		Usage:         usagePtr,
+		Timestamp:     time.Now().UTC(),
+	}, nil
 }
 
 // Close releases any idle connections held by the underlying HTTP client.

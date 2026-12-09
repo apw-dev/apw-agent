@@ -99,13 +99,15 @@ func (a *App) OpenWorkspace(dir string) error {
 		dir = abs
 	}
 	prev := a.host.Current()
-	a.mu.Lock()
-	last := a.settings.LastWorkspace
-	recent := append([]string(nil), a.settings.Recent...)
-	a.mu.Unlock()
-	candidates := append([]string{prev, last}, recent...)
-	if err := BootstrapWorkspace(dir, candidates...); err != nil {
-		return err
+	if !a.host.Has(dir) {
+		a.mu.Lock()
+		last := a.settings.LastWorkspace
+		recent := append([]string(nil), a.settings.Recent...)
+		a.mu.Unlock()
+		candidates := append([]string{prev, last}, recent...)
+		if err := BootstrapWorkspace(dir, candidates...); err != nil {
+			return err
+		}
 	}
 	if err := a.host.Open(dir); err != nil {
 		return err
@@ -182,7 +184,6 @@ func (a *App) SwitchProjectSession(dir string, sessionID string) error {
 		SessionID: sessionID,
 		TaskID:    "",
 	}
-	_ = SaveSettings(a.settingsPath, a.settings)
 	a.mu.Unlock()
 	return a.OpenWorkspace(abs)
 }
@@ -386,6 +387,9 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		}
 	}
 	_ = SaveSettings(a.settingsPath, a.settings)
+	if a.host != nil {
+		a.host.Shutdown()
+	}
 	return false
 }
 

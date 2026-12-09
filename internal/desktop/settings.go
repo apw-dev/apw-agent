@@ -45,6 +45,8 @@ type providersPayload struct {
 }
 
 type modelsPayload struct {
+	LeadAgentID        string           `json:"lead_agent_id,omitempty"`
+	LeadProvider       string           `json:"lead_provider,omitempty"`
 	Architect          string           `json:"architect"`
 	Reflex             string           `json:"reflex"`
 	ArchitectFallbacks []string         `json:"architect_fallbacks"`
@@ -102,6 +104,8 @@ func buildModelsPayload(cfg *config.Config) modelsPayload {
 		reflexFallbacks = []string{}
 	}
 	return modelsPayload{
+		LeadAgentID:        cfg.LeadAgentID,
+		LeadProvider:       cfg.EffectiveLeadProvider(),
 		Architect:          cfg.Roles.Architect,
 		Reflex:             cfg.Roles.Reflex,
 		ArchitectFallbacks: archFallbacks,
@@ -145,10 +149,9 @@ func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	forceRefresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
-	wsRoot := resolveCredentialRoot(cfg, cfgFile)
-	beforeCount := len(cfg.Providers)
-	auth.SyncConfigWithDiscovered(wsRoot, cfg, forceRefresh)
-	if forceRefresh || len(cfg.Providers) != beforeCount {
+	if forceRefresh {
+		wsRoot := resolveCredentialRoot(cfg, cfgFile)
+		auth.SyncConfigWithDiscovered(wsRoot, cfg, true)
 		_ = cfg.Save(cfgFile)
 	}
 	writeJSON(w, buildModelsPayload(cfg))
@@ -186,7 +189,12 @@ func (s *Server) handleGetProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root := resolveCredentialRoot(cfg, cfgFile)
-	statuses := auth.DiscoverAll(root, r.URL.Query().Get("refresh") == "1")
+	var statuses []auth.ConnectionStatus
+	if r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true" {
+		statuses = auth.DiscoverAll(root, true)
+		auth.SyncConfigWithDiscovered(root, cfg, true)
+		_ = cfg.Save(cfgFile)
+	}
 	writeJSON(w, buildProvidersPayload(cfg, root, statuses))
 }
 
@@ -209,6 +217,37 @@ func (s *Server) handleUpdateProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root := resolveCredentialRoot(cfg, cfgFile)
+	if body.Action == "clear_auto" {
+		cfg.Providers = cloneProviders(cfg.Providers)
+		if _, ok := cfg.Providers[config.BuiltinProvider]; !ok {
+			cfg.Providers[config.BuiltinProvider] = config.ProviderConfig{
+				Type:       config.ProviderMock,
+				Model:      "APW Engine",
+				TimeoutSec: 30,
+			}
+		}
+		removedKeys := map[string]bool{}
+		for k, p := range cfg.Providers {
+			if isAutoDiscoveredProvider(k, p.Type) {
+				delete(cfg.Providers, k)
+				removedKeys[k] = true
+			}
+		}
+		if removedKeys[cfg.Roles.Architect] || cfg.Providers[cfg.Roles.Architect].Type == "" {
+			cfg.Roles.Architect = config.BuiltinProvider
+		}
+		if removedKeys[cfg.Roles.Reflex] || cfg.Providers[cfg.Roles.Reflex].Type == "" {
+			cfg.Roles.Reflex = config.BuiltinProvider
+		}
+		cfg.Failover.Architect = filterOutKeys(cfg.Failover.Architect, removedKeys)
+		cfg.Failover.Reflex = filterOutKeys(cfg.Failover.Reflex, removedKeys)
+		if err := cfg.Save(cfgFile); err != nil {
+			writeError(w, http.StatusInternalServerError, "config_error", err.Error())
+			return
+		}
+		writeJSON(w, buildProvidersPayload(cfg, root, nil))
+		return
+	}
 	key := strings.TrimSpace(body.Key)
 	if key == "" {
 		writeError(w, http.StatusBadRequest, "invalid_provider", "Provider name is required")
@@ -254,6 +293,12 @@ func (s *Server) handleUpdateProviders(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.Providers = cloneProviders(cfg.Providers)
 		cfg.Providers[key] = provider
+		if cfg.Roles.Architect == config.BuiltinProvider || cfg.Roles.Architect == "" {
+			cfg.Roles.Architect = key
+		}
+		if cfg.Roles.Reflex == config.BuiltinProvider || cfg.Roles.Reflex == "" {
+			cfg.Roles.Reflex = key
+		}
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_action", "Unsupported provider action")
 		return
@@ -278,7 +323,31 @@ func (s *Server) handleUpdateProviders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, buildProvidersPayload(cfg, root, auth.DiscoverAll(root, false)))
+	writeJSON(w, buildProvidersPayload(cfg, root, nil))
+}
+
+func isAutoDiscoveredProvider(key string, pType config.ProviderType) bool {
+	if strings.HasPrefix(key, "agy:") || strings.HasPrefix(key, "claude-sub:") || strings.HasPrefix(key, "chatgpt-sub:") {
+		return true
+	}
+	switch pType {
+	case config.ProviderAGY, config.ProviderClaudeCLI, config.ProviderCodexCLI:
+		return true
+	}
+	return false
+}
+
+func filterOutKeys(list []string, removed map[string]bool) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if !removed[item] {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 var providerEnvUnsafe = regexp.MustCompile(`[^A-Z0-9]+`)
@@ -315,6 +384,8 @@ func cloneProviders(in map[string]config.ProviderConfig) map[string]config.Provi
 
 func (s *Server) handleUpdateModels(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		LeadAgentID        string    `json:"lead_agent_id,omitempty"`
+		LeadProvider       string    `json:"lead_provider,omitempty"`
 		Architect          string    `json:"architect,omitempty"`
 		Reflex             string    `json:"reflex,omitempty"`
 		ArchitectFallbacks *[]string `json:"architect_fallbacks,omitempty"`
@@ -330,6 +401,13 @@ func (s *Server) handleUpdateModels(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "config_error", err.Error())
 		return
+	}
+	if v := strings.TrimSpace(body.LeadAgentID); v != "" {
+		cfg.LeadAgentID = v
+	}
+	if v := strings.TrimSpace(body.LeadProvider); v != "" {
+		cfg.Roles.Architect = v
+		cfg.Roles.Reflex = v
 	}
 	if v := strings.TrimSpace(body.Architect); v != "" {
 		cfg.Roles.Architect = v

@@ -1,8 +1,11 @@
 package local
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,9 +86,16 @@ func (p *Provider) Name() string {
 	return "local"
 }
 
+type chatStreamOptions struct {
+	IncludeUsage bool `json:"include_usage,omitempty"`
+}
+
 type chatCompletionRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
+	Model          string             `json:"model"`
+	Messages       []chatMessage      `json:"messages"`
+	PromptCacheKey string             `json:"prompt_cache_key,omitempty"`
+	Stream         bool               `json:"stream,omitempty"`
+	StreamOptions  *chatStreamOptions `json:"stream_options,omitempty"`
 }
 
 type chatMessage struct {
@@ -104,12 +114,34 @@ type chatChoice struct {
 	FinishReason string      `json:"finish_reason"`
 }
 
-type chatUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
+type chatPromptTokensDetails struct {
+	CachedTokens int `json:"cached_tokens,omitempty"`
 }
 
-// Ask sends a prompt to the local OpenAI-compatible chat completions endpoint.
+type chatUsage struct {
+	PromptTokens        int                      `json:"prompt_tokens"`
+	CompletionTokens    int                      `json:"completion_tokens"`
+	PromptTokensDetails *chatPromptTokensDetails `json:"prompt_tokens_details,omitempty"`
+}
+
+func chatCompletionsURL(endpoint string) string {
+	ep := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	if strings.HasSuffix(ep, "/chat/completions") {
+		return ep
+	}
+	if strings.HasSuffix(ep, "/v1") || strings.HasSuffix(ep, "/openai") {
+		return ep + "/chat/completions"
+	}
+	return ep + "/v1/chat/completions"
+}
+
+func buildPromptCacheKey(model, prefix string) string {
+	sum := sha256.Sum256([]byte(model + "\n" + prefix))
+	return "apw-" + hex.EncodeToString(sum[:8])
+}
+
+// Ask sends a prompt to the local or OpenAI-compatible chat completions endpoint
+// with stable prefix caching when CachePrefix is provided.
 func (p *Provider) Ask(ctx context.Context, req core.ModelRequest) (*core.ModelResponse, error) {
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
@@ -117,18 +149,49 @@ func (p *Provider) Ask(ctx context.Context, req core.ModelRequest) (*core.ModelR
 	}
 
 	var msgs []chatMessage
-	if sys := strings.TrimSpace(req.System); sys != "" {
-		msgs = append(msgs, chatMessage{Role: "system", Content: sys})
-	}
-	msgs = append(msgs, chatMessage{
-		Role:    "user",
-		Content: req.EffectivePrompt(),
-	})
+	sys := strings.TrimSpace(req.System)
+	prefix := strings.TrimSpace(req.CachePrefix)
 
-	payload, err := json.Marshal(chatCompletionRequest{
-		Model:    model,
-		Messages: msgs,
-	})
+	var cacheKey string
+	if prefix != "" {
+		// Place stable prefix in a leading system message so OpenAI, Gemini OpenAI-compat,
+		// DeepSeek, Groq, and local Ollama KV-cache hit reliably across turns.
+		combinedSys := prefix
+		if sys != "" {
+			combinedSys = sys + "\n\n" + prefix
+		}
+		msgs = append(msgs, chatMessage{Role: "system", Content: combinedSys})
+		tail := strings.TrimPrefix(req.Prompt, req.CachePrefix)
+		tail = strings.TrimLeft(tail, "\n")
+		if strings.TrimSpace(tail) == "" {
+			tail = "Continue."
+		}
+		msgs = append(msgs, chatMessage{Role: "user", Content: tail})
+		if p.cfg.Type == config.ProviderOpenAI && strings.Contains(strings.ToLower(p.endpoint), "api.openai.com") {
+			cacheKey = buildPromptCacheKey(model, combinedSys)
+		}
+	} else {
+		if sys != "" {
+			msgs = append(msgs, chatMessage{Role: "system", Content: sys})
+		}
+		msgs = append(msgs, chatMessage{
+			Role:    "user",
+			Content: req.EffectivePrompt(),
+		})
+	}
+
+	reqBody := chatCompletionRequest{
+		Model:          model,
+		Messages:       msgs,
+		PromptCacheKey: cacheKey,
+	}
+	if req.OnToken != nil {
+		reqBody.Stream = true
+		if p.cfg.Type == config.ProviderOpenAI {
+			reqBody.StreamOptions = &chatStreamOptions{IncludeUsage: true}
+		}
+	}
+	payload, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
@@ -144,7 +207,7 @@ func (p *Provider) Ask(ctx context.Context, req core.ModelRequest) (*core.ModelR
 			return nil, err
 		}
 
-		res, retryDelay, shouldRetry, err := p.doOnce(ctx, req.RequestID, payload)
+		res, retryDelay, shouldRetry, err := p.doOnce(ctx, req.RequestID, payload, req.OnToken)
 		if err == nil {
 			return res, nil
 		}
@@ -168,7 +231,7 @@ func (p *Provider) Ask(ctx context.Context, req core.ModelRequest) (*core.ModelR
 	return nil, lastErr
 }
 
-func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte) (*core.ModelResponse, time.Duration, bool, error) {
+func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte, onToken func(string)) (*core.ModelResponse, time.Duration, bool, error) {
 	reqCtx := ctx
 	var cancel context.CancelFunc = func() {}
 	if p.timeout > 0 {
@@ -176,11 +239,14 @@ func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte)
 	}
 	defer cancel()
 
-	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, p.endpoint+"/v1/chat/completions", bytes.NewReader(payload))
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, chatCompletionsURL(p.endpoint), bytes.NewReader(payload))
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("create request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if onToken != nil {
+		httpReq.Header.Set("Accept", "text/event-stream")
+	}
 	if p.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
@@ -196,6 +262,15 @@ func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte)
 		return nil, 0, false, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
+
+	if onToken != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		res, err := p.readOpenAIStream(resp.Body, requestID, onToken)
+		if err != nil {
+			return nil, 0, true, err
+		}
+		return res, 0, false, nil
+	}
 
 	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024+1))
 	if len(rawBytes) > 2*1024*1024 {
@@ -227,9 +302,14 @@ func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte)
 
 	var usage *core.Usage
 	if parsed.Usage != nil {
+		var cached int
+		if parsed.Usage.PromptTokensDetails != nil {
+			cached = parsed.Usage.PromptTokensDetails.CachedTokens
+		}
 		usage = &core.Usage{
-			InputTokens:  parsed.Usage.PromptTokens,
-			OutputTokens: parsed.Usage.CompletionTokens,
+			InputTokens:          parsed.Usage.PromptTokens,
+			OutputTokens:         parsed.Usage.CompletionTokens,
+			CacheReadInputTokens: cached,
 		}
 	}
 
@@ -272,6 +352,75 @@ func isTimeout(err error) bool {
 		return true
 	}
 	return false
+}
+
+func (p *Provider) readOpenAIStream(body io.Reader, requestID string, onToken func(string)) (*core.ModelResponse, error) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+
+	var text strings.Builder
+	var modelObserved string
+	var finishReason string
+	var usage *core.Usage
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Model   string `json:"model"`
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
+			Usage *chatUsage `json:"usage"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			continue
+		}
+		if chunk.Model != "" {
+			modelObserved = chunk.Model
+		}
+		if len(chunk.Choices) > 0 {
+			if delta := chunk.Choices[0].Delta.Content; delta != "" {
+				text.WriteString(delta)
+				onToken(delta)
+			}
+			if chunk.Choices[0].FinishReason != "" {
+				finishReason = chunk.Choices[0].FinishReason
+			}
+		}
+		if chunk.Usage != nil {
+			var cached int
+			if chunk.Usage.PromptTokensDetails != nil {
+				cached = chunk.Usage.PromptTokensDetails.CachedTokens
+			}
+			usage = &core.Usage{
+				InputTokens:          chunk.Usage.PromptTokens,
+				OutputTokens:         chunk.Usage.CompletionTokens,
+				CacheReadInputTokens: cached,
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read openai stream: %w", err)
+	}
+	return &core.ModelResponse{
+		RequestID:     requestID,
+		Provider:      p.Name(),
+		ModelObserved: modelObserved,
+		Content:       text.String(),
+		Completed:     finishReason == "stop",
+		Usage:         usage,
+		Timestamp:     time.Now().UTC(),
+	}, nil
 }
 
 // Close releases any idle connections held by the underlying HTTP client.

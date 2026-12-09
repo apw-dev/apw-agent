@@ -1,0 +1,165 @@
+package desktop
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/apiwat/apw-agent/internal/mcpserver"
+	"github.com/apiwat/apw-agent/internal/transport"
+)
+
+type manageMCPRequest struct {
+	Action             string  `json:"action"`
+	AgentID            string  `json:"agent_id,omitempty"`
+	Enabled            *bool   `json:"enabled,omitempty"`
+	Port               *int    `json:"port,omitempty"`
+	RequireAuth        *bool   `json:"require_auth,omitempty"`
+	RequireAPWApproval *bool   `json:"require_apw_approval,omitempty"`
+	SkipClientConfirm  *bool   `json:"skip_client_confirm,omitempty"`
+	AutoStart          *bool   `json:"auto_start,omitempty"`
+	CustomPublicURL    *string `json:"custom_public_url,omitempty"`
+	TunnelToken        *string `json:"tunnel_token,omitempty"`
+}
+
+func (s *Server) mcpManager() *mcpserver.Manager {
+	s.mcpOnce.Do(func() {
+		if s.MCP == nil {
+			cfgPath, _ := mcpserver.DefaultConfigPath()
+			s.MCP = mcpserver.NewManager(cfgPath)
+		}
+	})
+	return s.MCP
+}
+
+// SyncMCPTarget points the shared MCP manager at this server's workspace, backend, and approval gatekeeper.
+func (s *Server) SyncMCPTarget() {
+	mgr := s.mcpManager()
+	mgr.SetTarget(mcpserver.Target{
+		ConfigPath: s.ConfigPath,
+		Backend:    s.Backend,
+		Approver:   s.gatekeeper(),
+	})
+}
+
+func (s *Server) handleGetMCP(w http.ResponseWriter, r *http.Request) {
+	s.SyncMCPTarget()
+	writeJSON(w, s.mcpManager().Status())
+}
+
+// handleStreamMCP pushes live MCP status & streaming command output updates over SSE (0ms lag).
+func (s *Server) handleStreamMCP(w http.ResponseWriter, r *http.Request) {
+	s.SyncMCPTarget()
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming_unsupported", "HTTP streaming not supported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	mgr := s.mcpManager()
+	ch, unsub := mgr.Subscribe()
+	defer unsub()
+
+	sendSnapshot := func() bool {
+		payload, err := json.Marshal(mgr.Status())
+		if err != nil {
+			return true
+		}
+		if _, err := fmt.Fprintf(w, "event: mcp\ndata: %s\n\n", payload); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	if !sendSnapshot() {
+		return
+	}
+
+	keepalive := time.NewTicker(15 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+			if !sendSnapshot() {
+				return
+			}
+		case <-keepalive.C:
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleManageMCP(w http.ResponseWriter, r *http.Request) {
+	var req manageMCPRequest
+	if err := transport.Decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	s.SyncMCPTarget()
+	mgr := s.mcpManager()
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+
+	switch action {
+	case "start":
+		if _, err := mgr.Start(); err != nil {
+			writeError(w, http.StatusBadRequest, "mcp_start_failed", err.Error())
+			return
+		}
+	case "stop":
+		mgr.Stop()
+	case "start_tunnel":
+		if _, err := mgr.StartTunnel(context.Background()); err != nil {
+			writeError(w, http.StatusBadRequest, "tunnel_start_failed", err.Error())
+			return
+		}
+	case "stop_tunnel":
+		mgr.StopTunnel()
+	case "toggle_agent":
+		enabled := true
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		if err := mgr.SetAgentEnabled(req.AgentID, enabled); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_agent", err.Error())
+			return
+		}
+	case "rotate_token":
+		if _, err := mgr.RotateToken(); err != nil {
+			writeError(w, http.StatusInternalServerError, "mcp_config_error", err.Error())
+			return
+		}
+	case "update_settings":
+		if err := mgr.UpdateSettings(mcpserver.SettingsPatch{
+			Port:               req.Port,
+			RequireAuth:        req.RequireAuth,
+			RequireAPWApproval: req.RequireAPWApproval,
+			SkipClientConfirm:  req.SkipClientConfirm,
+			AutoStart:          req.AutoStart,
+			CustomPublicURL:    req.CustomPublicURL,
+			TunnelToken:        req.TunnelToken,
+		}); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_settings", err.Error())
+			return
+		}
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_action", "unsupported mcp action")
+		return
+	}
+
+	writeJSON(w, mgr.Status())
+}
+

@@ -65,12 +65,31 @@ type OrchestratorTurnRecord struct {
 	Outcome string   `json:"outcome,omitempty"`
 }
 
-// ExecutionReport summarizes the full Triad loop (Architect -> Surgeon -> Reflex).
+// TeamAgentSpec captures a team agent or dynamically auto-hired ephemeral specialist for a task.
+type TeamAgentSpec struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Role         string   `json:"role,omitempty"`
+	Tier         string   `json:"tier,omitempty"` // "ceo" | "lead" | "specialist"
+	Specialty    string   `json:"specialty,omitempty"` // "coder" | "research" | "reviewer"
+	Provider     string   `json:"provider,omitempty"`
+	SystemPrompt string   `json:"system_prompt,omitempty"`
+	Avatar       string   `json:"avatar,omitempty"`
+	Expression   string   `json:"expression,omitempty"`
+	Color        string   `json:"color,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	AutoHired    bool     `json:"auto_hired,omitempty"`
+	Ephemeral    bool     `json:"ephemeral,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+}
+
+// ExecutionReport summarizes the full execution loop (Orchestrator / Agents / Verify).
 type ExecutionReport struct {
 	TaskID         string                     `json:"task_id"`
 	Plan           *architect.ExecutionPlan   `json:"plan"`
 	Steps          []StepReport               `json:"steps"`
 	Subagents      []SubagentReport           `json:"subagents,omitempty"`
+	HiredAgents    []TeamAgentSpec            `json:"hired_agents,omitempty"`
 	ReflexAttempts []reflex.Attempt           `json:"reflex_attempts,omitempty"`
 	Passed         bool                       `json:"passed"`
 	Duration       time.Duration              `json:"duration"`
@@ -101,11 +120,13 @@ type ExecutionReport struct {
 	OrchestratorTurns []OrchestratorTurnRecord `json:"orchestrator_turns,omitempty"`
 }
 
-// ProgressEvent describes a real-time progress update during Triad execution.
+// ProgressEvent describes a real-time progress update during agent execution.
 type ProgressEvent struct {
-	Stage           string                    `json:"stage"` // "planning", "plan_ready", "step_start", "step_done", "verifying", "verified", "synthesizing", "done"
+	Stage           string                    `json:"stage"` // "planning", "plan_ready", "agent_hired", "agent_message", "step_start", "step_done", "verifying", "verified", "synthesizing", "done"
 	Message         string                    `json:"message"`
 	Actor           string                    `json:"actor,omitempty"`
+	AgentID         string                    `json:"agent_id,omitempty"`
+	HiredAgent      *TeamAgentSpec            `json:"hired_agent,omitempty"`
 	StepIndex       int                       `json:"step_index,omitempty"`
 	TotalSteps      int                       `json:"total_steps,omitempty"`
 	Duration        time.Duration             `json:"duration,omitempty"`
@@ -172,6 +193,8 @@ type Executor struct {
 	MaxReplans int
 	// EpisodicContext holds relevant past episodic lessons recalled from the workspace store.
 	EpisodicContext string
+	// AgentPrompt holds an optional custom agent persona/system prompt prepended to task context.
+	AgentPrompt string
 	// SubagentConcurrency bounds how many parallel Surgeon subagents may synthesize disjoint-file mutations in one wave.
 	SubagentConcurrency int
 	// Audit selects the domain auditors that run before planning and review: AuditModel asks a
@@ -193,7 +216,13 @@ type Executor struct {
 	OrchestratorMaxTurns   int
 	OrchestratorMaxWorkers int
 	OrchestratorReviewGate bool
-	delegateMu             sync.Mutex
+	// Multi-agent Lead/CEO & Auto-Hire fields:
+	LeadAgentID   string
+	LeadAgentName string
+	TeamAgents    []TeamAgentSpec
+	AgentPools    map[string]FailoverCandidate
+	hiredAgents   []TeamAgentSpec
+	delegateMu    sync.Mutex
 	delegatesUsed          int
 	delegateSeq            int
 	// workRoot is the running plan's worktree, where delegated subagents read.

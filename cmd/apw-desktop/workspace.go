@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html"
@@ -17,6 +18,7 @@ import (
 	"github.com/apiwat/apw-agent/internal/buildinfo"
 	"github.com/apiwat/apw-agent/internal/config"
 	"github.com/apiwat/apw-agent/internal/desktop"
+	"github.com/apiwat/apw-agent/internal/mcpserver"
 	"github.com/apiwat/apw-agent/internal/process"
 	"github.com/apiwat/apw-agent/internal/session"
 	"github.com/apiwat/apw-agent/internal/surgeon"
@@ -96,26 +98,58 @@ func BootstrapWorkspace(dir string, fallbackDirs ...string) error {
 				return err
 			}
 		}
-	} else if existingCfg, err := config.Load(cfgPath); err == nil {
-		changed := false
-		for i, k := range existingCfg.Failover.Architect {
-			if strings.HasPrefix(k, "claude-sub:") {
-				if _, ok := existingCfg.Providers["agy:claude-sonnet-5-5-high"]; ok {
-					existingCfg.Failover.Architect[i] = "agy:claude-sonnet-5-5-high"
-					changed = true
-				} else if _, ok := existingCfg.Providers["chatgpt-sub:gpt-6-sol"]; ok {
-					existingCfg.Failover.Architect[i] = "chatgpt-sub:gpt-6-sol"
-					changed = true
+	}
+	ensureWorkspaceGitReady(abs)
+	return nil
+}
+
+func gitHasCommitFast(abs string) bool {
+	gitDir := filepath.Join(abs, ".git")
+	fi, err := os.Stat(gitDir)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	headBytes, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return false
+	}
+	head := strings.TrimSpace(string(headBytes))
+	if head == "" {
+		return false
+	}
+	if strings.HasPrefix(head, "ref: ") {
+		ref := strings.TrimSpace(strings.TrimPrefix(head, "ref: "))
+		if ref == "" {
+			return false
+		}
+		refPath := filepath.Join(gitDir, filepath.FromSlash(ref))
+		if refBytes, err := os.ReadFile(refPath); err == nil && len(strings.TrimSpace(string(refBytes))) > 0 {
+			return true
+		}
+		if packed, err := os.ReadFile(filepath.Join(gitDir, "packed-refs")); err == nil {
+			for _, line := range strings.Split(string(packed), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "^") {
+					continue
+				}
+				fields := strings.Fields(line)
+				if len(fields) >= 2 && fields[1] == ref {
+					return true
 				}
 			}
 		}
-		if changed {
-			_ = existingCfg.Save(cfgPath)
+		return false
+	}
+	if len(head) < 40 {
+		return false
+	}
+	for i := 0; i < len(head); i++ {
+		c := head[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
 		}
 	}
-
-	ensureWorkspaceGitReady(abs)
-	return nil
+	return true
 }
 
 func ensureWorkspaceGitReady(abs string) {
@@ -128,6 +162,9 @@ func ensureWorkspaceGitReady(abs string) {
 	}
 	surgeon.EnsureGitExclude(abs, ".apw/")
 	surgeon.EnsureGitExclude(abs, "apw.json")
+	if gitHasCommitFast(abs) {
+		return
+	}
 	headCmd := exec.Command("git", "rev-parse", "--verify", "HEAD")
 	headCmd.Dir = abs
 	process.HideWindow(headCmd)
@@ -146,6 +183,7 @@ func ensureWorkspaceGitReady(abs string) {
 
 type openWorkspace struct {
 	dir     string
+	srv     *desktop.Server
 	handler http.Handler
 }
 
@@ -159,6 +197,26 @@ type WorkspaceHost struct {
 	mu      sync.Mutex
 	token   string
 	servers map[string]*openWorkspace
+	mcp     *mcpserver.Manager
+}
+
+func (h *WorkspaceHost) sharedMCP() *mcpserver.Manager {
+	if h.mcp == nil {
+		cfgPath, _ := mcpserver.DefaultConfigPath()
+		h.mcp = mcpserver.NewManager(cfgPath)
+		h.mcp.AutoStartIfConfigured(context.Background())
+	}
+	return h.mcp
+}
+
+// Shutdown stops background host services such as the shared MCP server and cloudflared tunnel.
+func (h *WorkspaceHost) Shutdown() {
+	h.mu.Lock()
+	mgr := h.mcp
+	h.mu.Unlock()
+	if mgr != nil {
+		mgr.Stop()
+	}
 }
 
 // SetNotice sets the message the chooser shows when no ?error= is given, e.g. why the last
@@ -225,14 +283,14 @@ func (h *WorkspaceHost) Open(dir string) error {
 	}
 	for _, existing := range h.servers {
 		if samePath(existing.dir, abs) {
+			if existing.srv != nil {
+				existing.srv.SyncMCPTarget()
+			}
 			h.current.Store(existing)
 			return nil
 		}
 	}
 
-	// First launch on a machine (or a workspace without a model): offer the models of connected
-	// accounts in Settings. A failed discovery leaves the placeholder, which tasks then refuse.
-	_, _ = discoverProviders(cfg)
 	srv := desktop.NewServer(cfg, buildinfo.Version)
 	if h.token == "" {
 		h.token = srv.Token
@@ -240,7 +298,9 @@ func (h *WorkspaceHost) Open(dir string) error {
 		srv.Token = h.token
 	}
 	srv.InProcessHost = desktop.WailsHost
-	ws := &openWorkspace{dir: abs, handler: srv.Handler()}
+	srv.MCP = h.sharedMCP()
+	srv.SyncMCPTarget()
+	ws := &openWorkspace{dir: abs, srv: srv, handler: srv.Handler()}
 	h.servers[strings.ToLower(filepath.Clean(abs))] = ws
 	h.current.Store(ws)
 	return nil
@@ -252,6 +312,22 @@ func (h *WorkspaceHost) Current() string {
 		return ws.dir
 	}
 	return ""
+}
+
+// Has reports whether dir is already open and cached in h.servers.
+func (h *WorkspaceHost) Has(dir string) bool {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, existing := range h.servers {
+		if samePath(existing.dir, abs) {
+			return true
+		}
+	}
+	return false
 }
 
 // Remove drops dir from the cached workspace servers and clears current if it matched dir.

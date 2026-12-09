@@ -255,3 +255,72 @@ func TestListProjectFoldersAndNewWindowArgs(t *testing.T) {
 		t.Fatalf("WorkspaceArg with --new-window = %q, want %q", got, filepath.Clean(dirA))
 	}
 }
+
+func TestWorkspaceHostHasTracksCachedWorkspaces(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	writeConfig(t, dirA)
+	writeConfig(t, dirB)
+	h := NewWorkspaceHost()
+
+	if h.Has(dirA) || h.Has(dirB) {
+		t.Fatal("expected empty WorkspaceHost.Has to return false")
+	}
+
+	if err := h.Open(dirA); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Has(dirA) || !h.Has(dirA+string(filepath.Separator)) {
+		t.Fatal("expected WorkspaceHost.Has(dirA) to be true after Open")
+	}
+	if h.Has(dirB) {
+		t.Fatal("expected WorkspaceHost.Has(dirB) to be false before Open")
+	}
+
+	if err := h.Open(dirB); err != nil {
+		t.Fatal(err)
+	}
+	if !h.Has(dirA) || !h.Has(dirB) {
+		t.Fatal("expected both dirA and dirB to remain cached in WorkspaceHost")
+	}
+
+	h.Remove(dirA)
+	if h.Has(dirA) {
+		t.Fatal("expected WorkspaceHost.Has(dirA) to be false after Remove")
+	}
+	if !h.Has(dirB) {
+		t.Fatal("expected dirB to remain cached after removing dirA")
+	}
+}
+
+func TestGitHasCommitFast(t *testing.T) {
+	dir := t.TempDir()
+	if gitHasCommitFast(dir) {
+		t.Fatal("expected false when .git does not exist")
+	}
+
+	gitDir := filepath.Join(dir, ".git", "refs", "heads")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if gitHasCommitFast(dir) {
+		t.Fatal("expected false when ref target does not exist yet")
+	}
+
+	if err := os.WriteFile(filepath.Join(gitDir, "main"), []byte("0123456789abcdef0123456789abcdef01234567\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !gitHasCommitFast(dir) {
+		t.Fatal("expected true when ref target exists")
+	}
+
+	// Detached HEAD with 40-char hex SHA
+	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("0123456789abcdef0123456789abcdef01234567\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !gitHasCommitFast(dir) {
+		t.Fatal("expected true for detached HEAD SHA")
+	}
+}

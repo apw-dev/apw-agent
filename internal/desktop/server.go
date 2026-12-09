@@ -24,6 +24,7 @@ import (
 	"github.com/apiwat/apw-agent/internal/core"
 	"github.com/apiwat/apw-agent/internal/daemon"
 	"github.com/apiwat/apw-agent/internal/executor"
+	"github.com/apiwat/apw-agent/internal/mcpserver"
 	"github.com/apiwat/apw-agent/internal/surgeon"
 	"github.com/apiwat/apw-agent/internal/transport"
 )
@@ -35,6 +36,7 @@ type Server struct {
 	ConfigPath, Version, Token string
 	Backend                    app.API
 	Gatekeeper                 *ApprovalGatekeeper
+	MCP                        *mcpserver.Manager
 	// InProcessHost, when set, is a host whose requests are trusted as local because the
 	// handler is served in-process (the Desktop shell) rather than on a loopback listener.
 	InProcessHost string
@@ -42,6 +44,7 @@ type Server struct {
 	cache     backendCache
 	connect   func(context.Context) (app.API, error) // defaults to daemon.Connect(ConfigPath)
 	sessionMu sync.Mutex
+	mcpOnce   sync.Once
 }
 
 func NewServer(path, version string) *Server {
@@ -77,6 +80,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/models", s.handleUpdateModels)
 	mux.HandleFunc("GET /api/providers", s.handleGetProviders)
 	mux.HandleFunc("POST /api/providers", s.handleUpdateProviders)
+	mux.HandleFunc("GET /api/agents", s.handleGetAgents)
+	mux.HandleFunc("POST /api/agents", s.handleManageAgents)
+	mux.HandleFunc("GET /api/mcp", s.handleGetMCP)
+	mux.HandleFunc("GET /api/mcp/stream", s.handleStreamMCP)
+	mux.HandleFunc("POST /api/mcp", s.handleManageMCP)
 	mux.HandleFunc("GET /api/channels", s.handleGetChannels)
 	mux.HandleFunc("POST /api/channels", s.handleUpdateChannels)
 	mux.HandleFunc("GET /api/symbols", s.handleSymbols)
@@ -203,6 +211,9 @@ func (s *Server) StartAndOpen(ctx context.Context, addr string, open bool) (stri
 	}
 	go func() {
 		<-ctx.Done()
+		if s.MCP != nil {
+			s.MCP.Stop()
+		}
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(shutdown)

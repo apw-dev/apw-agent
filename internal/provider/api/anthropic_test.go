@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -295,3 +296,51 @@ func TestProvider_Ask_LiveOptIn(t *testing.T) {
 		t.Fatal("expected non-empty live response")
 	}
 }
+
+func TestAnthropicSSETokenStreaming(t *testing.T) {
+	var sawStreamFlag bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sawStreamFlag, _ = body["stream"].(bool)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":50,\"cache_read_input_tokens\":40}}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello \"}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"APW!\"}}\n\n" +
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n",
+		))
+	}))
+	defer server.Close()
+
+	t.Setenv("TEST_STREAM_KEY", "sk-test-stream")
+	p, err := New(config.ProviderConfig{
+		Type:       config.ProviderAPI,
+		Endpoint:   server.URL,
+		Model:      "claude-sonnet-4",
+		APIKeyEnv:  "TEST_STREAM_KEY",
+		TimeoutSec: 15,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chunks []string
+	res, err := p.Ask(context.Background(), core.ModelRequest{
+		RequestID: "stream-1",
+		Prompt:    "Say hi",
+		OnToken:   func(delta string) { chunks = append(chunks, delta) },
+	})
+	if err != nil {
+		t.Fatalf("streaming Ask failed: %v", err)
+	}
+	if !sawStreamFlag {
+		t.Fatal("expected stream=true in Anthropic request body")
+	}
+	if res.Content != "Hello APW!" || len(chunks) != 2 || !res.Completed {
+		t.Fatalf("unexpected streaming result: content=%q chunks=%v completed=%v", res.Content, chunks, res.Completed)
+	}
+	if res.Usage == nil || res.Usage.CacheReadInputTokens != 40 || res.Usage.OutputTokens != 9 {
+		t.Fatalf("unexpected streaming usage: %+v", res.Usage)
+	}
+}
+

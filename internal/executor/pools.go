@@ -120,3 +120,106 @@ func (e *Executor) AddArchitectFallbacks(cfg *config.Config) (func(), []error) {
 	}
 	return closeExtras, skipped
 }
+
+// ConfigureTeamAgents populates LeadAgentID/LeadAgentName, TeamAgents, and AgentPools from cfg so
+// the Antigravity-style Orchestrator can consult configured specialists or auto-hire new ones
+// against any configured provider/model.
+func (e *Executor) ConfigureTeamAgents(cfg *config.Config) (func(), []error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	if e.AgentPools == nil {
+		e.AgentPools = map[string]FailoverCandidate{}
+	}
+	if lead, ok := cfg.EffectiveLeadAgent(); ok {
+		if e.LeadAgentID == "" {
+			e.LeadAgentID = lead.ID
+		}
+		if e.LeadAgentName == "" {
+			e.LeadAgentName = lead.Name
+		}
+	} else {
+		if e.LeadAgentID == "" {
+			e.LeadAgentID = "ceo"
+		}
+		if e.LeadAgentName == "" {
+			e.LeadAgentName = "CEO Orchestrator"
+		}
+	}
+
+	all := cfg.AllAgents()
+	specs := make([]TeamAgentSpec, 0, len(all))
+	for _, ag := range all {
+		specs = append(specs, TeamAgentSpec{
+			ID:           ag.ID,
+			Name:         ag.Name,
+			Role:         ag.Role,
+			Tier:         ag.Tier,
+			Provider:     ag.Provider,
+			SystemPrompt: ag.SystemPrompt,
+			Avatar:       ag.Avatar,
+			Expression:   ag.Expression,
+			Color:        ag.Color,
+			Capabilities: append([]string{}, ag.Capabilities...),
+			AutoHired:    ag.AutoHired,
+			Ephemeral:    ag.Ephemeral,
+		})
+	}
+	e.TeamAgents = specs
+
+	instances := map[string]FailoverCandidate{}
+	if e.Architect != nil && e.Architect.Provider != nil && cfg.Roles.Architect != "" {
+		instances[cfg.Roles.Architect] = FailoverCandidate{
+			Provider:    e.Architect.Provider,
+			Model:       e.Architect.Model,
+			ProviderKey: cfg.Roles.Architect,
+		}
+	}
+	for _, c := range e.ArchitectPool {
+		if c.ProviderKey != "" && c.Provider != nil {
+			instances[c.ProviderKey] = c
+		}
+	}
+	for _, c := range e.ReflexPool {
+		if c.ProviderKey != "" && c.Provider != nil {
+			if _, exists := instances[c.ProviderKey]; !exists {
+				instances[c.ProviderKey] = c
+			}
+		}
+	}
+
+	var owned []provider.Provider
+	var skipped []error
+	for key, pc := range cfg.Providers {
+		if key == "" {
+			continue
+		}
+		if c, ok := instances[key]; ok {
+			e.AgentPools[key] = c
+			continue
+		}
+		if key == config.BuiltinProvider && len(cfg.Providers) > 1 {
+			continue
+		}
+		if pc.Workspace == "" {
+			pc.Workspace = cfg.Workspace
+		}
+		p, err := factory.New(pc)
+		if err != nil {
+			skipped = append(skipped, fmt.Errorf("team provider %q: %w", key, err))
+			continue
+		}
+		owned = append(owned, p)
+		e.AgentPools[key] = FailoverCandidate{
+			Provider:    p,
+			Model:       pc.Model,
+			ProviderKey: key,
+			QuotaGroup:  configuredQuotaGroup(pc),
+		}
+	}
+	return func() {
+		for _, p := range owned {
+			_ = p.Close()
+		}
+	}, skipped
+}

@@ -164,11 +164,33 @@ func MaskSecret(secret string) string {
 	return secret[:4] + "..." + secret[len(secret)-3:]
 }
 
+// AgentProfile defines an agent persona (CEO/Lead or specialist), 3D visual identity, capabilities,
+// and optional model/provider override.
+type AgentProfile struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Role         string   `json:"role,omitempty"`
+	Tier         string   `json:"tier,omitempty"` // "ceo" | "lead" | "specialist"
+	IsLead       bool     `json:"is_lead,omitempty"`
+	CanAutoHire  bool     `json:"can_auto_hire,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	Avatar       string   `json:"avatar,omitempty"`     // "dolphin" | "cube" | "diamond" | "blob" | "cone" | "cloud"
+	Expression   string   `json:"expression,omitempty"` // "pill" | "happy" | "bubbles" | "excited" | "wink" | "sparkle" | "sleepy"
+	Color        string   `json:"color,omitempty"`
+	Provider     string   `json:"provider,omitempty"`
+	Fallbacks    []string `json:"fallbacks,omitempty"`
+	SystemPrompt string   `json:"system_prompt,omitempty"`
+	AutoHired    bool     `json:"auto_hired,omitempty"`
+	Ephemeral    bool     `json:"ephemeral,omitempty"`
+}
+
 // Config holds the top-level configuration for apw.
 type Config struct {
-	Workspace string                    `json:"workspace"`
-	Providers map[string]ProviderConfig `json:"providers"`
-	Failover  FailoverConfig            `json:"failover,omitempty"`
+	Workspace   string                    `json:"workspace"`
+	Providers   map[string]ProviderConfig `json:"providers"`
+	Agents      []AgentProfile            `json:"agents,omitempty"`
+	LeadAgentID string                    `json:"lead_agent_id,omitempty"`
+	Failover    FailoverConfig            `json:"failover,omitempty"`
 	Policy    struct {
 		Trusted bool `json:"trusted"`
 	} `json:"policy"`
@@ -347,26 +369,6 @@ func LoadOrDefault(path string) (*Config, error) {
 	cfg := &Config{
 		Workspace: ".",
 		Providers: map[string]ProviderConfig{
-			"claude-sonnet": {
-				Type:       ProviderAPI,
-				Endpoint:   "https://api.anthropic.com",
-				Model:      "claude-sonnet-4-20250514",
-				APIKeyEnv:  "ANTHROPIC_API_KEY",
-				TimeoutSec: 120,
-			},
-			"claude-haiku": {
-				Type:       ProviderAPI,
-				Endpoint:   "https://api.anthropic.com",
-				Model:      "claude-3-5-haiku-latest",
-				APIKeyEnv:  "ANTHROPIC_API_KEY",
-				TimeoutSec: 60,
-			},
-			"ollama-local": {
-				Type:       ProviderLocal,
-				Endpoint:   "http://127.0.0.1:11434",
-				Model:      "qwen2.5-coder:7b",
-				TimeoutSec: 120,
-			},
 			BuiltinProvider: {
 				Type:       ProviderMock,
 				Model:      "APW Engine",
@@ -375,8 +377,15 @@ func LoadOrDefault(path string) (*Config, error) {
 		},
 	}
 	if os.Getenv("ANTHROPIC_API_KEY") != "" {
+		cfg.Providers["claude-sonnet"] = ProviderConfig{
+			Type:       ProviderAPI,
+			Endpoint:   "https://api.anthropic.com",
+			Model:      "claude-sonnet-4-20250514",
+			APIKeyEnv:  "ANTHROPIC_API_KEY",
+			TimeoutSec: 120,
+		}
 		cfg.Roles.Architect = "claude-sonnet"
-		cfg.Roles.Reflex = "claude-haiku"
+		cfg.Roles.Reflex = "claude-sonnet"
 	} else {
 		cfg.Roles.Architect = BuiltinProvider
 		cfg.Roles.Reflex = BuiltinProvider
@@ -488,6 +497,20 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Orchestrator.MaxWorkers <= 0 {
 		c.Orchestrator.MaxWorkers = 4
+	}
+	// If LeadAgentID / a Lead CEO agent specifies a provider and legacy roles weren't set separately, sync them cleanly.
+	if lead, ok := c.EffectiveLeadAgent(); ok && lead.Provider != "" {
+		if _, exists := c.Providers[lead.Provider]; exists {
+			if c.Roles.Architect == "" {
+				c.Roles.Architect = lead.Provider
+			}
+			if c.Roles.Reflex == "" {
+				c.Roles.Reflex = lead.Provider
+			}
+		}
+	}
+	if c.Roles.Architect != "" && c.Roles.Reflex == "" {
+		c.Roles.Reflex = c.Roles.Architect
 	}
 	for k, p := range c.Providers {
 		if p.TimeoutSec <= 0 {
@@ -648,7 +671,61 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: roles.reflex references unknown provider %q", c.Roles.Reflex)
 	}
 
+	seenAgents := map[string]bool{}
+	for i, ag := range c.Agents {
+		if !ValidAgentID(ag.ID) {
+			return fmt.Errorf("config: agents[%d].id %q must be 1-48 lowercase letters, digits, '-' or '_' and cannot be architect or reflex", i, ag.ID)
+		}
+		if seenAgents[ag.ID] {
+			return fmt.Errorf("config: duplicate agent id %q", ag.ID)
+		}
+		seenAgents[ag.ID] = true
+		if strings.TrimSpace(ag.Name) == "" {
+			return fmt.Errorf("config: agents[%d] (%s) requires a name", i, ag.ID)
+		}
+	}
+
 	return nil
+}
+
+// FindAgent returns the custom AgentProfile matching id from global agents first, then workspace config.
+func (c *Config) FindAgent(id string) (AgentProfile, bool) {
+	if id == "" {
+		return AgentProfile{}, false
+	}
+	if globalAgents, err := LoadGlobalAgents(); err == nil {
+		for _, ag := range globalAgents {
+			if ag.ID == id {
+				return ag, true
+			}
+		}
+	}
+	if c == nil {
+		return AgentProfile{}, false
+	}
+	for _, ag := range c.Agents {
+		if ag.ID == id {
+			return ag, true
+		}
+	}
+	return AgentProfile{}, false
+}
+
+// ValidAgentID reports whether id is a valid custom agent identifier.
+func ValidAgentID(id string) bool {
+	if id == "" || len(id) > 48 || id == "architect" || id == "reflex" {
+		return false
+	}
+	first := id[0]
+	if !((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')) {
+		return false
+	}
+	for _, r := range id {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // validStageName matches verification stage names usable in plan checks.

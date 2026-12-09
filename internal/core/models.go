@@ -57,6 +57,7 @@ type ModelRequest struct {
 	Prompt      string            `json:"prompt"`
 	Model       string            `json:"model"`
 	Options     map[string]string `json:"options,omitempty"`
+	OnToken     func(delta string) `json:"-"`
 }
 
 // EffectivePrompt returns the complete prompt text regardless of whether CachePrefix is stored
@@ -96,18 +97,22 @@ type ModelResponse struct {
 
 // PromptTrace records real-time telemetry and full prompt contents sent to external AI models.
 type PromptTrace struct {
-	RequestID     string    `json:"request_id"`
-	Stage         string    `json:"stage"` // "planning", "directive", "subagent", "review"
-	Provider      string    `json:"provider"`
-	Model         string    `json:"model"`
-	Prompt        string    `json:"prompt"`
-	PromptBytes   int       `json:"prompt_bytes,omitempty"`
-	Response      string    `json:"response,omitempty"`
-	ResponseBytes int       `json:"response_bytes,omitempty"`
-	Status        string    `json:"status"` // "running", "completed", "failed", "fallback"
-	Error         string    `json:"error,omitempty"`
-	DurationMs    int64     `json:"duration_ms,omitempty"`
-	Timestamp     time.Time `json:"timestamp"`
+	RequestID           string    `json:"request_id"`
+	Stage               string    `json:"stage"` // "planning", "directive", "subagent", "review"
+	Provider            string    `json:"provider"`
+	Model               string    `json:"model"`
+	Prompt              string    `json:"prompt"`
+	PromptBytes         int       `json:"prompt_bytes,omitempty"`
+	Response            string    `json:"response,omitempty"`
+	ResponseBytes       int       `json:"response_bytes,omitempty"`
+	InputTokens         int       `json:"input_tokens,omitempty"`
+	OutputTokens        int       `json:"output_tokens,omitempty"`
+	CacheReadTokens     int       `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens int       `json:"cache_creation_tokens,omitempty"`
+	Status              string    `json:"status"` // "running", "completed", "failed", "fallback"
+	Error               string    `json:"error,omitempty"`
+	DurationMs          int64     `json:"duration_ms,omitempty"`
+	Timestamp           time.Time `json:"timestamp"`
 }
 
 // RouteCandidateInfo describes a model candidate in the active failover route stack.

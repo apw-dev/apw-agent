@@ -112,6 +112,9 @@ func runWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	case "acp":
 		return runACP(args[1:], stdin, stdout, stderr)
 
+	case "mcp":
+		return runMCPCmd(args[1:], stdout, stderr)
+
 	case "resume":
 		return runResume(nil, args[1:], stdout, stderr)
 

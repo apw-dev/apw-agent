@@ -55,6 +55,9 @@ func (e *Executor) Execute(ctx context.Context, instruction, overview string) (*
 	if e.EpisodicContext != "" {
 		contextText = e.EpisodicContext + "\n" + contextText
 	}
+	if e.AgentPrompt != "" {
+		contextText = "[Agent Persona]\n" + e.AgentPrompt + "\n\n" + contextText
+	}
 	if e.Session != nil {
 		contextText = e.Session.BuildContextSummary() + "\n" + contextText
 	}
@@ -119,6 +122,9 @@ func (e *Executor) review(ctx context.Context, instruction, overview string, ans
 	if e.Session != nil {
 		overview = e.Session.BuildContextSummary() + "\n" + overview
 	}
+	if e.AgentPrompt != "" {
+		overview = "[Agent Persona]\n" + e.AgentPrompt + "\n\n" + overview
+	}
 	var auditCtx string
 	if !answer {
 		if auditCtx = e.runDomainAuditSubagents(ctx, instruction); auditCtx != "" {
@@ -134,32 +140,23 @@ func (e *Executor) review(ctx context.Context, instruction, overview string, ans
 	if pinned := expandPromptMentions(e.Workspace, searchHint, nil); pinned != "" && !strings.Contains(source, pinned) {
 		source += "\n" + pinned
 	}
-	prompt := "Review the supplied source only. Do not run tools, commands, tests, or modify files. Cite file paths and evidence. Distinguish confirmed bugs from uncertainty. Write your review findings in the same language as the user's Instruction while keeping file paths and code symbols in their original form.\nInstruction: " + instruction + "\n" + source
+	basePrompt := "Review the supplied source only. Do NOT run external shell commands, OS file tools, tests, or modify files. If key files are listed under [context budget reached; ...] and you must read them before reviewing, you may reply once with ONLY {\"lookup\":{\"grep\":[{\"pattern\":\"...\"}],\"glob\":[\"**/*\"],\"read\":[{\"file\":\"relative/path\",\"start\":1,\"end\":200}],\"symbol\":[]}} and APW will provide them safely. Cite file paths and evidence. Distinguish confirmed bugs from uncertainty. Write your review findings in the same language as the user's Instruction while keeping file paths and code symbols in their original form.\nInstruction: " + instruction + "\n" + source
 	if answer {
-		prompt = answerPrompt(instruction, source)
+		basePrompt = answerPrompt(instruction, source)
 	}
+	const reviewLookupMaxTurns = 2
 	var summary string
-	err := e.withArchitectFailover(ctx, "review", func(ctx context.Context, c FailoverCandidate) error {
-		started := time.Now()
-		e.emit(ProgressEvent{
-			Stage:   "review_attempt",
-			Message: fmt.Sprintf("Review request to %s (%s)...", c.Model, c.Provider.Name()),
-			Trace: &core.PromptTrace{
-				RequestID:   e.TaskID,
-				Stage:       "review",
-				Provider:    c.Provider.Name(),
-				Model:       c.Model,
-				Prompt:      prompt,
-				PromptBytes: len(prompt),
-				Timestamp:   started,
-				Status:      "running",
-			},
-		})
-		response, err := c.Provider.Ask(ctx, core.ModelRequest{RequestID: e.TaskID, Model: c.Model, Prompt: prompt})
-		if err != nil {
+	for lookupTurn := 0; lookupTurn <= reviewLookupMaxTurns; lookupTurn++ {
+		prompt := basePrompt
+		if lookupTurn == reviewLookupMaxTurns && lookupTurn > 0 {
+			prompt += "\nLookup budget exhausted. Provide your complete answer/review now from the supplied source."
+		}
+		var turnReply string
+		err := e.withArchitectFailover(ctx, "review", func(ctx context.Context, c FailoverCandidate) error {
+			started := time.Now()
 			e.emit(ProgressEvent{
-				Stage:   "review_failed",
-				Message: fmt.Sprintf("Review failed for %s: %v", c.Model, err),
+				Stage:   "review_attempt",
+				Message: fmt.Sprintf("Review request to %s (%s)...", c.Model, c.Provider.Name()),
 				Trace: &core.PromptTrace{
 					RequestID:   e.TaskID,
 					Stage:       "review",
@@ -167,42 +164,68 @@ func (e *Executor) review(ctx context.Context, instruction, overview string, ans
 					Model:       c.Model,
 					Prompt:      prompt,
 					PromptBytes: len(prompt),
-					DurationMs:  time.Since(started).Milliseconds(),
 					Timestamp:   started,
-					Status:      "failed",
-					Error:       err.Error(),
+					Status:      "running",
 				},
 			})
-			return err
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if response == nil || !response.Completed || strings.TrimSpace(response.Content) == "" {
-			return errReviewIncomplete
-		}
-		e.emit(ProgressEvent{
-			Stage:   "review_done",
-			Message: fmt.Sprintf("Review response received from %s (%d bytes)", c.Model, len(response.Content)),
-			Trace: &core.PromptTrace{
-				RequestID:     e.TaskID,
-				Stage:         "review",
-				Provider:      c.Provider.Name(),
-				Model:         c.Model,
-				Prompt:        prompt,
-				PromptBytes:   len(prompt),
-				Response:      response.Content,
-				ResponseBytes: len(response.Content),
-				DurationMs:    time.Since(started).Milliseconds(),
-				Timestamp:     started,
-				Status:        "completed",
-			},
+			response, err := c.Provider.Ask(ctx, core.ModelRequest{RequestID: e.TaskID, Model: c.Model, Prompt: prompt})
+			if err != nil {
+				e.emit(ProgressEvent{
+					Stage:   "review_failed",
+					Message: fmt.Sprintf("Review failed for %s: %v", c.Model, err),
+					Trace: &core.PromptTrace{
+						RequestID:   e.TaskID,
+						Stage:       "review",
+						Provider:    c.Provider.Name(),
+						Model:       c.Model,
+						Prompt:      prompt,
+						PromptBytes: len(prompt),
+						DurationMs:  time.Since(started).Milliseconds(),
+						Timestamp:   started,
+						Status:      "failed",
+						Error:       err.Error(),
+					},
+				})
+				return err
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if response == nil || !response.Completed || strings.TrimSpace(response.Content) == "" {
+				return errReviewIncomplete
+			}
+			e.emit(ProgressEvent{
+				Stage:   "review_done",
+				Message: fmt.Sprintf("Review response received from %s (%d bytes)", c.Model, len(response.Content)),
+				Trace: &core.PromptTrace{
+					RequestID:     e.TaskID,
+					Stage:         "review",
+					Provider:      c.Provider.Name(),
+					Model:         c.Model,
+					Prompt:        prompt,
+					PromptBytes:   len(prompt),
+					Response:      response.Content,
+					ResponseBytes: len(response.Content),
+					DurationMs:    time.Since(started).Milliseconds(),
+					Timestamp:     started,
+					Status:        "completed",
+				},
+			})
+			turnReply = response.Content
+			return nil
 		})
-		summary = response.Content
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
+		if lookupTurn < reviewLookupMaxTurns {
+			if lookupReq, ok := parseLookupRequest(turnReply); ok {
+				results := e.runOrchestratorLookup(ctx, e.Workspace, lookupReq)
+				basePrompt += "\n\n[APW Read-Only Lookup Results]\n" + headUTF8(results, 32*1024)
+				continue
+			}
+		}
+		summary = turnReply
+		break
 	}
 	return &ExecutionReport{TaskID: e.TaskID, Mode: core.ModeReview, Passed: true, Answered: answer, Summary: summary, Subagents: e.snapshotSubagents()}, nil
 }
