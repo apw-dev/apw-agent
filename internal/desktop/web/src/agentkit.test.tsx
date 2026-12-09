@@ -1,0 +1,689 @@
+import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import App from "./App";
+import { AgentAvatar, profileToAvatarConfig } from "./components/AgentAvatar";
+import { MarkdownContent } from "./components/MarkdownMessage";
+import { McpServerView } from "./components/McpServerView";
+import { McpConversationTurnCard, McpGroupedTurnCard, groupMcpCallsIntoTurns } from "./components/RichAgentTraceCard";
+import { WorkflowGraphView } from "./components/WorkflowGraphView";
+import type { AgentProfile } from "./lib/api";
+
+describe("APW AgentKit React Studio", () => {
+  it("renders frameless 3D clay avatars without box frames", () => {
+    const { container } = render(
+      <AgentAvatar
+        avatar={profileToAvatarConfig({
+          id: "ceo",
+          name: "CEO Orchestrator",
+          is_lead: true,
+          avatar: "dolphin",
+          expression: "pill",
+          color: "#5EB2F7",
+        })}
+        size="md"
+      />
+    );
+    expect(screen.getByLabelText("CEO Orchestrator (pill)")).toBeInTheDocument();
+    expect(container.querySelector("svg")).toBeTruthy();
+  });
+
+  it("renders @Agent badges with clickable avatar inside markdown", () => {
+    const team: AgentProfile[] = [
+      { id: "ceo", name: "CEO Orchestrator", tier: "ceo", is_lead: true, color: "#5EB2F7" },
+      { id: "security", name: "Security Auditor", tier: "specialist", avatar: "diamond", color: "#A855F7" },
+    ];
+    const onSelect = vi.fn();
+    render(
+      <MarkdownContent
+        content="ให้ @Security Auditor ตรวจสอบและรายงานกลับ @CEO Orchestrator"
+        agents={team}
+        onSelectAgent={onSelect}
+      />
+    );
+    expect(screen.getByText("@Security Auditor")).toBeInTheDocument();
+    expect(screen.getByText("@CEO Orchestrator")).toBeInTheDocument();
+  });
+
+  it("renders WorkflowGraphView with live orchestrator and hired agent nodes", () => {
+    render(
+      <WorkflowGraphView
+        lang="en"
+        job={{
+          id: "task-1",
+          owner: "local",
+          instruction: "Refactor auth",
+          mode: "execute",
+          action: "run",
+          status: "ready",
+          report: { modified_files: ["internal/auth/discovery.go"] },
+        }}
+        events={[
+          { seq: 1, stage: "agent_hired", message: "Auto-hired Auth Specialist", data: { actor: "Auth Specialist", agent_id: "auth-spec" } },
+          { seq: 2, stage: "verified", message: "All tests passed", data: { passed: true } },
+        ]}
+      />
+    );
+    expect(screen.getByText("AUTO-HIRE")).toBeInTheDocument();
+    expect(screen.getByText("VERIFY")).toBeInTheDocument();
+    expect(screen.getByText("1 file(s) changed")).toBeInTheDocument();
+  });
+
+  it("parses h4-h6 headings, hashtags, indented bullets, and unclosed fences without hanging", () => {
+    const trickyMarkdown = [
+      "#### Level 4 heading",
+      "#hashtag without space",
+      "###",
+      "  - initial indented bullet",
+      "    - nested child bullet",
+      "- normal bullet",
+      "1. ordered step",
+      "  - sub step under ordered",
+      "```ts",
+      "const unclosed = true;",
+    ].join("\n");
+    render(<MarkdownContent content={trickyMarkdown} />);
+    expect(screen.getByText("Level 4 heading")).toBeInTheDocument();
+    expect(screen.getByText(/hashtag without space/)).toBeInTheDocument();
+    expect(screen.getByText("initial indented bullet")).toBeInTheDocument();
+    expect(screen.getByText("ordered step")).toBeInTheDocument();
+  });
+
+  it("loads array-shaped /api/sessions and /api/files entries into sidebar history", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(
+          JSON.stringify([
+            { id: "conv-1", updated_at: "2026-12-07T00:00:00Z", turn_count: 2, first_instruction: "Review Mycelium UI", last_instruction: "Review Mycelium UI", kind: "group" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(JSON.stringify({ id: "conv-1", turns: [{ index: 1, timestamp: "2026-12-07T00:00:00Z", instruction: "Review Mycelium UI", success: true, applied: false, summary: "Checked UI" }] }), { status: 200 });
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ workspace: "D:/Mycelium", source: "workspace", files: [{ path: "src/App.tsx", size: 120 }] }), { status: 200 });
+      }
+      if (url.endsWith("/v1/tasks")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByText(/ประวัติการสนทนา \(1\)|Threads \(1\)/)).toBeInTheDocument();
+        expect(screen.getAllByText("Review Mycelium UI").length).toBeGreaterThanOrEqual(2);
+        expect(screen.getByText("Checked UI")).toBeInTheDocument();
+      });
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows Verified and live job summary even when persisted turn placeholder still has empty summary", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(JSON.stringify([{ id: "conv-1", updated_at: "2026-12-07T00:00:00Z", turn_count: 1, first_instruction: "Run verify", last_instruction: "Run verify", kind: "group" }]), { status: 200 });
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            turns: [{ index: 1, task_id: "task-1", timestamp: "2026-12-07T00:00:00Z", instruction: "Run verify", success: false, applied: false, summary: "" }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/task-1/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url === "/v1/tasks") {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "task-1",
+              session_id: "conv-1",
+              instruction: "Run verify",
+              mode: "execute",
+              status: "ready",
+              report: { passed: true, summary: "Verification passed cleanly." },
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/v1/tasks/task-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "task-1",
+            session_id: "conv-1",
+            instruction: "Run verify",
+            mode: "execute",
+            status: "ready",
+            report: { passed: true, summary: "Verification passed cleanly." },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByText("Verified")).toBeInTheDocument();
+        expect(screen.getByText("Verification passed cleanly.")).toBeInTheDocument();
+      });
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("auto-starts managed dev server via /api/terminal/run when auto_start command settles on trusted repo", async () => {
+    const startedPayloads: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/terminal/run")) {
+        startedPayloads.push(String(init?.body || ""));
+        return new Response(
+          JSON.stringify({ session: { id: "term-1", command: "npm run dev", status: "running", port: 5173, urls: ["http://localhost:5173"], output: "VITE ready", started_at: "", updated_at: "", exit_code: 0, cwd: "D:/Mycelium" } }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/terminal")) {
+        return new Response(
+          JSON.stringify({
+            workspace: "D:/Mycelium",
+            scripts: [{ id: "dev", label: "npm run dev", command: "npm run dev", category: "dev", source: "package.json", target_port: 5173 }],
+            sessions: startedPayloads.length
+              ? [{ id: "term-1", command: "npm run dev", status: "running", port: 5173, urls: ["http://localhost:5173"], output: "VITE ready", started_at: "", updated_at: "", exit_code: 0, cwd: "D:/Mycelium" }]
+              : [],
+            active_ports: [],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(JSON.stringify([{ id: "conv-1", updated_at: "2026-12-08T00:00:00Z", turn_count: 1, first_instruction: "start dev", last_instruction: "start dev", kind: "group" }]), { status: 200 });
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(
+          JSON.stringify({ id: "conv-1", turns: [{ index: 1, task_id: "task-dev", timestamp: "2026-12-08T00:00:00Z", instruction: "start dev", success: true, applied: false, summary: "Starting dev server" }] }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/task-dev/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url === "/v1/tasks" || url.startsWith("/v1/tasks/task-dev")) {
+        const job = {
+          id: "task-dev",
+          session_id: "conv-1",
+          instruction: "start dev",
+          mode: "execute",
+          status: "ready",
+          report: {
+            passed: true,
+            summary: "Starting dev server",
+            run_commands: [{ command: "npm run dev", kind: "dev", port: 5173, purpose: "Start dev", auto_start: true }],
+          },
+        };
+        return new Response(JSON.stringify(url === "/v1/tasks" ? [job] : job), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(startedPayloads.length).toBe(1);
+        expect(startedPayloads[0]).toContain("npm run dev");
+      });
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders McpServerView with copyable agent URL and pending Semi-Harness approval", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const onAction = vi.fn().mockResolvedValue({ ok: true, message: "" });
+    const onDecideApproval = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <McpServerView
+        lang="en"
+        mcp={{
+          running: true,
+          port: 18790,
+          configured_port: 18790,
+          local_base_url: "http://127.0.0.1:18790",
+          tunnel_running: true,
+          tunnel_url: "https://example.trycloudflare.com",
+          cloudflared_installed: true,
+          require_auth: true,
+          token: "apw_mcp_secret",
+          auto_start: false,
+          agents: [
+            {
+              id: "builder",
+              name: "Core Builder",
+              role: "Go Engineer",
+              enabled: true,
+              path: "/mcp/builder",
+              local_url: "http://127.0.0.1:18790/mcp/builder",
+              public_url: "https://example.trycloudflare.com/mcp/builder",
+              plug_url: "https://example.trycloudflare.com/mcp/builder",
+              client_config: '{"mcpServers":{"apw-builder":{"url":"https://example.trycloudflare.com/mcp/builder"}}}',
+              tools: ["list_files", "run_command"],
+            },
+          ],
+          tools: [],
+          recent_calls: [],
+        }}
+        approvals={{
+          pending: [
+            {
+              id: "appr-1",
+              tool_name: "MCP Run Command",
+              command: "go test ./...",
+              description: "Run tests",
+              status: "pending",
+              created_at: "2026-12-08T00:00:00Z",
+            },
+          ],
+          always_allowed: [],
+        }}
+        onAction={onAction}
+        onDecideApproval={onDecideApproval}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId("mcp-agent-card-builder")).toBeInTheDocument();
+    expect(screen.getByText("https://example.trycloudflare.com/mcp/builder")).toBeInTheDocument();
+    screen.getByText("Copy URL").click();
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("https://example.trycloudflare.com/mcp/builder");
+    });
+    screen.getByText("Allow Once").click();
+    await waitFor(() => {
+      expect(onDecideApproval).toHaveBeenCalledWith("appr-1", "once");
+    });
+  });
+
+  it("renders rich MCP conversation turn with thinking, trace, CoT, commit, file tree, and code block", () => {
+    const onOpenFile = vi.fn();
+    render(
+      <McpConversationTurnCard
+        lang="en"
+        agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+        allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+        onOpenFile={onOpenFile}
+        call={{
+          id: "call-1",
+          timestamp: "2026-12-08T13:30:00Z",
+          agent_id: "ui",
+          agent_name: "UI",
+          tool: "write_file",
+          kind: "write",
+          success: true,
+          duration_ms: 4,
+          summary: "Wrote 64 bytes to src/index.css",
+          prompt_text: "Write `src/index.css` (64 bytes)",
+          reasoning: "Updating Tailwind base layer safely inside workspace.",
+          chain_of_thought: [
+            { id: "1", label: "Validate request", status: "done" },
+            { id: "2", label: "Write file", status: "done", duration_ms: 4 },
+          ],
+          args_preview: '{"path":"src/index.css"}',
+          output: "@tailwind base;\nbody { color: white; }",
+          file_path: "src/index.css",
+          files: ["src/index.css"],
+          language: "css",
+          commit: { branch: "main", hash: "abc1234", subject: "feat: styling", dirty: true },
+        }}
+      />
+    );
+
+    expect(screen.getByTestId("timeline-marker")).toBeInTheDocument();
+    expect(screen.getByTestId("thinking-reasoning-block")).toBeInTheDocument();
+    expect(screen.getByTestId("chain-of-thought-block")).toBeInTheDocument();
+    expect(screen.getByTestId("execution-trace-block")).toBeInTheDocument();
+    expect(screen.getByTestId("commit-badge-card")).toBeInTheDocument();
+    expect(screen.getByTestId("inline-file-tree")).toBeInTheDocument();
+    expect(screen.getByTestId("rich-code-block")).toBeInTheDocument();
+    expect(screen.getByText("abc1234")).toBeInTheDocument();
+  });
+
+  it("groups consecutive MCP calls into 1 clean turn with Pipeline Progress and files changed bar", () => {
+    const groups = groupMcpCallsIntoTurns([
+      {
+        id: "c1",
+        timestamp: "2026-12-08T14:00:00Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "read_file",
+        success: true,
+        duration_ms: 1,
+        file_path: "src/App.tsx",
+        output: "10| const x = 1;",
+      },
+      {
+        id: "c2",
+        timestamp: "2026-12-08T14:00:05Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "patch_file",
+        success: true,
+        duration_ms: 3,
+        file_path: "src/App.tsx",
+        lines_added: 12,
+        lines_removed: 4,
+        diff_preview: "@@ -10,1 +10,2 @@\n- const x = 1;\n+ const x = 2;",
+      },
+    ]);
+    expect(groups.length).toBe(1);
+    render(
+      <McpGroupedTurnCard
+        lang="en"
+        group={groups[0]}
+        agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+        allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+        onOpenInspector={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("mcp-grouped-turn")).toBeInTheDocument();
+    expect(screen.getByText("2/2")).toBeInTheDocument();
+    expect(screen.getByTestId("mcp-files-changed-bar")).toBeInTheDocument();
+    expect(screen.getAllByText("+12").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("-4").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("polls /api/approvals while apply is pending, prevents double clicks, and transitions to Applied on approval", async () => {
+    let applyCalls = 0;
+    let totalApprovalCalls = 0;
+    let approvalPollsDuringApply = 0;
+    let applyInFlight = false;
+    let isApplied = false;
+    let resolveApply!: (res: Response) => void;
+
+    const makeJob = () => ({
+      id: "task-1",
+      session_id: "conv-1",
+      instruction: "Fix governor limits",
+      mode: "execute",
+      status: isApplied ? "succeeded" : "ready_to_apply",
+      report: {
+        passed: true,
+        applied: isApplied,
+        summary: isApplied ? "Verified changes were applied to the workspace." : "Verified: governor keeps configured limits.",
+        modified_files: ["internal/store/autonomy.go"],
+        diff: "--- a/internal/store/autonomy.go\n+++ b/internal/store/autonomy.go\n@@ -1 +1 @@\n-old\n+new\n",
+      },
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(
+          JSON.stringify([{ id: "conv-1", updated_at: "2026-12-09T00:00:00Z", turn_count: 1, first_instruction: "Fix governor limits", last_instruction: "Fix governor limits", kind: "group" }]),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            turns: [{ index: 1, task_id: "task-1", timestamp: "2026-12-09T00:00:00Z", instruction: "Fix governor limits", success: true, applied: isApplied, summary: makeJob().report.summary }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals")) {
+        totalApprovalCalls += 1;
+        if (applyInFlight) approvalPollsDuringApply += 1;
+        return new Response(
+          JSON.stringify({
+            pending: applyInFlight
+              ? [{ id: "appr-1", task_id: "task-1", tool_name: "Apply", command: "apply task task-1", description: "Apply changes to 1 file(s)", status: "pending", created_at: "2026-12-09T00:00:00Z" }]
+              : [],
+            always_allowed: [],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals/appr-1/decide")) {
+        applyInFlight = false;
+        isApplied = true;
+        resolveApply(new Response(JSON.stringify(makeJob()), { status: 200 }));
+        return new Response(JSON.stringify({ id: "appr-1", status: "approved_once" }), { status: 200 });
+      }
+      if (url.endsWith("/api/tasks/task-1/apply")) {
+        applyCalls += 1;
+        applyInFlight = true;
+        return new Promise<Response>((resolve) => {
+          resolveApply = resolve;
+        });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/task-1/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url === "/v1/tasks" || url.startsWith("/v1/tasks/task-1")) {
+        const job = makeJob();
+        return new Response(JSON.stringify(url === "/v1/tasks" ? [job] : job), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByTestId("task-status")).toHaveTextContent("Verified");
+      });
+      const applyBtn = screen.getByTestId("apply-task-btn");
+      const reviewApplyBtn = screen.getByTestId("review-apply-btn");
+
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await act(async () => {
+        fireEvent.click(applyBtn);
+      });
+      expect(applyCalls).toBe(1);
+
+      await act(async () => {
+        fireEvent.click(reviewApplyBtn);
+      });
+      expect(applyCalls).toBe(1);
+      expect(screen.getByTestId("apply-task-btn")).toBeDisabled();
+      expect(screen.getByTestId("review-apply-btn")).toBeDisabled();
+
+      // Advance past initial 120ms poll and 750ms interval deterministically.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(approvalPollsDuringApply).toBe(1);
+      expect(screen.getByTestId("approve-once-btn")).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(750);
+      });
+      expect(approvalPollsDuringApply).toBe(2);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("approve-once-btn"));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("task-status")).toHaveTextContent("Applied");
+        expect(screen.queryByTestId("approval-card")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("apply-task-btn")).not.toBeInTheDocument();
+      });
+
+      // Confirm approval polling stopped after apply settled.
+      const callsAtSettle = totalApprovalCalls;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(totalApprovalCalls).toBe(callsAtSettle);
+    } finally {
+      vi.useRealTimers();
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("surfaces an error banner and re-enables Apply when apply fails", async () => {
+    let totalApprovalCalls = 0;
+    const readyJob = {
+      id: "task-1",
+      session_id: "conv-1",
+      instruction: "Fix governor limits",
+      mode: "execute",
+      status: "ready_to_apply",
+      report: {
+        passed: true,
+        applied: false,
+        summary: "Verified: governor keeps configured limits.",
+        modified_files: ["internal/store/autonomy.go"],
+      },
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(
+          JSON.stringify([{ id: "conv-1", updated_at: "2026-12-09T00:00:00Z", turn_count: 1, first_instruction: "Fix governor limits", last_instruction: "Fix governor limits", kind: "group" }]),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            turns: [{ index: 1, task_id: "task-1", timestamp: "2026-12-09T00:00:00Z", instruction: "Fix governor limits", success: true, applied: false, summary: readyJob.report.summary }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals")) {
+        totalApprovalCalls += 1;
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/tasks/task-1/apply")) {
+        return new Response(JSON.stringify({ error: "denied", message: "applying the changes was denied" }), { status: 403 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/task-1/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url === "/v1/tasks" || url.startsWith("/v1/tasks/task-1")) {
+        return new Response(JSON.stringify(url === "/v1/tasks" ? [readyJob] : readyJob), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByTestId("task-status")).toHaveTextContent("Verified");
+      });
+      const applyBtn = screen.getByTestId("apply-task-btn");
+
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await act(async () => {
+        fireEvent.click(applyBtn);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("apply-error-banner")).toHaveTextContent("applying the changes was denied");
+        expect(screen.getByTestId("review-apply-error")).toHaveTextContent("applying the changes was denied");
+        expect(screen.getByTestId("apply-task-btn")).not.toBeDisabled();
+      });
+
+      const callsAtError = totalApprovalCalls;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(totalApprovalCalls).toBe(callsAtError);
+    } finally {
+      vi.useRealTimers();
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+});

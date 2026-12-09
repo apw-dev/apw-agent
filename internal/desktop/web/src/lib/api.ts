@@ -49,6 +49,8 @@ export interface ProvidersPayload {
 }
 
 export interface ModelsPayload {
+  lead_agent_id?: string;
+  lead_provider?: string;
   architect: string;
   reflex: string;
   architect_fallbacks?: string[];
@@ -70,6 +72,30 @@ export interface ChannelsPayload {
   telegram: TelegramChannelConfig;
 }
 
+export interface AgentProfile {
+  id: string;
+  name: string;
+  role?: string;
+  tier?: "ceo" | "lead" | "specialist" | string;
+  is_lead?: boolean;
+  can_auto_hire?: boolean;
+  capabilities?: string[];
+  avatar?: string;
+  expression?: string;
+  color?: string;
+  provider?: string;
+  fallbacks?: string[];
+  system_prompt?: string;
+  auto_hired?: boolean;
+  ephemeral?: boolean;
+  reason?: string;
+}
+
+export interface AgentsPayload {
+  agents: AgentProfile[];
+  lead_agent_id?: string;
+}
+
 export interface SessionSummary {
   id: string;
   updated_at: string;
@@ -77,7 +103,7 @@ export interface SessionSummary {
   first_instruction?: string;
   last_instruction: string;
   kind?: "direct" | "group";
-  agent?: "architect" | "reflex";
+  agent?: string;
   provider?: string;
 }
 
@@ -104,6 +130,7 @@ export interface RunCommand {
   kind: "app" | "dev" | "preview" | "build" | "test" | string;
   port?: number;
   dir?: string;
+  auto_start?: boolean;
 }
 
 export interface ExecutionPlan {
@@ -226,6 +253,10 @@ export interface PromptTrace {
   prompt_bytes?: number;
   response?: string;
   response_bytes?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_creation_tokens?: number;
   status: "running" | "completed" | "failed" | "fallback";
   error?: string;
   duration_ms?: number;
@@ -574,6 +605,135 @@ export function getApiToken(): string {
   return meta?.getAttribute("content") || "";
 }
 
+export interface MCPToolDef {
+  name: string;
+  description: string;
+  annotations?: {
+    title?: string;
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+  };
+}
+
+export interface MCPAgentEndpoint {
+  id: string;
+  name: string;
+  role?: string;
+  tier?: string;
+  color?: string;
+  avatar?: string;
+  enabled: boolean;
+  path: string;
+  local_url?: string;
+  public_url?: string;
+  plug_url?: string;
+  client_config?: string;
+  tools: string[];
+}
+
+export interface MCPCommitSnapshot {
+  branch?: string;
+  hash?: string;
+  subject?: string;
+  dirty?: boolean;
+}
+
+export interface MCPTraceStep {
+  id: string;
+  label: string;
+  status: string;
+  detail?: string;
+  duration_ms?: number;
+}
+
+export interface MCPCallLog {
+  id: string;
+  timestamp: string;
+  agent_id: string;
+  agent_name: string;
+  tool: string;
+  kind?: string;
+  status?: 'running' | 'done' | 'error' | string;
+  success: boolean;
+  duration_ms: number;
+  summary?: string;
+  prompt_text?: string;
+  reasoning?: string;
+  chain_of_thought?: MCPTraceStep[];
+  args_preview?: string;
+  output?: string;
+  file_path?: string;
+  files?: string[];
+  language?: string;
+  lines_added?: number;
+  lines_removed?: number;
+  diff_preview?: string;
+  input_bytes?: number;
+  output_bytes?: number;
+  est_input_tokens?: number;
+  est_output_tokens?: number;
+  commit?: MCPCommitSnapshot;
+}
+
+export interface MCPAgentTrafficStat {
+  agent_id: string;
+  agent_name: string;
+  calls: number;
+  errors: number;
+  est_tokens: number;
+  avg_latency_ms: number;
+}
+
+export interface MCPToolTrafficStat {
+  tool: string;
+  calls: number;
+  errors: number;
+  est_tokens: number;
+  avg_latency_ms: number;
+}
+
+export interface MCPTrafficMetrics {
+  total_calls: number;
+  succeeded_calls: number;
+  failed_calls: number;
+  active_calls: number;
+  active_sessions: number;
+  total_input_bytes: number;
+  total_output_bytes: number;
+  est_input_tokens: number;
+  est_output_tokens: number;
+  est_total_tokens: number;
+  avg_latency_ms: number;
+  by_agent: MCPAgentTrafficStat[];
+  by_tool: MCPToolTrafficStat[];
+}
+
+export interface MCPStatusPayload {
+  running: boolean;
+  port: number;
+  configured_port: number;
+  local_base_url?: string;
+  tunnel_running: boolean;
+  tunnel_mode?: string;
+  tunnel_token_set?: boolean;
+  tunnel_url?: string;
+  tunnel_error?: string;
+  tunnel_logs?: string[];
+  cloudflared_installed: boolean;
+  cloudflared_path?: string;
+  custom_public_url?: string;
+  require_auth: boolean;
+  require_apw_approval?: boolean;
+  skip_client_confirm?: boolean;
+  token: string;
+  auto_start: boolean;
+  workspace?: string;
+  agents: MCPAgentEndpoint[];
+  tools: MCPToolDef[];
+  recent_calls: MCPCallLog[];
+  traffic?: MCPTrafficMetrics;
+}
+
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers || {});
   const token = getApiToken();
@@ -643,4 +803,12 @@ export async function postAPI<T>(path: string, body: unknown = {}): Promise<ApiR
       message: err?.message || "Failed to connect to APW server"
     };
   }
+}
+
+export function isReadyStatus(status?: string): boolean {
+  return status === "ready_to_apply" || status === "ready";
+}
+
+export function isPreviewStatus(status?: string): boolean {
+  return status === "preview_ready" || status === "preview";
 }

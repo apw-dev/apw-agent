@@ -139,71 +139,10 @@ export interface HighlightToken {
   color?: string;
 }
 
-let highlighterPromise: Promise<any> | null = null;
-const loadedLangs = new Set<string>();
-
-const LANG_IMPORTERS: Record<string, () => Promise<any>> = {
-  go: () => import("shiki/langs/go.mjs"),
-  typescript: () => import("shiki/langs/typescript.mjs"),
-  javascript: () => import("shiki/langs/javascript.mjs"),
-  svelte: () => import("shiki/langs/svelte.mjs"),
-  json: () => import("shiki/langs/json.mjs"),
-  yaml: () => import("shiki/langs/yaml.mjs"),
-  markdown: () => import("shiki/langs/markdown.mjs"),
-  shellscript: () => import("shiki/langs/shellscript.mjs"),
-  python: () => import("shiki/langs/python.mjs"),
-  html: () => import("shiki/langs/html.mjs"),
-  css: () => import("shiki/langs/css.mjs"),
-  sql: () => import("shiki/langs/sql.mjs")
-};
-
-async function getHighlighter() {
-  if (!highlighterPromise) {
-    highlighterPromise = (async () => {
-      const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, githubLight, githubDark] =
-        await Promise.all([
-          import("shiki/core"),
-          import("shiki/engine/javascript"),
-          import("shiki/themes/github-light.mjs"),
-          import("shiki/themes/github-dark.mjs")
-        ]);
-      return createHighlighterCore({
-        themes: [githubLight.default || githubLight, githubDark.default || githubDark],
-        langs: [],
-        engine: createJavaScriptRegexEngine()
-      });
-    })();
-  }
-  return highlighterPromise;
-}
-
 export async function tokenizeCodeLines(
-  lines: string[],
-  filePath: string,
-  dark: boolean
+  _lines: string[],
+  _filePath: string,
+  _dark: boolean
 ): Promise<HighlightToken[][] | null> {
-  if (lines.length === 0 || lines.length > MAX_HIGHLIGHT_LINES) {
-    return null;
-  }
-  const lang = detectLanguage(filePath);
-  if (!lang || !LANG_IMPORTERS[lang]) {
-    return null;
-  }
-  try {
-    const hl = await getHighlighter();
-    if (!loadedLangs.has(lang)) {
-      const mod = await LANG_IMPORTERS[lang]();
-      await hl.loadLanguage(mod.default || mod);
-      loadedLangs.add(lang);
-    }
-    const result = hl.codeToTokens(lines.join("\n"), {
-      lang,
-      theme: dark ? "github-dark" : "github-light"
-    });
-    return result.tokens.map((lineTokens: any[]) =>
-      lineTokens.map((t: any) => ({ content: t.content, color: t.color }))
-    );
-  } catch {
-    return null;
-  }
+  return null;
 }

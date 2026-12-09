@@ -1,18 +1,37 @@
 {
-  "extends": "@tsconfig/svelte/tsconfig.json",
   "compilerOptions": {
     "target": "ES2022",
     "useDefineForClassFields": true,
     "module": "ESNext",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "allowJs": true,
-    "checkJs": true,
     "isolatedModules": true,
     "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
     "strict": true,
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "types": ["vitest/globals", "@testing-library/jest-dom"]
   },
-  "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte"]
+  "include": [
+    "src/main.tsx",
+    "src/App.tsx",
+    "src/components/*.tsx",
+    "src/components/*.ts",
+    "src/framework/*.tsx",
+    "src/types/*.ts",
+    "src/lib/api.ts",
+    "src/lib/diff.ts",
+    "src/lib/shell.ts"
+  ],
+  "exclude": [
+    "src/main.ts",
+    "src/contract.test.ts",
+    "src/frontend.test.ts",
+    "src/lib/stores/**"
+  ]
 }
