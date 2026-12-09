@@ -418,7 +418,7 @@ export function MarkdownContent({
             return (
               <div key={idx} className="overflow-hidden rounded-xl border border-zinc-200 dark:border-white/[0.08]">
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-[13.5px]">
+                  <table className="w-full text-left text-[13.5px] tabular-nums">
                     <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-white/[0.06] dark:bg-[#16161b] dark:text-zinc-200">
                       <tr>
                         {block.headers.map((h, hIdx) => <th key={hIdx} className="px-3 py-2 font-semibold whitespace-nowrap">{renderInlineMarkdown(h, agents, onOpenFile, onSelectAgent)}</th>)}

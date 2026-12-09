@@ -423,7 +423,7 @@ export function WorkspaceSidebar({
                     <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
                       {sess.first_instruction || sess.last_instruction || tr('New Conversation', 'บทสนทนาใหม่')}
                     </p>
-                    <p className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                    <p className="truncate font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
                       {sess.kind === 'group' ? 'team-pod' : sess.agent || 'ceo'} · {sess.turn_count || 0} turns
                     </p>
                   </div>

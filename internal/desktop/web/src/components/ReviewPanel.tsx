@@ -100,7 +100,7 @@ export function ReviewPanel({
             <GitCommit className="size-3.5" />
             <span>{tr('Diff & Verify', 'Diff & ตรวจงาน')}</span>
             {diffFiles.length > 0 && (
-              <span className="rounded bg-blue-500/20 px-1 font-mono text-[10px] text-blue-400">{diffFiles.length}</span>
+              <span className="rounded bg-blue-500/20 px-1 font-mono text-[10px] tabular-nums text-blue-400">{diffFiles.length}</span>
             )}
           </button>
           <button
@@ -182,7 +182,7 @@ export function ReviewPanel({
                 <div className="space-y-1">
                   {job.report.reflex_attempts.map((att) => (
                     <div key={att.Number} className="flex items-center justify-between text-xs">
-                      <span className="text-zinc-500">Attempt #{att.Number}</span>
+                      <span className="font-mono tabular-nums text-zinc-500">Attempt #{att.Number}</span>
                       <span className={att.Result?.passed ? 'text-emerald-400 font-medium' : 'text-rose-400 font-medium'}>
                         {att.Result?.passed ? 'Passed' : `Failed (${att.Result?.failed_stage || 'check'})`}
                       </span>
@@ -327,7 +327,7 @@ export function ReviewPanel({
                         <FileCode2 className="size-3.5 shrink-0 text-blue-400" />
                         <span className="truncate">{df.file}</span>
                       </button>
-                      <span className="shrink-0 font-mono text-[11px]">
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums">
                         <span className="text-emerald-400">+{df.added}</span>{' '}
                         <span className="text-rose-400">-{df.deleted}</span>
                       </span>

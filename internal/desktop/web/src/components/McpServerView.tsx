@@ -967,7 +967,7 @@ export function McpServerView({
                         <span className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">{c.tool}</span>
                         <span className="text-[10.5px] text-zinc-500">via {c.agent_name}</span>
                       </div>
-                      <span className="font-mono text-[10.5px] text-zinc-500">{c.duration_ms}ms</span>
+                      <span className="font-mono text-[10.5px] tabular-nums text-zinc-500">{c.duration_ms}ms</span>
                     </div>
                     {c.summary && <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">{c.summary}</p>}
                   </button>

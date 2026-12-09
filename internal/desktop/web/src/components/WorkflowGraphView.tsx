@@ -147,7 +147,7 @@ export function WorkflowGraphView({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2 dark:border-zinc-800 dark:bg-[#0d0d10]">
         <div className="flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200">
           <span>{tr('Live Execution Graph', 'แผนภาพขั้นตอนงานจริง')}</span>
-          <span className="font-mono text-zinc-400">({nodes.length} nodes)</span>
+          <span className="font-mono tabular-nums text-zinc-400">({nodes.length} nodes)</span>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -161,7 +161,7 @@ export function WorkflowGraphView({
           <button type="button" onClick={() => setZoom((z) => Math.max(0.5, z - 0.1))} className="grid size-7 place-items-center rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
             <ZoomOut className="size-3.5" />
           </button>
-          <span className="w-10 text-center font-mono text-[11px] text-zinc-500">{Math.round(zoom * 100)}%</span>
+          <span className="w-10 text-center font-mono text-[11px] tabular-nums text-zinc-500">{Math.round(zoom * 100)}%</span>
           <button type="button" onClick={() => setZoom((z) => Math.min(1.4, z + 0.1))} className="grid size-7 place-items-center rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
             <ZoomIn className="size-3.5" />
           </button>

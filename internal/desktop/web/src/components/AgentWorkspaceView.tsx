@@ -292,7 +292,7 @@ export function AgentWorkspaceView({
                   {liveInsights.focus || `${leadAgent.name} · ${job.status}`}
                 </span>
               </div>
-              <span className="flex items-center gap-1.5 shrink-0 font-mono text-[11px] text-zinc-400">
+              <span className="flex items-center gap-1.5 shrink-0 font-mono text-[11px] tabular-nums text-zinc-400">
                 <span>{events.length} events</span>
                 {traceExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
               </span>
@@ -481,7 +481,7 @@ export function AgentWorkspaceView({
         )}
         {hasModified && job && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-[#13141a]">
-            <div className="text-xs text-zinc-600 dark:text-zinc-300">
+            <div className="text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
               <strong>{job.report!.modified_files!.length}</strong> {tr('file(s) modified in worktree', 'ไฟล์ที่แก้ใน worktree')}
             </div>
             <div className="flex items-center gap-2">

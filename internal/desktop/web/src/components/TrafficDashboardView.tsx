@@ -257,7 +257,7 @@ export function TrafficDashboardView({
             <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-zinc-900 dark:text-white">
               ~{formatNumber(combinedTotalTokens)}
             </p>
-            <p className="mt-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
               In {formatNumber(combinedInputTokens)} · Out {formatNumber(combinedOutputTokens)}
             </p>
           </div>
@@ -270,7 +270,7 @@ export function TrafficDashboardView({
             <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-zinc-900 dark:text-white">
               {formatNumber(mcpStats.total_calls + apiStats.calls)}
             </p>
-            <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
               <span className="text-emerald-500 dark:text-emerald-400">{successRate}% OK</span>
               {' · '}
               {mcpStats.failed_calls > 0 ? (
@@ -291,7 +291,7 @@ export function TrafficDashboardView({
             <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-zinc-900 dark:text-white">
               {mcpStats.avg_latency_ms}ms
             </p>
-            <p className="mt-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
               <ArrowDownUp className="mr-1 inline size-3" />
               {formatBytes(mcpStats.total_input_bytes + mcpStats.total_output_bytes)}
             </p>
@@ -305,7 +305,7 @@ export function TrafficDashboardView({
             <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
               ${estCostUSD.toFixed(4)}
             </p>
-            <p className="mt-1 text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+            <p className="mt-1 text-[11px] tabular-nums text-emerald-700/80 dark:text-emerald-300/80">
               ≈ ฿{estCostTHB.toFixed(2)} (${rates.inputPer1M} / ${rates.outputPer1M} per 1M)
             </p>
           </div>
@@ -383,7 +383,7 @@ export function TrafficDashboardView({
               </p>
             </div>
             {apiStats.cacheReadTokens > 0 && (
-              <span className="rounded-full bg-purple-500/15 px-2.5 py-1 font-mono text-[11px] font-medium text-purple-400">
+              <span className="rounded-full bg-purple-500/15 px-2.5 py-1 font-mono text-[11px] font-medium tabular-nums text-purple-400">
                 Cache Hit {apiStats.cachePct}% ({formatNumber(apiStats.cacheReadTokens)} tok)
               </span>
             )}
@@ -446,7 +446,7 @@ export function TrafficDashboardView({
                         <span className="truncate font-medium text-zinc-800 dark:text-zinc-200">
                           {ag.agent_name}
                         </span>
-                        <span className="shrink-0 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
                           ~{formatNumber(ag.est_tokens)} tok · {ag.calls} {tr('calls', 'ครั้ง')} · {ag.avg_latency_ms}ms
                         </span>
                       </div>
@@ -480,7 +480,7 @@ export function TrafficDashboardView({
                         <span className="truncate font-mono text-[12px] text-zinc-800 dark:text-zinc-200">
                           {tool.tool}
                         </span>
-                        <span className="shrink-0 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
                           ~{formatNumber(tool.est_tokens)} tok · {tool.calls}x · {tool.avg_latency_ms}ms
                         </span>
                       </div>

@@ -606,7 +606,7 @@ export function VisualAgentConversationView({
               </button>
             ))}
           </div>
-          <span className="font-mono text-xs text-zinc-500">
+          <span className="font-mono text-xs tabular-nums text-zinc-500">
             {podRoster.length} {tr('Agents Active', 'ตัวในสนาม')}
           </span>
         </div>
@@ -644,7 +644,7 @@ export function VisualAgentConversationView({
           <button type="button" onClick={() => { setTurnIndex(0); if (currentTurn) emitTurnFX(currentTurn, true); }} className="grid size-7 place-items-center rounded-lg border border-zinc-200 bg-white text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
             <RotateCcw className="size-3.5" />
           </button>
-          <button type="button" onClick={() => setSpeed((s) => (s === 1 ? 1.5 : 1))} className="h-7 rounded-lg border border-zinc-200 bg-white px-2 font-mono text-[11px] dark:border-zinc-800 dark:bg-zinc-900">
+          <button type="button" onClick={() => setSpeed((s) => (s === 1 ? 1.5 : 1))} className="h-7 rounded-lg border border-zinc-200 bg-white px-2 font-mono text-[11px] tabular-nums dark:border-zinc-800 dark:bg-zinc-900">
             {speed}x
           </button>
           <button
@@ -673,11 +673,11 @@ export function VisualAgentConversationView({
             <div className="flex items-center gap-2.5">
               <VoiceWaveform active={isAutoPlay} color={waveColor} />
               <h2 className="text-sm font-medium text-slate-100">Visual Agent Collaboration Pod</h2>
-              <span className="font-mono text-xs text-sky-300">{podRoster.length} Agents</span>
-              <span className="font-mono text-xs text-slate-400">Event {safeTurnIndex + 1}/{turns.length}</span>
+              <span className="font-mono text-xs tabular-nums text-sky-300">{podRoster.length} Agents</span>
+              <span className="font-mono text-xs tabular-nums text-slate-400">Event {safeTurnIndex + 1}/{turns.length}</span>
             </div>
             {currentTurn && (
-              <div className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#11141c]/90 px-3 py-1 font-mono text-[11px] text-slate-300">
+              <div className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#11141c]/90 px-3 py-1 font-mono text-[11px] tabular-nums text-slate-300">
                 <Wrench className="size-3.5 text-slate-400" />
                 <span>{currentTurn.action}</span>
                 <span>·</span>
@@ -705,7 +705,7 @@ export function VisualAgentConversationView({
                         {speakerSlot?.agent.role || speakerSlot?.agent.tier || 'specialist'}
                       </span>
                     </div>
-                    <span className="font-mono text-[11px] text-slate-400">{currentTurn.time}</span>
+                    <span className="font-mono text-[11px] tabular-nums text-slate-400">{currentTurn.time}</span>
                   </div>
                   <p className="text-[14px] leading-relaxed text-slate-100">{currentTurn.message}</p>
                 </motion.div>

@@ -2,8 +2,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Noto Sans Thai Variable", "Noto Sans Variable", "Noto Sans Thai", "Noto Sans", "Leelawadee UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans: "IBM Plex Sans Thai Looped", "Leelawadee UI", system-ui, sans-serif;
+  --font-mono: "Google Sans Code Variable", "Google Sans Code", "IBM Plex Sans Thai Looped", ui-monospace, Consolas, monospace;
 }
 
 @layer base {
@@ -21,6 +21,14 @@
 
   html[data-ui-scale="lg"] {
     font-size: 18.5px;
+  }
+
+  .font-mono,
+  code,
+  pre,
+  kbd,
+  samp {
+    font-feature-settings: "zero" 1;
   }
 
   button:not(:disabled),
