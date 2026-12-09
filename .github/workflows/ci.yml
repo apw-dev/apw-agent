@@ -67,7 +67,7 @@ jobs:
       - name: npm ci
         run: npm ci
 
-      - name: svelte-check
+      - name: typecheck (tsc)
         run: npm run check
 
       - name: vitest
