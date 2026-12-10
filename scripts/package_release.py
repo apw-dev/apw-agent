@@ -1,21 +1,106 @@
 """Build a matching portable apw/apwd/APW release without overwriting existing releases."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tempfile
 import time
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+GO_WINRES_PKG = "github.com/tc-hib/go-winres@v0.3.3"
 
 
 def run(args, **kwargs):
-    return subprocess.run(args, cwd=ROOT, check=True, capture_output=True, text=True,
+    kwargs.setdefault("cwd", ROOT)
+    return subprocess.run(args, check=True, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", **kwargs).stdout.strip()
+
+
+def numeric_win_version(version):
+    """Map a release version such as '0.1.0-beta.3' to a 4-part Windows version."""
+    match = re.match(r"\d+(?:\.\d+)*", version.lstrip("vV"))
+    parts = [min(int(part), 65535) for part in match.group(0).split(".")[:4]] if match else []
+    while len(parts) < 4:
+        parts.append(0)
+    return ".".join(str(part) for part in parts)
+
+
+def render_desktop_manifest(manifest_path, app_name, fixed_version):
+    """Substitute Wails template placeholders in wails.exe.manifest."""
+    text = manifest_path.read_text(encoding="utf-8")
+    text = text.replace("{{.Name}}", app_name)
+    text = text.replace("{{.Info.ProductVersion}}.0", fixed_version)
+    text = text.replace("{{.Info.ProductVersion}}", fixed_version)
+    if "{{" in text or "}}" in text:
+        raise RuntimeError(f"unreplaced template placeholder in {manifest_path}")
+    return text
+
+
+@contextmanager
+def desktop_winres_syso(desktop_dir, version, goarch):
+    """Generate a temporary .syso with icon, version info, and manifest for apw-desktop."""
+    win_dir = desktop_dir / "build" / "windows"
+    icon_src = win_dir / "icon.ico"
+    manifest_src = win_dir / "wails.exe.manifest"
+    wails_cfg = desktop_dir / "wails.json"
+    app_name = "APW"
+    if wails_cfg.is_file():
+        app_name = json.loads(wails_cfg.read_text(encoding="utf-8")).get("name") or app_name
+
+    fixed_version = numeric_win_version(version)
+    syso_prefix = desktop_dir / "apw_winres"
+    syso_path = desktop_dir / f"apw_winres_windows_{goarch}.syso"
+
+    with tempfile.TemporaryDirectory(prefix="apw-winres-") as tmp:
+        tmp_dir = Path(tmp)
+        shutil.copyfile(icon_src, tmp_dir / "icon.ico")
+        (tmp_dir / "app.manifest").write_text(
+            render_desktop_manifest(manifest_src, app_name, fixed_version),
+            encoding="utf-8",
+        )
+        winres_cfg = {
+            # Wails loads icon resource ID 3 at runtime; as the sole group it is also index 0.
+            "RT_GROUP_ICON": {"#3": {"0000": "icon.ico"}},
+            "RT_MANIFEST": {"#1": {"0409": "app.manifest"}},
+            "RT_VERSION": {
+                "#1": {
+                    "0000": {
+                        "fixed": {
+                            "file_version": fixed_version,
+                            "product_version": fixed_version,
+                        },
+                        "info": {
+                            "0409": {
+                                "CompanyName": "APW",
+                                "FileDescription": "APW Desktop",
+                                "FileVersion": version,
+                                "ProductName": "APW",
+                                "ProductVersion": version,
+                            }
+                        },
+                    }
+                }
+            },
+        }
+        winres_json = tmp_dir / "winres.json"
+        winres_json.write_text(json.dumps(winres_cfg, indent=2) + "\n", encoding="utf-8")
+
+        try:
+            run(["go", "run", GO_WINRES_PKG, "make",
+                 "--in", str(winres_json), "--arch", goarch, "--out", str(syso_prefix)],
+                cwd=tmp_dir)
+            if not syso_path.is_file():
+                raise RuntimeError(f"go-winres did not generate {syso_path}")
+            yield syso_path
+        finally:
+            syso_path.unlink(missing_ok=True)
 
 
 def source_hash():
@@ -56,9 +141,10 @@ def main():
         if source_hash() != fingerprint:
             raise RuntimeError("source changed during build; release was not packaged")
     if goos == "windows":
-        run(["go", "-C", "cmd/apw-desktop", "build", "-mod=readonly", "-trimpath",
-             "-tags", "desktop,production", "-ldflags", "-H windowsgui " + ldflags,
-             "-o", str(package / "apw-desktop.exe"), "."])
+        with desktop_winres_syso(ROOT / "cmd" / "apw-desktop", args.version, goarch):
+            run(["go", "-C", "cmd/apw-desktop", "build", "-mod=readonly", "-trimpath",
+                 "-tags", "desktop,production", "-ldflags", "-H windowsgui " + ldflags,
+                 "-o", str(package / "apw-desktop.exe"), "."])
         if source_hash() != fingerprint:
             raise RuntimeError("source changed during build; release was not packaged")
     infos = []

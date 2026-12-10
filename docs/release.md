@@ -8,7 +8,7 @@ npm --prefix internal/desktop/web run build
 python scripts/package_release.py --version 0.1.0-rc.14
 ```
 
-The output is a new directory and ZIP under `.apw/releases`, a SHA-256 checksum, a file manifest, and matching version/revision/time/source fingerprints embedded in the executables. The builder refuses an existing output directory or source changes during compilation. `--install` additionally installs the matching CLI/daemon pair through Go. A checksum detects changed bytes; this package is not code-signed (unsigned Windows builds trigger a SmartScreen warning).
+The output is a new directory and ZIP under `.apw/releases`, a SHA-256 checksum, a file manifest, and matching version/revision/time/source fingerprints embedded in the executables. The builder refuses an existing output directory or source changes during compilation. `--install` additionally installs the matching CLI/daemon pair through Go. On Windows, `scripts/package_release.py` embeds the application icon, version metadata, and manifest into `apw-desktop.exe` using a pinned `github.com/tc-hib/go-winres` module via `go run` (needs network access the first time to fetch the module). A checksum detects changed bytes; this package is not code-signed (unsigned Windows builds trigger a SmartScreen warning).
 
 ## Native Desktop (`APW.exe`) and NSIS installer
 
