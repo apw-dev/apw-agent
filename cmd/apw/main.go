@@ -115,6 +115,9 @@ func runWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	case "mcp":
 		return runMCPCmd(args[1:], stdout, stderr)
 
+	case "bridge":
+		return runBridgeCmd(args[1:], stdout, stderr)
+
 	case "resume":
 		return runResume(nil, args[1:], stdout, stderr)
 
@@ -725,6 +728,7 @@ func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "  eval [--suite eval/testdata]   Measure APW on fixture tasks with hidden tests (--only, --baseline, --keep)")
 	fmt.Fprintln(w, "  issue <number|url> [--yes]     Turn a GitHub issue into a verified change on a branch and a draft PR (gh)")
 	fmt.Fprintln(w, "  acp [--config path]            Serve the Agent Client Protocol on stdio (for ACP editors and agent hubs)")
+	fmt.Fprintln(w, "  bridge <subcommand>            Manage the APW Drive bridge (ticket-lint)")
 	fmt.Fprintln(w, "  watch <task-id>                Reattach to progress; Ctrl+C detaches")
 	fmt.Fprintln(w, "  review/preview/run flags: --request-id <id> --session <id> --config <path>")
 	fmt.Fprintln(w, "  cancel <task-id>               Cancel a task and its subprocess tree")
