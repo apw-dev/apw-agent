@@ -181,7 +181,7 @@ export function SettingsModal({
           <div className="flex items-center gap-2">
             <Cpu className="size-4 text-sky-400" />
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              {tr('APW AgentKit Settings', 'ตั้งค่าระบบ APW AgentKit')}
+              {tr('APW Settings', 'ตั้งค่า APW')}
             </h2>
           </div>
           <button
@@ -227,7 +227,7 @@ export function SettingsModal({
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                        {tr('Antigravity Lead / CEO Orchestrator', 'โหมดหัวหน้าทีม CEO (แทนที่ 2-Brain เดิม)')}
+                        {tr('Lead / CEO Orchestrator', 'โหมดหัวหน้าทีม CEO (แทนที่ 2-Brain เดิม)')}
                       </h3>
                       <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-300">
                         {tr(

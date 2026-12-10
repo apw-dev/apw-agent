@@ -10,7 +10,7 @@ import { WorkflowGraphView } from "./components/WorkflowGraphView";
 import { parseUnifiedDiff } from "./lib/diff";
 import type { AgentProfile } from "./lib/api";
 
-describe("APW AgentKit React Studio", () => {
+describe("APW Desktop", () => {
   it("renders frameless 3D clay avatars without box frames", () => {
     const { container } = render(
       <AgentAvatar

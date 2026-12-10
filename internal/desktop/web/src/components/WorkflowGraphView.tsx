@@ -75,7 +75,7 @@ export function WorkflowGraphView({
     if (!job) {
       drafts.push(
         { id: 'n1', kind: 'prompt', title: tr('No task running yet', 'ยังไม่มีงานที่กำลังรัน'), subtitle: tr('Submit a task to the CEO Lead', 'ส่งงานให้หัวหน้าทีม CEO เพื่อเริ่มแผนภาพ Workflow จริง'), meta: 'idle', status: 'completed', detail: 'Type an instruction in the Workspace tab.' },
-        { id: 'n2', kind: 'reasoning', title: 'CEO Orchestrator', subtitle: tr('Plan · Consult · Auto-Hire · Verify', 'วางแผน · ปรึกษาทีม · จ้างเพิ่มอัตโนมัติ · ตรวจสอบ'), meta: 'ready', status: 'completed', detail: 'Antigravity Coordinator Loop' }
+        { id: 'n2', kind: 'reasoning', title: 'CEO Orchestrator', subtitle: tr('Plan · Consult · Auto-Hire · Verify', 'วางแผน · ปรึกษาทีม · จ้างเพิ่มอัตโนมัติ · ตรวจสอบ'), meta: 'ready', status: 'completed', detail: 'Coordinator Loop' }
       );
     } else {
       drafts.push({

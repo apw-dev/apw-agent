@@ -940,7 +940,7 @@ export default function App() {
             <PanelLeft className="size-4" />
           </button>
           <span className="font-mono text-xs font-semibold tracking-tight text-zinc-800 dark:text-zinc-200">
-            APW · Antigravity AgentKit Studio
+            APW Desktop
           </span>
         </div>
 
@@ -983,7 +983,7 @@ export default function App() {
           </div>
           <button
             type="button"
-            onClick={() => openExternalURL('https://antigravity.google/docs')}
+            onClick={() => openExternalURL('https://github.com/apw-dev/apw-agent')}
             className="hidden md:inline-flex h-7 items-center rounded-lg px-2 text-[11px] text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"
           >
             Docs
