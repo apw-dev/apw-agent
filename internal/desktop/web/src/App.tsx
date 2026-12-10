@@ -16,6 +16,7 @@ import {
   type StatusPayload,
   type TaskEvent,
   type TaskJob,
+  type TaskReport,
   type TerminalStatePayload,
   type TurnView,
 } from './lib/api';
@@ -52,6 +53,170 @@ const DEFAULT_CEO_AGENT: AgentProfile = {
   expression: 'pill',
   color: '#5EB2F7',
 };
+
+const RUNNING_TASK_STATUSES = new Set([
+  'queued',
+  'analyzing',
+  'planning',
+  'patching',
+  'verifying',
+  'applying',
+]);
+
+function sameStringArray(a?: string[], b?: string[]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return !a?.length && !b?.length;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameChecklist(
+  a?: TaskReport['checklist'],
+  b?: TaskReport['checklist']
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return !a?.length && !b?.length;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id || a[i].status !== b[i].status || a[i].title !== b[i].title) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mergeTaskReport(prev?: TaskReport, next?: TaskReport): TaskReport | undefined {
+  if (!prev) return next;
+  if (!next) return prev;
+  const diff = next.diff || prev.diff;
+  const modified_files = next.modified_files?.length
+    ? sameStringArray(prev.modified_files, next.modified_files)
+      ? prev.modified_files
+      : next.modified_files
+    : prev.modified_files;
+  const summary = next.summary || prev.summary;
+  const reflex_attempts = next.reflex_attempts?.length ? next.reflex_attempts : prev.reflex_attempts;
+  const plan = next.plan || prev.plan;
+  const checklist = next.checklist?.length
+    ? sameChecklist(prev.checklist, next.checklist)
+      ? prev.checklist
+      : next.checklist
+    : prev.checklist;
+  const run_commands = next.run_commands?.length ? next.run_commands : prev.run_commands;
+  const steps = next.steps?.length ? next.steps : prev.steps;
+  const subagents = next.subagents?.length ? next.subagents : prev.subagents;
+  const acceptance = next.acceptance?.length ? next.acceptance : prev.acceptance;
+  const baseline = next.baseline || prev.baseline;
+  const worktree_path = next.worktree_path || prev.worktree_path;
+  return {
+    ...prev,
+    ...next,
+    diff,
+    modified_files,
+    summary,
+    reflex_attempts,
+    plan,
+    checklist,
+    run_commands,
+    steps,
+    subagents,
+    acceptance,
+    baseline,
+    worktree_path,
+  };
+}
+
+function isNewerTimestamp(a?: string, b?: string): boolean {
+  if (!a || !b) return false;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isNaN(ta) || Number.isNaN(tb)) return false;
+  return ta > tb;
+}
+
+function mergeTaskJob(prev: TaskJob, next: TaskJob): TaskJob {
+  if (prev.id !== next.id) return next;
+  if (isNewerTimestamp(prev.updated_at, next.updated_at)) {
+    return {
+      ...next,
+      ...prev,
+      report: mergeTaskReport(next.report, prev.report),
+    };
+  }
+  return {
+    ...prev,
+    ...next,
+    report: mergeTaskReport(prev.report, next.report),
+  };
+}
+
+function isJobUnchanged(a: TaskJob | null, b: TaskJob | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.id !== b.id ||
+    a.status !== b.status ||
+    a.updated_at !== b.updated_at ||
+    a.error !== b.error ||
+    a.session_id !== b.session_id ||
+    a.instruction !== b.instruction
+  ) {
+    return false;
+  }
+  const ar = a.report;
+  const br = b.report;
+  if (ar === br) return true;
+  return (
+    (ar?.diff || '') === (br?.diff || '') &&
+    Boolean(ar?.applied) === Boolean(br?.applied) &&
+    Boolean(ar?.passed) === Boolean(br?.passed) &&
+    (ar?.summary || '') === (br?.summary || '') &&
+    (ar?.worktree_path || '') === (br?.worktree_path || '') &&
+    sameStringArray(ar?.modified_files, br?.modified_files) &&
+    (ar?.reflex_attempts?.length ?? 0) === (br?.reflex_attempts?.length ?? 0) &&
+    sameChecklist(ar?.checklist, br?.checklist) &&
+    (ar?.run_commands?.length ?? 0) === (br?.run_commands?.length ?? 0) &&
+    (ar?.steps?.length ?? 0) === (br?.steps?.length ?? 0) &&
+    (ar?.subagents?.length ?? 0) === (br?.subagents?.length ?? 0) &&
+    (ar?.acceptance?.length ?? 0) === (br?.acceptance?.length ?? 0)
+  );
+}
+
+function mergeJobList(prev: TaskJob[], incoming: TaskJob[]): TaskJob[] {
+  const prevById = new Map(prev.map((j) => [j.id, j]));
+  const merged = incoming.map((j) => {
+    const existing = prevById.get(j.id);
+    if (!existing) return j;
+    const combined = mergeTaskJob(existing, j);
+    return isJobUnchanged(existing, combined) ? existing : combined;
+  });
+  if (merged.length === prev.length && merged.every((j, i) => j === prev[i])) {
+    return prev;
+  }
+  return merged;
+}
+
+function upsertJobInList(prev: TaskJob[], incoming: TaskJob): TaskJob[] {
+  const idx = prev.findIndex((item) => item.id === incoming.id);
+  if (idx === -1) return [incoming, ...prev];
+  const merged = mergeTaskJob(prev[idx], incoming);
+  if (isJobUnchanged(prev[idx], merged)) return prev;
+  const next = [...prev];
+  next[idx] = merged;
+  return next;
+}
+
+function areEventsUnchanged(prev: TaskEvent[], next: TaskEvent[]): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  if (prev.length === 0) return true;
+  const lastPrev = prev[prev.length - 1];
+  const lastNext = next[next.length - 1];
+  return lastPrev?.seq === lastNext?.seq && lastPrev?.message === lastNext?.message;
+}
 
 function extractFilePaths(raw: Array<string | { path?: string }> | undefined): string[] {
   if (!Array.isArray(raw)) return [];
@@ -115,15 +280,47 @@ export default function App() {
   });
   const unmountedRef = React.useRef(false);
   const approvalsSeqRef = React.useRef(0);
+  const activeSessionIdRef = React.useRef(activeSessionId);
+  const activeSessionDetailRef = React.useRef<SessionDetailView | null>(activeSessionDetail);
+  const allJobsRef = React.useRef<TaskJob[]>(allJobs);
+  const lastBoundSessionRef = React.useRef('');
   const [applyingJobId, setApplyingJobId] = React.useState<string | null>(null);
   const [applyError, setApplyError] = React.useState<string>('');
+
+  const updateActiveSessionId = React.useCallback((id: string) => {
+    activeSessionIdRef.current = id;
+    setActiveSessionId(id);
+  }, []);
+
+  React.useEffect(() => {
+    activeSessionIdRef.current = activeSessionId;
+  }, [activeSessionId]);
+
+  React.useEffect(() => {
+    activeSessionDetailRef.current = activeSessionDetail;
+  }, [activeSessionDetail]);
+
+  React.useEffect(() => {
+    allJobsRef.current = allJobs;
+  }, [allJobs]);
 
   const fetchLatestApprovals = React.useCallback(async () => {
     const seq = ++approvalsSeqRef.current;
     const appRes = await getAPI<ApprovalsPayload>('/api/approvals');
     if (!unmountedRef.current && appRes.ok && appRes.data && seq === approvalsSeqRef.current) {
-      setApprovals(appRes.data);
-      return appRes.data;
+      const incoming = appRes.data;
+      setApprovals((prev) => {
+        if (
+          prev &&
+          prev.pending.length === 0 &&
+          incoming.pending.length === 0 &&
+          sameStringArray(prev.always_allowed, incoming.always_allowed)
+        ) {
+          return prev;
+        }
+        return incoming;
+      });
+      return incoming;
     }
     return null;
   }, []);
@@ -223,11 +420,13 @@ export default function App() {
       setAgents(ag.data.agents || []);
       setLeadAgentId(ag.data.lead_agent_id || '');
     }
+    let targetSessionId = activeSessionIdRef.current;
     if (ss.ok && ss.data) {
       const list = Array.isArray(ss.data) ? ss.data : (ss.data.sessions || []);
       setSessions(list);
-      if (!activeSessionId && list.length > 0) {
-        setActiveSessionId(list[0].id);
+      if (!targetSessionId && list.length > 0) {
+        targetSessionId = list[0].id;
+        updateActiveSessionId(targetSessionId);
       }
     }
     if (filesRes.ok && filesRes.data?.files) {
@@ -241,18 +440,34 @@ export default function App() {
     const jobsRes = await getAPI<{ tasks?: TaskJob[] } | TaskJob[]>('/v1/tasks');
     if (jobsRes.ok && jobsRes.data) {
       const list = Array.isArray(jobsRes.data) ? jobsRes.data : (jobsRes.data.tasks || []);
-      setAllJobs(list);
+      setAllJobs((prev) => mergeJobList(prev, list));
       if (list.length > 0) {
+        const resolvedSessionId = activeSessionIdRef.current || targetSessionId;
         setActiveJob((prev) => {
-          if (prev) return list.find((j) => j.id === prev.id) || prev;
-          if (activeSessionId) {
-            return list.find((j) => j.session_id === activeSessionId) || null;
+          if (prev) {
+            const found = list.find((j) => j.id === prev.id);
+            if (!found) return prev;
+            const merged = mergeTaskJob(prev, found);
+            return isJobUnchanged(prev, merged) ? prev : merged;
+          }
+          if (resolvedSessionId) {
+            const detail = activeSessionDetailRef.current;
+            const turnTaskIds = new Set(
+              ((detail?.id === resolvedSessionId ? detail.turns : undefined) || [])
+                .map((t) => t.task_id)
+                .filter(Boolean) as string[]
+            );
+            return (
+              list.find((j) => j.session_id === resolvedSessionId) ||
+              list.find((j) => turnTaskIds.has(j.id)) ||
+              null
+            );
           }
           return list[0];
         });
       }
     }
-  }, [activeSessionId, fetchLatestApprovals]);
+  }, [fetchLatestApprovals, updateActiveSessionId]);
 
   React.useEffect(() => {
     void loadAll();
@@ -260,70 +475,87 @@ export default function App() {
 
   // Poll active job + events + approvals when task is active
   React.useEffect(() => {
-    if (!activeJob?.id) return;
+    if (!activeJob?.id) {
+      setEvents((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    let cancelled = false;
+    const jobId = activeJob.id;
     const poll = async () => {
       const [jRes, evRes] = await Promise.all([
-        getAPI<TaskJob>(`/v1/tasks/${activeJob.id}`),
-        getAPI<{ events?: TaskEvent[] } | TaskEvent[]>(`/v1/tasks/${activeJob.id}/events`),
+        getAPI<TaskJob>(`/v1/tasks/${jobId}`),
+        getAPI<{ events?: TaskEvent[] } | TaskEvent[]>(`/v1/tasks/${jobId}/events`),
         fetchLatestApprovals(),
       ]);
+      if (cancelled) return;
       if (jRes.ok && jRes.data) {
-        setActiveJob(jRes.data);
-        setAllJobs((prev) => {
-          const idx = prev.findIndex((item) => item.id === jRes.data!.id);
-          if (idx === -1) return [jRes.data!, ...prev];
-          const next = [...prev];
-          next[idx] = jRes.data!;
-          return next;
+        const incoming = jRes.data;
+        setActiveJob((prev) => {
+          if (prev && prev.id !== jobId) return prev;
+          const merged = prev ? mergeTaskJob(prev, incoming) : incoming;
+          return isJobUnchanged(prev, merged) ? prev : merged;
         });
+        setAllJobs((prev) => upsertJobInList(prev, incoming));
       }
       if (evRes.ok && evRes.data) {
-        setEvents(Array.isArray(evRes.data) ? evRes.data : (evRes.data.events || []));
+        const nextEvents = Array.isArray(evRes.data) ? evRes.data : (evRes.data.events || []);
+        setEvents((prev) => (areEventsUnchanged(prev, nextEvents) ? prev : nextEvents));
       }
     };
     void poll();
-    const isRunning = ['queued', 'analyzing', 'planning', 'patching', 'verifying', 'applying'].includes(activeJob.status);
+    const isRunning = RUNNING_TASK_STATUSES.has(activeJob.status);
     if (!isRunning) {
       // Refresh session list + turns once task settles so turn_count, t.success, and t.summary stay in sync
       void getAPI<SessionSummary[] | { sessions?: SessionSummary[] }>('/api/sessions').then((ss) => {
-        if (ss.ok && ss.data) {
+        if (!cancelled && ss.ok && ss.data) {
           setSessions(Array.isArray(ss.data) ? ss.data : (ss.data.sessions || []));
         }
       });
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
     const timer = window.setInterval(() => void poll(), 900);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [activeJob?.id, activeJob?.status, fetchLatestApprovals]);
 
   React.useEffect(() => {
     if (!activeSessionId) {
+      lastBoundSessionRef.current = '';
       setActiveSessionDetail(null);
       return;
     }
+    const sessionChanged = lastBoundSessionRef.current !== activeSessionId;
     let cancelled = false;
     void (async () => {
       const res = await getAPI<SessionDetailView>(`/api/sessions/${encodeURIComponent(activeSessionId)}`);
       if (cancelled || !res.ok || !res.data) return;
+      lastBoundSessionRef.current = activeSessionId;
+      activeSessionDetailRef.current = res.data;
       setActiveSessionDetail(res.data);
+      if (!sessionChanged) return;
+
       const turns = res.data.turns || [];
       const turnTaskIds = new Set(turns.map((t) => t.task_id).filter(Boolean) as string[]);
+      const jobsSnapshot = allJobsRef.current;
       const matched =
-        allJobs.find((j) => j.session_id === activeSessionId) ||
-        allJobs.find((j) => turnTaskIds.has(j.id)) ||
+        jobsSnapshot.find((j) => j.session_id === activeSessionId) ||
+        jobsSnapshot.find((j) => turnTaskIds.has(j.id)) ||
         null;
       setActiveJob((prev) => {
         if (prev && (prev.session_id === activeSessionId || turnTaskIds.has(prev.id))) {
-          return matched || prev;
+          return prev;
         }
-        if (!matched) setEvents([]);
         return matched;
       });
     })();
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, activeJob?.id, activeJob?.status, allJobs]);
+  }, [activeSessionId, activeJob?.id, activeJob?.status]);
 
   React.useEffect(() => {
     const hasRunning = Boolean(terminalState?.sessions?.some((s) => s.status === 'running'));
@@ -334,21 +566,27 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [terminalState?.sessions, refreshTerminal]);
 
+  const anyJobRunning = React.useMemo(
+    () => allJobs.some((j) => RUNNING_TASK_STATUSES.has(j.status)),
+    [allJobs]
+  );
+
   // Poll parallel worktree tasks list whenever any background worktree job is running
   React.useEffect(() => {
-    const anyRunning = allJobs.some((j) =>
-      ['queued', 'analyzing', 'planning', 'patching', 'verifying', 'applying'].includes(j.status)
-    );
-    if (!anyRunning) return;
+    if (!anyJobRunning) return;
+    let cancelled = false;
     const timer = window.setInterval(() => {
       void getAPI<{ tasks?: TaskJob[] } | TaskJob[]>('/v1/tasks').then((res) => {
-        if (!res.ok || !res.data) return;
+        if (cancelled || !res.ok || !res.data) return;
         const list = Array.isArray(res.data) ? res.data : (res.data.tasks || []);
-        setAllJobs(list);
+        setAllJobs((prev) => mergeJobList(prev, list));
       });
     }, 2000);
-    return () => window.clearInterval(timer);
-  }, [allJobs]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [anyJobRunning]);
 
   React.useEffect(() => {
     if (!mcpStatus?.running) return;
@@ -551,7 +789,7 @@ export default function App() {
       reuse_empty: true,
     });
     if (res.ok && res.data?.id) {
-      setActiveSessionId(res.data.id);
+      updateActiveSessionId(res.data.id);
       setActiveJob(null);
       setEvents([]);
       setSection('workspace');
@@ -574,7 +812,7 @@ export default function App() {
       });
       if (created.ok && created.data?.id) {
         sessId = created.data.id;
-        setActiveSessionId(sessId);
+        updateActiveSessionId(sessId);
       }
     }
 
@@ -618,7 +856,8 @@ export default function App() {
         if (!res.ok) {
           setApplyError(res.message || res.error || `Failed to apply task (${res.status})`);
         } else if (res.data) {
-          setActiveJob(res.data);
+          const appliedJob = res.data;
+          setActiveJob((prev) => (prev ? mergeTaskJob(prev, appliedJob) : appliedJob));
         }
         await loadAll();
       } finally {
@@ -781,10 +1020,13 @@ export default function App() {
               }}
               onSelectSession={(id) => {
                 setApplyError('');
-                setActiveSessionId(id);
-                const matched = allJobs.find((j) => j.session_id === id) || null;
-                setActiveJob(matched);
-                if (!matched) setEvents([]);
+                const changed = id !== activeSessionId;
+                updateActiveSessionId(id);
+                if (changed) {
+                  const matched = allJobs.find((j) => j.session_id === id) || null;
+                  setActiveJob(matched);
+                  if (!matched) setEvents([]);
+                }
                 setSection('workspace');
               }}
               onDeleteSession={(id) => {
@@ -815,8 +1057,14 @@ export default function App() {
               activeJobId={activeJob?.id}
               onSelectJob={(j) => {
                 setApplyError('');
-                setActiveJob(j);
-                if (j.session_id) setActiveSessionId(j.session_id);
+                setActiveJob((prev) => {
+                  if (prev && prev.id === j.id) {
+                    const merged = mergeTaskJob(prev, j);
+                    return isJobUnchanged(prev, merged) ? prev : merged;
+                  }
+                  return j;
+                });
+                if (j.session_id) updateActiveSessionId(j.session_id);
                 setSection('workspace');
               }}
               onSaveEphemeralAgent={handleSaveEphemeralAgent}

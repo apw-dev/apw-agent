@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App";
 import { AgentAvatar, profileToAvatarConfig } from "./components/AgentAvatar";
 import { MarkdownContent } from "./components/MarkdownMessage";
 import { McpServerView } from "./components/McpServerView";
+import { ReviewPanel } from "./components/ReviewPanel";
 import { McpConversationTurnCard, McpGroupedTurnCard, groupMcpCallsIntoTurns } from "./components/RichAgentTraceCard";
 import { WorkflowGraphView } from "./components/WorkflowGraphView";
+import { parseUnifiedDiff } from "./lib/diff";
 import type { AgentProfile } from "./lib/api";
 
 describe("APW AgentKit React Studio", () => {
@@ -685,5 +687,362 @@ describe("APW AgentKit React Studio", () => {
       cleanup();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("keeps selected job diff visible and does not switch to another job in the same session across poll cycles", async () => {
+    const diffText = "--- a/internal/store/autonomy.go\n+++ b/internal/store/autonomy.go\n@@ -1 +1 @@\n-oldLimit = 0\n+defaultLimit = 6\n";
+    const listJob2 = {
+      id: "task-2",
+      session_id: "conv-1",
+      instruction: "Second running job",
+      mode: "execute",
+      status: "patching",
+      updated_at: "2026-12-09T00:01:00Z",
+    };
+    const listJob1 = {
+      id: "task-1",
+      session_id: "conv-1",
+      instruction: "First diff job",
+      mode: "execute",
+      status: "patching",
+      updated_at: "2026-12-09T00:00:30Z",
+    };
+    const fullJob1 = {
+      ...listJob1,
+      report: {
+        passed: true,
+        summary: "Patched autonomy limits.",
+        modified_files: ["internal/store/autonomy.go"],
+        diff: diffText,
+      },
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(
+          JSON.stringify([{ id: "conv-1", updated_at: "2026-12-09T00:01:00Z", turn_count: 2, first_instruction: "First diff job", last_instruction: "Second running job", kind: "group" }]),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            turns: [
+              { index: 1, task_id: "task-1", timestamp: "2026-12-09T00:00:30Z", instruction: "First diff job", success: true, applied: false, summary: "Patched autonomy limits." },
+              { index: 2, task_id: "task-2", timestamp: "2026-12-09T00:01:00Z", instruction: "Second running job", success: false, applied: false, summary: "" },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/task-1/events") || url.startsWith("/v1/tasks/task-2/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url === "/v1/tasks") {
+        // List endpoint returns newest job task-2 first, and omits report.diff on task-1.
+        return new Response(JSON.stringify([listJob2, listJob1]), { status: 200 });
+      }
+      if (url === "/v1/tasks/task-1") {
+        return new Response(JSON.stringify(fullJob1), { status: 200 });
+      }
+      if (url === "/v1/tasks/task-2") {
+        return new Response(JSON.stringify(listJob2), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId("worktree-task-item")).toHaveLength(2);
+      });
+
+      const task1WorktreeBtn = screen.getAllByTestId("worktree-task-item").find((el) => el.textContent?.includes("First diff job"));
+      expect(task1WorktreeBtn).toBeTruthy();
+
+      await act(async () => {
+        fireEvent.click(task1WorktreeBtn!);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("diff-view")).toHaveTextContent("defaultLimit = 6");
+      });
+
+      const initialDiffEl = screen.getByTestId("diff-view");
+
+      // Advance across several 900ms job-poll and 2000ms list-poll cycles.
+      for (let cycle = 0; cycle < 5; cycle += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        const diffEl = screen.getByTestId("diff-view");
+        expect(diffEl).toBe(initialDiffEl);
+        expect(diffEl).toHaveTextContent("internal/store/autonomy.go");
+        expect(diffEl).toHaveTextContent("defaultLimit = 6");
+        const selectedCard = document.querySelector('[data-testid="task-card"][data-task-id="task-1"] [data-testid="review-diff-btn"]');
+        expect(selectedCard).toBeInTheDocument();
+        expect(task1WorktreeBtn).toHaveClass("bg-sky-500/12");
+      }
+    } finally {
+      vi.useRealTimers();
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not drop report.diff when /v1/tasks list poll omits diff while /v1/tasks/{id} returns full job", async () => {
+    const diffText = "--- a/internal/store/autonomy.go\n+++ b/internal/store/autonomy.go\n@@ -1 +1 @@\n-oldLimit = 0\n+defaultLimit = 6\n";
+    const listJob1WithoutDiff = {
+      id: "task-1",
+      session_id: "conv-1",
+      instruction: "Settled diff job",
+      mode: "execute",
+      status: "ready_to_apply",
+      updated_at: "2026-12-09T00:00:30Z",
+      report: {
+        passed: true,
+        applied: false,
+        summary: "Verified limits.",
+        modified_files: ["internal/store/autonomy.go"],
+      },
+    };
+    const fullJob1 = {
+      ...listJob1WithoutDiff,
+      report: {
+        ...listJob1WithoutDiff.report,
+        diff: diffText,
+      },
+    };
+    const bgRunningJob2 = {
+      id: "task-2",
+      session_id: "conv-2",
+      instruction: "Background job",
+      mode: "execute",
+      status: "patching",
+      updated_at: "2026-12-09T00:01:00Z",
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(
+          JSON.stringify([
+            { id: "conv-1", updated_at: "2026-12-09T00:00:30Z", turn_count: 1, first_instruction: "Settled diff job", last_instruction: "Settled diff job", kind: "group" },
+            { id: "conv-2", updated_at: "2026-12-09T00:01:00Z", turn_count: 1, first_instruction: "Background job", last_instruction: "Background job", kind: "group" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            turns: [{ index: 1, task_id: "task-1", timestamp: "2026-12-09T00:00:30Z", instruction: "Settled diff job", success: true, applied: false, summary: "Verified limits." }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/task-1/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url === "/v1/tasks") {
+        return new Response(JSON.stringify([bgRunningJob2, listJob1WithoutDiff]), { status: 200 });
+      }
+      if (url === "/v1/tasks/task-1") {
+        return new Response(JSON.stringify(fullJob1), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByTestId("diff-view")).toHaveTextContent("defaultLimit = 6");
+      });
+
+      const initialDiffEl = screen.getByTestId("diff-view");
+
+      // Trigger multiple 2000ms /v1/tasks background list polls.
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2100);
+        });
+        const diffEl = screen.getByTestId("diff-view");
+        expect(diffEl).toBe(initialDiffEl);
+        expect(diffEl).toHaveTextContent("defaultLimit = 6");
+        expect(document.querySelector('[data-testid="task-card"][data-task-id="task-1"] [data-testid="review-diff-btn"]')).toBeInTheDocument();
+      }
+    } finally {
+      vi.useRealTimers();
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("parseUnifiedDiff marks fallback-only files as unchanged without marking files present in diff", () => {
+    const rawDiff = [
+      "diff --git a/internal/store/autonomy.go b/internal/store/autonomy.go",
+      "--- a/internal/store/autonomy.go",
+      "+++ b/internal/store/autonomy.go",
+      "@@ -1 +1 @@",
+      "-oldLimit = 0",
+      "+defaultLimit = 6",
+    ].join("\n");
+
+    const mixed = parseUnifiedDiff(rawDiff, ["internal/store/autonomy.go", "internal/store/restored.go"]);
+    expect(mixed).toHaveLength(2);
+    expect(mixed[0]).toMatchObject({ file: "internal/store/autonomy.go", added: 1, deleted: 1 });
+    expect(mixed[0].unchanged).toBeFalsy();
+    expect(mixed[1]).toMatchObject({ file: "internal/store/restored.go", added: 0, deleted: 0, lines: [], unchanged: true });
+
+    const emptyDiffWithFallbacks = parseUnifiedDiff("", ["internal/store/restored.go"]);
+    expect(emptyDiffWithFallbacks).toHaveLength(1);
+    expect(emptyDiffWithFallbacks[0]).toMatchObject({ file: "internal/store/restored.go", added: 0, deleted: 0, lines: [], unchanged: true });
+  });
+
+  it("ReviewPanel renders unchanged files as muted rows after changed files without +0 or empty-state text", async () => {
+    const onSelectFile = vi.fn().mockResolvedValue(undefined);
+    const rawDiff = [
+      "diff --git a/internal/store/changed.go b/internal/store/changed.go",
+      "--- a/internal/store/changed.go",
+      "+++ b/internal/store/changed.go",
+      "@@ -1 +1 @@",
+      "-oldVal = 1",
+      "+newVal = 2",
+    ].join("\n");
+
+    const { rerender } = render(
+      <ReviewPanel
+        lang="en"
+        status={{
+          version: "0.1.0",
+          brain1_name: "arch",
+          brain1_state: "ready",
+          brain1_latency_ms: 1,
+          brain2_name: "reflex",
+          brain2_state: "ready",
+          daemon_running: true,
+          skills_loaded: 0,
+          workspace: "D:/Mycelium",
+          stack: "go",
+          trusted: true,
+          sandbox_mode: "worktree",
+          instructions_loaded: false,
+          instructions_path: "",
+          instructions_lines: 0,
+          instructions_size: 0,
+        }}
+        job={{
+          id: "task-1",
+          instruction: "Edit files",
+          mode: "execute",
+          status: "ready",
+          report: {
+            passed: true,
+            modified_files: ["internal/store/restored.go", "internal/store/changed.go"],
+            diff: rawDiff,
+          },
+        }}
+        approvals={null}
+        repoFiles={[]}
+        selectedFilePath=""
+        selectedFileContent=""
+        onSelectFile={onSelectFile}
+        onRefreshFiles={vi.fn().mockResolvedValue(undefined)}
+        onApplyJob={vi.fn().mockResolvedValue(undefined)}
+        onVerifyProject={vi.fn().mockResolvedValue(undefined)}
+        onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+        onDecideApproval={vi.fn().mockResolvedValue(undefined)}
+        onClose={vi.fn()}
+      />
+    );
+
+    const diffTab = screen.getByTestId("inspector-diff-tab");
+    expect(within(diffTab).getByText("1")).toBeInTheDocument();
+
+    const diffView = screen.getByTestId("diff-view");
+    expect(diffView).not.toHaveTextContent("+0");
+    expect(diffView).not.toHaveTextContent("(file updated)");
+    expect(within(diffView).getByText("No net change (edited then restored)")).toBeInTheDocument();
+
+    const fileBtns = within(diffView).getAllByTestId("changes-file-btn");
+    expect(fileBtns.map((btn) => btn.textContent)).toEqual([
+      "internal/store/changed.go",
+      "internal/store/restored.go",
+    ]);
+    fireEvent.click(fileBtns[1]);
+    expect(onSelectFile).toHaveBeenCalledWith("internal/store/restored.go");
+
+    // When every file is unchanged, still show the muted row instead of the empty-state message.
+    rerender(
+      <ReviewPanel
+        lang="th"
+        status={null}
+        job={{
+          id: "task-2",
+          instruction: "Edit then restore",
+          mode: "execute",
+          status: "ready",
+          report: {
+            passed: true,
+            modified_files: ["internal/store/restored.go"],
+            diff: "",
+          },
+        }}
+        approvals={null}
+        repoFiles={[]}
+        selectedFilePath=""
+        selectedFileContent=""
+        onSelectFile={onSelectFile}
+        onRefreshFiles={vi.fn().mockResolvedValue(undefined)}
+        onApplyJob={vi.fn().mockResolvedValue(undefined)}
+        onVerifyProject={vi.fn().mockResolvedValue(undefined)}
+        onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+        onDecideApproval={vi.fn().mockResolvedValue(undefined)}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(within(screen.getByTestId("inspector-diff-tab")).queryByText("1")).not.toBeInTheDocument();
+    const thDiffView = screen.getByTestId("diff-view");
+    expect(thDiffView).toHaveTextContent("ไม่มีการเปลี่ยนแปลงสุทธิ (แก้แล้วคืนค่าเดิม)");
+    expect(thDiffView).not.toHaveTextContent("+0");
+    expect(screen.queryByText(/When the CEO & team modify files|เมื่อทีมแก้โค้ดใน worktree/)).not.toBeInTheDocument();
   });
 });

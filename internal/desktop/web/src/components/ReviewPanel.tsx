@@ -76,6 +76,14 @@ export function ReviewPanel({
     () => parseUnifiedDiff(job?.report?.diff || '', job?.report?.modified_files || []),
     [job?.report?.diff, job?.report?.modified_files]
   );
+  const changedDiffFiles = React.useMemo(
+    () => diffFiles.filter((df) => !df.unchanged),
+    [diffFiles]
+  );
+  const unchangedDiffFiles = React.useMemo(
+    () => diffFiles.filter((df) => df.unchanged),
+    [diffFiles]
+  );
 
   React.useEffect(() => {
     if (selectedFilePath) setTab('files');
@@ -99,8 +107,8 @@ export function ReviewPanel({
           >
             <GitCommit className="size-3.5" />
             <span>{tr('Diff & Verify', 'Diff & ตรวจงาน')}</span>
-            {diffFiles.length > 0 && (
-              <span className="rounded bg-blue-500/20 px-1 font-mono text-[10px] tabular-nums text-blue-400">{diffFiles.length}</span>
+            {changedDiffFiles.length > 0 && (
+              <span className="rounded bg-blue-500/20 px-1 font-mono text-[10px] tabular-nums text-blue-400">{changedDiffFiles.length}</span>
             )}
           </button>
           <button
@@ -315,7 +323,7 @@ export function ReviewPanel({
               </div>
             ) : (
               <div data-testid="diff-view" className="space-y-3">
-                {diffFiles.map((df) => (
+                {changedDiffFiles.map((df) => (
                   <div key={df.file} className="space-y-1.5">
                     <div className="flex items-center justify-between px-1 text-xs">
                       <button
@@ -338,6 +346,26 @@ export function ReviewPanel({
                       showHeader={false}
                       code={df.lines.map((l) => l.text).join('\n') || '(file updated)'}
                     />
+                  </div>
+                ))}
+                {unchangedDiffFiles.map((df) => (
+                  <div
+                    key={df.file}
+                    data-testid="unchanged-file-row"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-2.5 py-1.5 text-xs text-zinc-500 dark:border-zinc-800/80 dark:bg-zinc-900/40 dark:text-zinc-400"
+                  >
+                    <button
+                      type="button"
+                      data-testid="changes-file-btn"
+                      onClick={() => void onSelectFile(df.file)}
+                      className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono font-medium text-zinc-600 hover:text-blue-400 dark:text-zinc-400 dark:hover:text-blue-300"
+                    >
+                      <FileCode2 className="size-3.5 shrink-0 text-zinc-400" />
+                      <span className="truncate">{df.file}</span>
+                    </button>
+                    <span className="shrink-0 text-[11px] text-zinc-400 dark:text-zinc-500">
+                      {tr('No net change (edited then restored)', 'ไม่มีการเปลี่ยนแปลงสุทธิ (แก้แล้วคืนค่าเดิม)')}
+                    </span>
                   </div>
                 ))}
               </div>

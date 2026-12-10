@@ -11,6 +11,7 @@ export interface FileDiff {
   deleted: number;
   lines: DiffLine[];
   rawLinesCount: number;
+  unchanged?: boolean;
 }
 
 export const MAX_HIGHLIGHT_LINES = 3000;
@@ -126,7 +127,7 @@ export function parseUnifiedDiff(rawDiff: string, fallbackFiles: string[] = []):
   for (const f of fallbackFiles) {
     const clean = f.replace(/\\/g, "/");
     if (!byFile.has(clean)) {
-      const entry: FileDiff = { file: clean, added: 0, deleted: 0, lines: [], rawLinesCount: 0 };
+      const entry: FileDiff = { file: clean, added: 0, deleted: 0, lines: [], rawLinesCount: 0, unchanged: true };
       byFile.set(clean, entry);
       out.push(entry);
     }
