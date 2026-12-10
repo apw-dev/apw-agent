@@ -2,8 +2,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "IBM Plex Sans Thai Looped", "Leelawadee UI", system-ui, sans-serif;
-  --font-mono: "Google Sans Code Variable", "Google Sans Code", "IBM Plex Sans Thai Looped", ui-monospace, Consolas, monospace;
+  --font-sans: "Noto Sans Thai Variable", "Noto Sans Thai", "Leelawadee UI", system-ui, sans-serif;
+  --font-mono: "Google Sans Code Variable", "Google Sans Code", "Noto Sans Thai Variable", ui-monospace, Consolas, monospace;
 }
 
 @layer base {

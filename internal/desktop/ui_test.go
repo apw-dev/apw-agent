@@ -44,9 +44,9 @@ func TestEmbeddedDistIndexAndFonts(t *testing.T) {
 			return walkErr
 		}
 		switch {
-		case strings.Contains(path, "ibm-plex-sans-thai-looped-thai-") && strings.HasSuffix(path, ".woff2"):
+		case strings.Contains(path, "noto-sans-thai-thai-") && strings.HasSuffix(path, ".woff2"):
 			hasThaiFont = true
-		case strings.Contains(path, "ibm-plex-sans-thai-looped-latin-") && strings.HasSuffix(path, ".woff2"):
+		case strings.Contains(path, "noto-sans-thai-latin-") && !strings.Contains(path, "noto-sans-thai-latin-ext-") && strings.HasSuffix(path, ".woff2"):
 			hasLatinFont = true
 		case strings.Contains(path, "google-sans-code-latin-") && !strings.Contains(path, "google-sans-code-latin-ext-") && strings.HasSuffix(path, ".woff2"):
 			hasMonoFont = true
@@ -69,7 +69,7 @@ func TestEmbeddedDistIndexAndFonts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !hasThaiFont || !hasLatinFont || !hasMonoFont {
-		t.Fatalf("bundled IBM Plex Sans Thai Looped / Google Sans Code woff2 fonts missing (thai=%v latin=%v mono=%v)", hasThaiFont, hasLatinFont, hasMonoFont)
+		t.Fatalf("bundled Noto Sans Thai Variable / Google Sans Code woff2 fonts missing (thai=%v latin=%v mono=%v)", hasThaiFont, hasLatinFont, hasMonoFont)
 	}
 	if !hasAppJS || !hasCSS {
 		t.Fatalf("bundled app.js or CSS missing (js=%v css=%v)", hasAppJS, hasCSS)

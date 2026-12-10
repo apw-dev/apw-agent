@@ -49,9 +49,9 @@ All text/surface pairings meet or exceed **WCAG 2.1 AA** (`4.5:1` for normal tex
 
 ## 3. Typography
 
-- **UI & Thai Copy:** `"IBM Plex Sans Thai Looped"`, `"Leelawadee UI"`, `system-ui`, `sans-serif` (bundled offline via `@fontsource/ibm-plex-sans-thai-looped` `thai` and `latin` subsets in weights `400`, `500`, `600`, `700`; no remote font requests).
-- **Code, Diffs, & Identifiers:** `"Google Sans Code Variable"`, `"Google Sans Code"`, `"IBM Plex Sans Thai Looped"`, `ui-monospace`, `Consolas`, `monospace` (bundled offline via `@fontsource-variable/google-sans-code` `wght` variable axis `300–800`, falling back to `IBM Plex Sans Thai Looped` for Thai text in code/logs).
-- **Slashed Zero & Numerals:** Monospace elements (`.font-mono`, `code`, `pre`, `kbd`, `samp`) apply `font-feature-settings: "zero" 1;` (`Google Sans Code` renders a native slashed `0` glyph by default, while neither `Google Sans Code` nor `IBM Plex Sans Thai Looped` exposes an OpenType `zero` feature); aligned tables and counters apply `font-variant-numeric: tabular-nums`.
+- **UI & Thai Copy:** `"Noto Sans Thai Variable"`, `"Noto Sans Thai"`, `"Leelawadee UI"`, `system-ui`, `sans-serif` (bundled offline via `@fontsource-variable/noto-sans-thai` `thai`, `latin`, and `latin-ext` subsets on the `wght` variable axis `100–900`; no remote font requests).
+- **Code, Diffs, & Identifiers:** `"Google Sans Code Variable"`, `"Google Sans Code"`, `"Noto Sans Thai Variable"`, `ui-monospace`, `Consolas`, `monospace` (bundled offline via `@fontsource-variable/google-sans-code` `wght` variable axis `300–800`, falling back to `Noto Sans Thai Variable` for Thai text in code/logs).
+- **Slashed Zero & Numerals:** Monospace elements (`.font-mono`, `code`, `pre`, `kbd`, `samp`) apply `font-feature-settings: "zero" 1;` (`Google Sans Code` renders a native slashed `0` glyph by default, while neither `Google Sans Code` nor `Noto Sans Thai Variable` exposes an OpenType `zero` feature); aligned tables and counters apply `font-variant-numeric: tabular-nums`.
 - **Scale & Rhythm:** Base `14px` with `line-height: 1.65`; Markdown prose `14.5px` with `line-height: 1.75` and `letter-spacing: 0` to preserve Thai vowel/tone-mark vertical clearance (`สระและวรรณยุกต์ไม่ซ้อนทับ`).
 
 ---
