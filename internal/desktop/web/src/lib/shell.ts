@@ -41,6 +41,8 @@ declare global {
   interface Window {
     runtime?: {
       BrowserOpenURL?: (url: string) => void;
+      EventsOn?: (eventName: string, callback: (...args: unknown[]) => void) => () => void;
+      EventsOff?: (eventName: string, ...additionalEventNames: string[]) => void;
     };
     go?: {
       main?: {
@@ -142,6 +144,23 @@ export async function revealInExplorer(target: string): Promise<void> {
       return;
     }
   }
+}
+
+export function subscribeNativeEvent<T = unknown>(
+  eventName: string,
+  handler: (payload: T) => void
+): (() => void) | null {
+  if (typeof window === "undefined" || !window.runtime?.EventsOn) {
+    return null;
+  }
+  const unsubscribe = window.runtime.EventsOn(eventName, (payload: unknown) => {
+    handler(payload as T);
+  });
+  return typeof unsubscribe === "function"
+    ? unsubscribe
+    : () => {
+        window.runtime?.EventsOff?.(eventName);
+      };
 }
 
 export function openExternalURL(url: string): void {

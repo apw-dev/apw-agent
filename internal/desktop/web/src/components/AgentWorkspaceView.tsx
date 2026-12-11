@@ -225,7 +225,7 @@ export function AgentWorkspaceView({
     return { focus, checklist, teamFeed };
   }, [events, job?.report?.checklist, leadAgent.name]);
 
-  const latestMcp = filteredMcpCalls[0];
+  const latestMcp = filteredMcpCalls[filteredMcpCalls.length - 1];
   const latestStreamLen = events.length > 0 ? (events[events.length - 1]?.message?.length || 0) : 0;
   const scrollSignature = `${turns.length}|${events.length}|${latestStreamLen}|${job?.status || ''}|${filteredMcpCalls.length}|${latestMcp?.id || ''}|${latestMcp?.status || ''}|${latestMcp?.output?.length || 0}`;
 

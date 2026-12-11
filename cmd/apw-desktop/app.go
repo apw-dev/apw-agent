@@ -36,9 +36,10 @@ type App struct {
 	host         *WorkspaceHost
 	settingsPath string
 
-	mu       sync.Mutex
-	ctx      context.Context // nil until OnStartup
-	settings Settings
+	mu             sync.Mutex
+	ctx            context.Context // nil until OnStartup
+	mcpWatchCancel context.CancelFunc
+	settings       Settings
 	shown    bool
 	pending  string // workspace a second launch asked for before the window was ready
 }
@@ -315,11 +316,40 @@ func applyTheme(ctx context.Context, mode string) {
 // startup receives the runtime context. The startup workspace is already open: main opens it
 // before the window loads its first page.
 func (a *App) startup(ctx context.Context) {
+	watchCtx, cancel := context.WithCancel(ctx)
 	a.mu.Lock()
+	if a.mcpWatchCancel != nil {
+		a.mcpWatchCancel()
+	}
 	a.ctx = ctx
+	a.mcpWatchCancel = cancel
 	theme := a.settings.Theme
 	a.mu.Unlock()
 	applyTheme(ctx, theme)
+	go a.watchMCP(watchCtx, ctx)
+}
+
+func (a *App) watchMCP(watchCtx, runtimeCtx context.Context) {
+	if a.host == nil {
+		return
+	}
+	mgr := a.host.sharedMCP()
+	if mgr == nil {
+		return
+	}
+	ch, unsub := mgr.Subscribe()
+	defer unsub()
+	for {
+		select {
+		case <-watchCtx.Done():
+			return
+		case <-ch:
+			if watchCtx.Err() != nil {
+				return
+			}
+			runtime.EventsEmit(runtimeCtx, "apw:mcp", mgr.Status())
+		}
+	}
 }
 
 // domReady shows the window once the first page is ready, after restoring its geometry, so
@@ -387,6 +417,10 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		}
 	}
 	_ = SaveSettings(a.settingsPath, a.settings)
+	if a.mcpWatchCancel != nil {
+		a.mcpWatchCancel()
+		a.mcpWatchCancel = nil
+	}
 	if a.host != nil {
 		a.host.Shutdown()
 	}

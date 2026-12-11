@@ -197,21 +197,34 @@ type WorkspaceHost struct {
 	mu      sync.Mutex
 	token   string
 	servers map[string]*openWorkspace
+	mcpOnce sync.Once
 	mcp     *mcpserver.Manager
+	closed  bool
 }
 
 func (h *WorkspaceHost) sharedMCP() *mcpserver.Manager {
-	if h.mcp == nil {
+	h.mcpOnce.Do(func() {
 		cfgPath, _ := mcpserver.DefaultConfigPath()
-		h.mcp = mcpserver.NewManager(cfgPath)
-		h.mcp.AutoStartIfConfigured(context.Background())
-	}
-	return h.mcp
+		mgr := mcpserver.NewManager(cfgPath)
+		mgr.AutoStartIfConfigured(context.Background())
+		h.mu.Lock()
+		h.mcp = mgr
+		closed := h.closed
+		h.mu.Unlock()
+		if closed {
+			mgr.Stop()
+		}
+	})
+	h.mu.Lock()
+	mgr := h.mcp
+	h.mu.Unlock()
+	return mgr
 }
 
 // Shutdown stops background host services such as the shared MCP server and cloudflared tunnel.
 func (h *WorkspaceHost) Shutdown() {
 	h.mu.Lock()
+	h.closed = true
 	mgr := h.mcp
 	h.mu.Unlock()
 	if mgr != nil {
@@ -276,6 +289,9 @@ func (h *WorkspaceHost) Open(dir string) error {
 		return nil
 	}
 
+	// Acquire the shared MCP manager before locking h.mu because sharedMCP acquires h.mu.
+	mcpMgr := h.sharedMCP()
+
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.servers == nil {
@@ -298,7 +314,7 @@ func (h *WorkspaceHost) Open(dir string) error {
 		srv.Token = h.token
 	}
 	srv.InProcessHost = desktop.WailsHost
-	srv.MCP = h.sharedMCP()
+	srv.MCP = mcpMgr
 	srv.SyncMCPTarget()
 	ws := &openWorkspace{dir: abs, srv: srv, handler: srv.Handler()}
 	h.servers[strings.ToLower(filepath.Clean(abs))] = ws

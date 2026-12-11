@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/apiwat/apw-agent/internal/config"
 	"github.com/apiwat/apw-agent/internal/desktop"
+	"github.com/apiwat/apw-agent/internal/mcpserver"
 )
 
 func init() {
@@ -322,5 +324,142 @@ func TestGitHasCommitFast(t *testing.T) {
 	}
 	if !gitHasCommitFast(dir) {
 		t.Fatal("expected true for detached HEAD SHA")
+	}
+}
+
+func TestWorkspaceHostShutdownWithoutSharedMCP(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("APW_MCP_CONFIG_PATH", filepath.Join(tmp, "mcp.json"))
+
+	h := NewWorkspaceHost()
+	h.Shutdown()
+
+	h.mu.Lock()
+	mgr := h.mcp
+	h.mu.Unlock()
+	if mgr != nil {
+		t.Fatalf("expected Shutdown on unused WorkspaceHost not to create MCP manager, got %p", mgr)
+	}
+}
+
+func TestWorkspaceHostSharedMCPAndShutdownConcurrent(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("APW_MCP_CONFIG_PATH", filepath.Join(tmp, "mcp.json"))
+	t.Setenv("APW_GLOBAL_AGENTS_PATH", filepath.Join(tmp, "agents.json"))
+
+	const (
+		iterations = 32
+		readers    = 6
+		stoppers   = 6
+	)
+	for iter := 0; iter < iterations; iter++ {
+		h := NewWorkspaceHost()
+		start := make(chan struct{})
+		got := make([]*mcpserver.Manager, readers)
+
+		var wg sync.WaitGroup
+		for i := 0; i < readers; i++ {
+			idx := i
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				got[idx] = h.sharedMCP()
+			}()
+		}
+		for i := 0; i < stoppers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				h.Shutdown()
+			}()
+		}
+
+		close(start)
+		wg.Wait()
+		h.Shutdown()
+
+		first := got[0]
+		if first == nil {
+			t.Fatalf("iter %d: sharedMCP returned nil", iter)
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i] != first {
+				t.Fatalf("iter %d: sharedMCP returned distinct managers (%p vs %p)", iter, got[i], first)
+			}
+		}
+	}
+}
+
+func TestWorkspaceHostOpenSharedMCPAndShutdownConcurrent(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("APW_MCP_CONFIG_PATH", filepath.Join(tmp, "mcp.json"))
+	t.Setenv("APW_GLOBAL_AGENTS_PATH", filepath.Join(tmp, "agents.json"))
+
+	dir := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, dir)
+
+	h := NewWorkspaceHost()
+	start := make(chan struct{})
+	const workers = 4
+	openErrs := make([]error, workers)
+	mgrs := make([]*mcpserver.Manager, workers)
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			openErrs[idx] = h.Open(dir)
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			mgrs[idx] = h.sharedMCP()
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			h.Shutdown()
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+	h.Shutdown()
+
+	for i, err := range openErrs {
+		if err != nil {
+			t.Fatalf("Open[%d]: %v", i, err)
+		}
+	}
+	for i, mgr := range mgrs {
+		if mgr == nil || mgr != mgrs[0] {
+			t.Fatalf("sharedMCP[%d] = %p, want non-nil %p", i, mgr, mgrs[0])
+		}
+	}
+
+	// Verify Shutdown stops a running shared Manager without creating a new one.
+	zeroPort := 0
+	if err := mgrs[0].UpdateSettings(mcpserver.SettingsPatch{Port: &zeroPort}); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+	if _, err := mgrs[0].Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !mgrs[0].Status().Running {
+		t.Fatal("expected MCP manager to be running after Start")
+	}
+	h.Shutdown()
+	if mgrs[0].Status().Running {
+		t.Fatal("expected Shutdown to stop running MCP manager")
 	}
 }
