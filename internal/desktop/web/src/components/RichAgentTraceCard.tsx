@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../framework/primitives';
 import type { AgentProfile, MCPCallLog, MCPCommitSnapshot, MCPTraceStep } from '../lib/api';
+import { formatClock } from '../lib/time';
 import type { LangMode } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 import { MarkdownContent } from './MarkdownMessage';
@@ -234,13 +235,7 @@ export function TimelineMarker({
   };
   const formattedTime = React.useMemo(() => {
     if (!timestamp) return '';
-    try {
-      const d = new Date(timestamp);
-      if (Number.isNaN(d.getTime())) return timestamp;
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    } catch {
-      return timestamp;
-    }
+    return formatClock(timestamp, { seconds: true }) || timestamp;
   }, [timestamp]);
 
   return (
@@ -1132,14 +1127,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
 
   const timeLabel = React.useMemo(() => {
     const raw = group.endedAt || group.startedAt;
-    if (!raw) return '';
-    try {
-      const d = new Date(raw);
-      if (Number.isNaN(d.getTime())) return '';
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    } catch {
-      return '';
-    }
+    return formatClock(raw);
   }, [group.endedAt, group.startedAt]);
 
   const handleCopySummary = () => {

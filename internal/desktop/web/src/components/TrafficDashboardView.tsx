@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Button, cn } from '../framework/primitives';
 import type { MCPStatusPayload, TaskEvent, TaskJob } from '../lib/api';
+import { formatClock } from '../lib/time';
 import type { LangMode } from '../types/workspace';
 
 function formatNumber(n: number): string {
@@ -171,7 +172,7 @@ export function TrafficDashboardView({
         ms: c.duration_ms || 0,
         success: c.success,
         running: c.status === 'running',
-        time: c.timestamp ? new Date(c.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '',
+        time: formatClock(c.timestamp, { seconds: true }),
       };
     });
   }, [mcpCalls]);

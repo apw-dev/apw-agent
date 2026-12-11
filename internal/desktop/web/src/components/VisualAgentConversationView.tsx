@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../framework/primitives';
 import type { AgentProfile, MCPCallLog, TaskEvent, TaskJob } from '../lib/api';
+import { formatClock } from '../lib/time';
 import type { AgentAvatarConfig, AvatarExpression, LangMode } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 import {
@@ -251,7 +252,7 @@ export function VisualAgentConversationView({
             pattern: ev.stage === 'verified' || ev.stage === 'done' ? 'consensus' : `1 → ${Math.max(1, targets.length)}`,
             action: ev.stage,
             latency: `${ev.data?.trace?.duration_ms ? `${Math.round(ev.data.trace.duration_ms)}ms` : 'live'}`,
-            time: ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '',
+            time: formatClock(ev.timestamp, { seconds: true }),
             effect,
             message: ev.message || ev.data?.focus || ev.stage,
             isHired: ev.stage === 'agent_hired',
@@ -292,7 +293,7 @@ export function VisualAgentConversationView({
             pattern: isBroadcast ? `1 → ${targets.length}` : 'mcp',
             action: `mcp:${call.tool}`,
             latency: `${call.duration_ms}ms`,
-            time: call.timestamp ? new Date(call.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '',
+            time: formatClock(call.timestamp, { seconds: true }),
             effect,
             message: `${call.prompt_text || call.summary || call.tool}${delta}`,
           });
