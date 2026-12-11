@@ -1098,8 +1098,10 @@ export default function App() {
               lang={lang}
               status={status}
               activeSession={activeSession}
+              sessions={sessions}
               turns={activeSessionDetail?.turns || []}
               job={activeJob}
+              jobs={allJobs}
               events={events}
               agents={agents}
               hiredAgents={hiredAgents}

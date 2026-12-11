@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../framework/primitives';
 import { isPreviewStatus, isReadyStatus, type AgentProfile, type SessionSummary, type StatusPayload, type TaskJob } from '../lib/api';
+import { RUNNING_TASK_STATUSES } from '../lib/agentActivity';
 import { chooseWorkspace, type ProjectFolderView } from '../lib/shell';
 import type { LangMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
@@ -322,7 +323,7 @@ export function WorkspaceSidebar({
             </div>
             <div className="space-y-1">
               {jobs.slice(0, 6).map((j) => {
-                const running = ['queued', 'analyzing', 'planning', 'patching', 'verifying', 'applying'].includes(j.status);
+                const running = RUNNING_TASK_STATUSES.includes((j.status || '').toLowerCase());
                 const selected = j.id === activeJobId;
                 return (
                   <button

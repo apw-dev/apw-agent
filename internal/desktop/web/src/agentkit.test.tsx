@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App";
-import { AgentAvatar, profileToAvatarConfig } from "./components/AgentAvatar";
+import { AgentAvatar, EXPRESSION_OPTIONS, profileToAvatarConfig } from "./components/AgentAvatar";
+import { AgentWorkspaceView } from "./components/AgentWorkspaceView";
 import { MarkdownContent } from "./components/MarkdownMessage";
 import { McpServerView } from "./components/McpServerView";
 import { ReviewPanel } from "./components/ReviewPanel";
 import { McpConversationTurnCard, McpGroupedTurnCard, groupMcpCallsIntoTurns } from "./components/RichAgentTraceCard";
 import { WorkflowGraphView } from "./components/WorkflowGraphView";
+import { deriveAgentActivity, jobStatusToActivity, type AgentActivity } from "./lib/agentActivity";
 import { parseUnifiedDiff } from "./lib/diff";
-import type { AgentProfile } from "./lib/api";
+import type { AgentProfile, SessionSummary, TaskJob } from "./lib/api";
 
 describe("APW Desktop", () => {
   it("renders frameless 3D clay avatars without box frames", () => {
@@ -1044,5 +1046,229 @@ describe("APW Desktop", () => {
     expect(thDiffView).toHaveTextContent("ไม่มีการเปลี่ยนแปลงสุทธิ (แก้แล้วคืนค่าเดิม)");
     expect(thDiffView).not.toHaveTextContent("+0");
     expect(screen.queryByText(/When the CEO & team modify files|เมื่อทีมแก้โค้ดใน worktree/)).not.toBeInTheDocument();
+  });
+
+  it("maps job statuses to agent activity buckets and falls back to idle for unknown", () => {
+    const cases: Array<[string | undefined, AgentActivity]> = [
+      ["queued", "working"],
+      ["analyzing", "working"],
+      ["planning", "working"],
+      ["patching", "working"],
+      ["verifying", "working"],
+      ["applying", "working"],
+      ["running", "working"],
+      ["in_progress", "working"],
+      ["ready", "awaiting"],
+      ["ready_to_apply", "awaiting"],
+      ["preview", "awaiting"],
+      ["preview_ready", "awaiting"],
+      ["failed", "error"],
+      ["error", "error"],
+      ["cancelled", "error"],
+      ["canceled", "error"],
+      ["interrupted", "error"],
+      ["done", "idle"],
+      ["succeeded", "idle"],
+      ["applied", "idle"],
+      ["completed", "idle"],
+      ["", "idle"],
+      [undefined, "idle"],
+      ["unknown_status", "idle"],
+    ];
+    for (const [status, expected] of cases) {
+      expect(jobStatusToActivity(status)).toBe(expected);
+    }
+  });
+
+  it("derives agent activity from matching session jobs with running precedence and latest timestamp", () => {
+    const makeSession = (id: string, agent?: string): SessionSummary => ({
+      id,
+      updated_at: "2026-12-10T10:00:00Z",
+      turn_count: 1,
+      last_instruction: "Task",
+      agent,
+    });
+    const makeJob = (
+      id: string,
+      session_id: string,
+      status: string,
+      updated_at?: string,
+      created_at?: string
+    ): TaskJob => ({
+      id,
+      session_id,
+      instruction: id,
+      mode: "execute",
+      status,
+      updated_at,
+      created_at,
+    });
+
+    const sessions: SessionSummary[] = [
+      makeSession("s-sec", "security"),
+      makeSession("s-other", "builder"),
+      makeSession("s-lead"),
+    ];
+
+    expect(deriveAgentActivity("security", [], sessions)).toBe("idle");
+
+    expect(
+      deriveAgentActivity(
+        "security",
+        [
+          makeJob("j-other", "s-other", "patching", "2026-12-10T10:05:00Z"),
+          makeJob("j-orphan", "s-missing", "failed", "2026-12-10T10:06:00Z"),
+        ],
+        sessions
+      )
+    ).toBe("idle");
+
+    expect(
+      deriveAgentActivity(
+        "security",
+        [
+          makeJob("j-old", "s-sec", "failed", "2026-12-10T10:00:00Z", "2026-12-10T09:50:00Z"),
+          makeJob("j-new", "s-sec", "ready_to_apply", "2026-12-10T10:05:00Z", "2026-12-10T10:01:00Z"),
+        ],
+        sessions
+      )
+    ).toBe("awaiting");
+
+    expect(
+      deriveAgentActivity(
+        "security",
+        [
+          makeJob("j-tie-1", "s-sec", "succeeded", "2026-12-10T10:05:00Z", "2026-12-10T10:01:00Z"),
+          makeJob("j-tie-2", "s-sec", "preview_ready", "2026-12-10T10:05:00Z", "2026-12-10T10:02:00Z"),
+        ],
+        sessions
+      )
+    ).toBe("awaiting");
+
+    expect(
+      deriveAgentActivity(
+        "security",
+        [
+          makeJob("j-fail", "s-sec", "failed", "2026-12-10T10:10:00Z"),
+          makeJob("j-run", "s-sec", "patching", "2026-12-10T10:05:00Z"),
+        ],
+        sessions
+      )
+    ).toBe("working");
+
+    expect(
+      deriveAgentActivity(
+        "security",
+        [
+          makeJob("j-ok", "s-sec", "succeeded", "2026-12-10T10:01:00Z"),
+          makeJob("j-fail", "s-sec", "failed", "2026-12-10T10:05:00Z"),
+        ],
+        sessions
+      )
+    ).toBe("error");
+
+    expect(
+      deriveAgentActivity(
+        "ceo",
+        [makeJob("j-lead", "s-lead", "verifying", "2026-12-10T10:05:00Z")],
+        sessions
+      )
+    ).toBe("working");
+    expect(
+      deriveAgentActivity(
+        "security",
+        [makeJob("j-lead", "s-lead", "verifying", "2026-12-10T10:05:00Z")],
+        sessions
+      )
+    ).toBe("idle");
+  });
+
+  it("renders AgentAvatar activity states with dot and label while staying unchanged when activity is undefined", () => {
+    const baseAvatar = profileToAvatarConfig({
+      id: "ceo",
+      name: "CEO Orchestrator",
+      is_lead: true,
+      avatar: "dolphin",
+      expression: "pill",
+      color: "#5EB2F7",
+    });
+
+    const { rerender } = render(<AgentAvatar avatar={baseAvatar} size="md" />);
+    const staticAvatar = screen.getByLabelText("CEO Orchestrator (pill)");
+    expect(staticAvatar).not.toHaveAttribute("data-activity");
+    expect(staticAvatar).not.toHaveAttribute("title");
+    expect(screen.queryByTestId("agent-activity-dot")).not.toBeInTheDocument();
+
+    rerender(<AgentAvatar avatar={baseAvatar} size="md" activity="working" />);
+    const workingAvatar = screen.getByLabelText("CEO Orchestrator (Working)");
+    expect(workingAvatar).toHaveAttribute("data-activity", "working");
+    expect(workingAvatar).toHaveAttribute("title", "Working");
+    const workingDot = screen.getByTestId("agent-activity-dot");
+    expect(workingDot).toHaveAttribute("data-activity-dot", "working");
+    expect(workingDot).toHaveClass("bg-emerald-400");
+
+    rerender(<AgentAvatar avatar={{ ...baseAvatar, shape: "cube" }} size="md" activity="error" activityLabel="มีข้อผิดพลาด" />);
+    const errorAvatar = screen.getByLabelText("CEO Orchestrator (มีข้อผิดพลาด)");
+    expect(errorAvatar).toHaveAttribute("data-activity", "error");
+    expect(errorAvatar).toHaveAttribute("title", "มีข้อผิดพลาด");
+    expect(screen.getByTestId("agent-activity-dot")).toHaveClass("bg-rose-500");
+
+    rerender(<AgentAvatar avatar={baseAvatar} size="md" activity="idle" />);
+    const idleAvatar = screen.getByLabelText("CEO Orchestrator (Idle)");
+    expect(idleAvatar).toHaveAttribute("data-activity", "idle");
+    expect(screen.queryByTestId("agent-activity-dot")).not.toBeInTheDocument();
+
+    expect(EXPRESSION_OPTIONS.some((opt) => opt.id === "worried")).toBe(false);
+  });
+
+  it("wires live derived activity to header and mention roster avatars while keeping chat avatars static", () => {
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true, avatar: "dolphin", expression: "pill", color: "#5EB2F7" };
+    const sec: AgentProfile = { id: "security", name: "Security Auditor", tier: "specialist", avatar: "cube", expression: "happy", color: "#A855F7" };
+    const sessions: SessionSummary[] = [
+      { id: "s-ceo", updated_at: "2026-12-10T10:00:00Z", turn_count: 1, last_instruction: "Plan", agent: "ceo" },
+      { id: "s-sec", updated_at: "2026-12-10T10:00:00Z", turn_count: 1, last_instruction: "Audit", agent: "security" },
+    ];
+    const jobs: TaskJob[] = [
+      { id: "j-ceo", session_id: "s-ceo", instruction: "Plan", mode: "execute", status: "patching", updated_at: "2026-12-10T10:02:00Z" },
+      { id: "j-sec", session_id: "s-sec", instruction: "Audit", mode: "execute", status: "failed", updated_at: "2026-12-10T10:01:00Z" },
+    ];
+
+    render(
+      <AgentWorkspaceView
+        lang="th"
+        status={null}
+        activeSession={sessions[0]}
+        sessions={sessions}
+        turns={[{ index: 1, task_id: "j-ceo", timestamp: "2026-12-10T10:02:00Z", instruction: "Plan", success: false, applied: false, summary: "Working on it" }]}
+        job={jobs[0]}
+        jobs={jobs}
+        events={[]}
+        agents={[ceo, sec]}
+        hiredAgents={[]}
+        leadAgent={ceo}
+        activeAgent={ceo}
+        runMode="execute"
+        isTeamMode={true}
+        onChangeRunMode={vi.fn()}
+        onToggleTeamMode={vi.fn()}
+        onSelectAgent={vi.fn()}
+        onSendMessage={vi.fn().mockResolvedValue(undefined)}
+        onCancelJob={vi.fn().mockResolvedValue(undefined)}
+        onApplyJob={vi.fn().mockResolvedValue(undefined)}
+        onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+        onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
+        onOpenFile={vi.fn()}
+        onOpenSection={vi.fn()}
+        onOpenInspector={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText("CEO Orchestrator (กำลังทำงาน)")).toHaveAttribute("data-activity", "working");
+
+    const taskCard = screen.getByTestId("task-card");
+    expect(within(taskCard).getByLabelText("CEO Orchestrator (pill)")).not.toHaveAttribute("data-activity");
+
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "@" } });
+    expect(screen.getByLabelText("Security Auditor (มีข้อผิดพลาด)")).toHaveAttribute("data-activity", "error");
   });
 });

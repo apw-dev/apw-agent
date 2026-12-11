@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { Palette } from 'lucide-react';
 import { cn } from '../framework/primitives';
-import type { AgentAvatarConfig, AvatarExpression, AvatarShape, AvatarStyle } from '../types/workspace';
+import { formatAgentActivityLabel, type AgentActivity } from '../lib/agentActivity';
+import type { AgentAvatarConfig, AvatarExpression, AvatarShape } from '../types/workspace';
 import type { AgentProfile } from '../lib/api';
 
 export interface DolphinPreset {
@@ -230,6 +231,17 @@ function ClayDolphinSvg({
             <rect x="84.7" y="49.2" width="1.5" height="4.2" rx="0.75" transform="rotate(-4 86.3 54.2)" fill={eyeGloss} opacity="0.7" />
           </>
         )}
+        {expression === 'worried' && (
+          <>
+            <path d="M61.5 46.8 Q66.5 45 72 42" stroke={eyeDark} strokeWidth="3.6" strokeLinecap="round" />
+            <path d="M81.5 41.8 Q86.5 43.5 91 45.2" stroke={eyeDark} strokeWidth="3.6" strokeLinecap="round" />
+            <circle cx="68.5" cy="56" r="5.5" fill={eyeDark} />
+            <circle cx="66.7" cy="53.9" r="1.8" fill="#FFFFFF" />
+            <circle cx="86.5" cy="54.2" r="5" fill={eyeDark} />
+            <circle cx="84.8" cy="52.3" r="1.6" fill="#FFFFFF" />
+            <ellipse cx="78.5" cy="67.5" rx="3.6" ry="4.4" transform="rotate(-5 78.5 67.5)" fill={eyeDark} />
+          </>
+        )}
       </g>
     </svg>
   );
@@ -258,6 +270,9 @@ export function ClayShapeSvg({
   const deepShade = mixHex(color, '#090714', 0.44);
   const eyeDark = '#1C1B22';
   const eyeGloss = '#3D3B47';
+  const worriedEyeY = shape === 'cone' ? 64 : 58;
+  const worriedBrowOuterY = worriedEyeY - 11;
+  const worriedBrowInnerY = worriedEyeY - 15;
 
   return (
     <svg viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" className={cn('overflow-visible select-none', className)} aria-hidden="true">
@@ -335,6 +350,16 @@ export function ClayShapeSvg({
             <path d="M42 62 L55 62" stroke={eyeDark} strokeWidth="4.6" strokeLinecap="round" />
             <path d="M66 62 L79 62" stroke={eyeDark} strokeWidth="4.6" strokeLinecap="round" />
           </>
+        ) : expression === 'worried' ? (
+          <>
+            <path d={`M41 ${worriedBrowOuterY} Q47.5 ${worriedBrowOuterY - 1.5} 53.5 ${worriedBrowInnerY}`} stroke={eyeDark} strokeWidth="4.2" strokeLinecap="round" />
+            <path d={`M66.5 ${worriedBrowInnerY} Q72.5 ${worriedBrowOuterY - 1.5} 79 ${worriedBrowOuterY}`} stroke={eyeDark} strokeWidth="4.2" strokeLinecap="round" />
+            <circle cx="48" cy={worriedEyeY} r="5.6" fill={eyeDark} />
+            <circle cx="46.2" cy={worriedEyeY - 2} r="1.9" fill="#FFFFFF" />
+            <circle cx="72" cy={worriedEyeY} r="5.6" fill={eyeDark} />
+            <circle cx="70.2" cy={worriedEyeY - 2} r="1.9" fill="#FFFFFF" />
+            <ellipse cx="60" cy={worriedEyeY + 14} rx="4" ry="4.8" fill={eyeDark} />
+          </>
         ) : (
           <>
             <rect x={shape === 'diamond' ? 47 : 44.5} y={shape === 'cone' ? 58 : 53} width="7.2" height="15" rx="3.6" fill={eyeDark} />
@@ -348,30 +373,68 @@ export function ClayShapeSvg({
   );
 }
 
+const ACTIVITY_EXPRESSION_OVERRIDE: Partial<Record<AgentActivity, AvatarExpression>> = {
+  working: 'excited',
+  awaiting: 'wink',
+  error: 'worried',
+};
+
 export function AgentAvatar({
   avatar,
   size = 'md',
   className,
+  activity,
+  activityLabel,
 }: {
   avatar: AgentAvatarConfig;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
+  activity?: AgentActivity;
+  activityLabel?: string;
 }) {
   const sizeStyles = {
-    xs: { box: 'size-6 rounded-lg', glyph: 'size-5' },
-    sm: { box: 'size-8 rounded-xl', glyph: 'size-7' },
-    md: { box: 'size-10 rounded-xl', glyph: 'size-9' },
-    lg: { box: 'size-16 rounded-2xl', glyph: 'size-14' },
-    xl: { box: 'size-24 rounded-3xl', glyph: 'size-20' },
+    xs: { box: 'size-6 rounded-lg', glyph: 'size-5', dot: 'size-2' },
+    sm: { box: 'size-8 rounded-xl', glyph: 'size-7', dot: 'size-2.5' },
+    md: { box: 'size-10 rounded-xl', glyph: 'size-9', dot: 'size-2.5' },
+    lg: { box: 'size-16 rounded-2xl', glyph: 'size-14', dot: 'size-3.5' },
+    xl: { box: 'size-24 rounded-3xl', glyph: 'size-20', dot: 'size-4' },
   }[size];
+
+  const resolvedExpression: AvatarExpression =
+    (activity && ACTIVITY_EXPRESSION_OVERRIDE[activity]) ?? avatar.expression;
+  const resolvedLabel = activity ? activityLabel || formatAgentActivityLabel(activity) : undefined;
+  const ariaLabel = resolvedLabel ? `${avatar.name} (${resolvedLabel})` : `${avatar.name} (${avatar.expression})`;
+  const glyphClassName = cn(
+    sizeStyles.glyph,
+    activity === 'working' && 'avatar-activity-working',
+    activity === 'error' && 'avatar-activity-error'
+  );
+  const showDot = activity === 'working' || activity === 'awaiting' || activity === 'error';
+  const dotElement = showDot ? (
+    <span
+      aria-hidden="true"
+      data-testid="agent-activity-dot"
+      data-activity-dot={activity}
+      className={cn(
+        'pointer-events-none absolute -right-0.5 -bottom-0.5 rounded-full ring-2 ring-white dark:ring-[#0c0c0f]',
+        sizeStyles.dot,
+        activity === 'working' && 'bg-emerald-400 motion-safe:animate-pulse',
+        activity === 'awaiting' && 'bg-amber-400',
+        activity === 'error' && 'bg-rose-500'
+      )}
+    />
+  ) : null;
 
   if (avatar.style === 'frameless') {
     return (
       <span
-        className={cn('inline-grid shrink-0 place-items-center transition-transform duration-150', sizeStyles.box, className)}
-        aria-label={`${avatar.name} (${avatar.expression})`}
+        data-activity={activity}
+        title={resolvedLabel}
+        className={cn('inline-grid shrink-0 place-items-center transition-transform duration-150', activity && 'relative', sizeStyles.box, className)}
+        aria-label={ariaLabel}
       >
-        <ClayShapeSvg color={avatar.color} shape={avatar.shape ?? 'dolphin'} expression={avatar.expression} className={sizeStyles.glyph} />
+        <ClayShapeSvg color={avatar.color} shape={avatar.shape ?? 'dolphin'} expression={resolvedExpression} className={glyphClassName} />
+        {dotElement}
       </span>
     );
   }
@@ -384,10 +447,13 @@ export function AgentAvatar({
   return (
     <span
       style={inlineStyle}
-      className={cn('inline-grid shrink-0 place-items-center border transition-colors duration-150', sizeStyles.box, className)}
-      aria-label={`${avatar.name} (${avatar.expression})`}
+      data-activity={activity}
+      title={resolvedLabel}
+      className={cn('inline-grid shrink-0 place-items-center border transition-colors duration-150', activity && 'relative', sizeStyles.box, className)}
+      aria-label={ariaLabel}
     >
-      <ClayShapeSvg color={avatar.color} shape={avatar.shape ?? 'dolphin'} expression={avatar.expression} className={sizeStyles.glyph} />
+      <ClayShapeSvg color={avatar.color} shape={avatar.shape ?? 'dolphin'} expression={resolvedExpression} className={glyphClassName} />
+      {dotElement}
     </span>
   );
 }

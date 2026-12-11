@@ -155,7 +155,9 @@
   .dolphin-avatar-speaking,
   .dolphin-speaking-bubble,
   .dolphin-ground-shadow,
-  .dolphin-wave-bar {
+  .dolphin-wave-bar,
+  .avatar-activity-working,
+  .avatar-activity-error {
     animation: none !important;
   }
 }
@@ -227,4 +229,40 @@
   animation: dolphinShadowBreathe 3.8s ease-in-out infinite;
   will-change: transform, opacity;
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0) 72%);
+}
+
+@keyframes avatarActivityBob {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes avatarActivityShake {
+  0%, 100% {
+    transform: translateX(0px) rotate(0deg);
+  }
+  20% {
+    transform: translateX(-3px) rotate(-2deg);
+  }
+  40% {
+    transform: translateX(3px) rotate(2deg);
+  }
+  60% {
+    transform: translateX(-2px) rotate(-1deg);
+  }
+  80% {
+    transform: translateX(2px) rotate(1deg);
+  }
+}
+
+.avatar-activity-working {
+  animation: avatarActivityBob 1.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.avatar-activity-error {
+  animation: avatarActivityShake 0.42s ease-in-out 1;
 }

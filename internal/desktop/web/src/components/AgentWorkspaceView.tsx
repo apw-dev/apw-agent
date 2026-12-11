@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Button, cn } from '../framework/primitives';
 import { isPreviewStatus, isReadyStatus, type AgentProfile, type MCPCallLog, type SessionSummary, type StatusPayload, type TaskEvent, type TaskJob, type TerminalStatePayload, type TurnView } from '../lib/api';
+import { deriveAgentActivity, formatAgentActivityLabel, RUNNING_TASK_STATUSES, type AgentActivity } from '../lib/agentActivity';
 import type { LangMode, RunMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 import { MarkdownContent } from './MarkdownMessage';
@@ -39,8 +40,10 @@ export function AgentWorkspaceView({
   lang,
   status,
   activeSession,
+  sessions = [],
   turns,
   job,
+  jobs = [],
   events,
   agents,
   hiredAgents,
@@ -72,8 +75,10 @@ export function AgentWorkspaceView({
   lang: LangMode;
   status: StatusPayload | null;
   activeSession: SessionSummary | null;
+  sessions?: SessionSummary[];
   turns: TurnView[];
   job: TaskJob | null;
+  jobs?: TaskJob[];
   events: TaskEvent[];
   agents: AgentProfile[];
   hiredAgents: AgentProfile[];
@@ -136,9 +141,54 @@ export function AgentWorkspaceView({
     return out;
   }, [leadAgent, agents, hiredAgents]);
 
-  const isRunning = Boolean(
-    job && ['queued', 'analyzing', 'planning', 'patching', 'verifying', 'applying'].includes(job.status)
+  const isRunning = Boolean(job && RUNNING_TASK_STATUSES.includes((job.status || '').toLowerCase()));
+
+  const effectiveJobs = React.useMemo<TaskJob[]>(() => {
+    if (jobs.length === 0) return job ? [job] : [];
+    if (!job) return jobs;
+    let replaced = false;
+    const next = jobs.map((j) => {
+      if (j.id === job.id) {
+        replaced = true;
+        return job;
+      }
+      return j;
+    });
+    return replaced ? next : [job, ...next];
+  }, [jobs, job]);
+
+  const effectiveSessions = React.useMemo<SessionSummary[]>(() => {
+    if (sessions.length === 0) return activeSession ? [activeSession] : [];
+    if (!activeSession || sessions.some((s) => s.id === activeSession.id)) return sessions;
+    return [activeSession, ...sessions];
+  }, [sessions, activeSession]);
+
+  const activityLabels = React.useMemo<Record<AgentActivity, string>>(
+    () => ({
+      working: formatAgentActivityLabel('working', lang),
+      idle: formatAgentActivityLabel('idle', lang),
+      awaiting: formatAgentActivityLabel('awaiting', lang),
+      error: formatAgentActivityLabel('error', lang),
+    }),
+    [lang]
   );
+
+  const teamActivities = React.useMemo(() => {
+    const map = new Map<string, AgentActivity>();
+    for (const ag of allTeam) {
+      map.set(ag.id, deriveAgentActivity(ag.id, effectiveJobs, effectiveSessions, leadAgent.id));
+    }
+    return map;
+  }, [allTeam, effectiveJobs, effectiveSessions, leadAgent.id]);
+
+  const headerAgent = isTeamMode ? leadAgent : activeAgent;
+  const headerActivity = React.useMemo(
+    () => teamActivities.get(headerAgent.id) ?? deriveAgentActivity(headerAgent.id, effectiveJobs, effectiveSessions, leadAgent.id),
+    [teamActivities, headerAgent.id, effectiveJobs, effectiveSessions, leadAgent.id]
+  );
+
+  const getAgentActivity = (agentId: string): AgentActivity =>
+    teamActivities.get(agentId) ?? deriveAgentActivity(agentId, effectiveJobs, effectiveSessions, leadAgent.id);
 
   // Extract latest focus, checklist, agent messages, and hired agents from live events
   const liveInsights = React.useMemo(() => {
@@ -268,8 +318,6 @@ export function AgentWorkspaceView({
     return leadAgent;
   };
 
-  const headerAgent = isTeamMode ? leadAgent : activeAgent;
-
   const renderJobDetails = () => {
     if (!job) return null;
     const visibleFeed = showAllFeed ? liveInsights.teamFeed : liveInsights.teamFeed.slice(-10);
@@ -337,6 +385,7 @@ export function AgentWorkspaceView({
                     )}
                     {visibleFeed.map((entry) => {
                       const ag = entry.hired || findAgentMeta(entry.agentId, entry.actor);
+                      const agActivity = getAgentActivity(ag.id);
                       return (
                         <div
                           key={entry.key}
@@ -348,7 +397,13 @@ export function AgentWorkspaceView({
                           )}
                         >
                           <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                            <AgentAvatar avatar={profileToAvatarConfig(ag)} size="xs" className="mt-0.5" />
+                            <AgentAvatar
+                              avatar={profileToAvatarConfig(ag)}
+                              size="xs"
+                              className="mt-0.5"
+                              activity={agActivity}
+                              activityLabel={activityLabels[agActivity]}
+                            />
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
                                 <span className="font-semibold text-zinc-900 dark:text-white">{ag.name}</span>
@@ -570,7 +625,12 @@ export function AgentWorkspaceView({
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 px-4 py-2.5 dark:border-zinc-800/80">
         <div className="flex items-center gap-2.5 min-w-0">
-          <AgentAvatar avatar={profileToAvatarConfig(headerAgent)} size="sm" />
+          <AgentAvatar
+            avatar={profileToAvatarConfig(headerAgent)}
+            size="sm"
+            activity={headerActivity}
+            activityLabel={activityLabels[headerActivity]}
+          />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="truncate text-sm font-semibold text-zinc-900 dark:text-white">
@@ -672,7 +732,12 @@ export function AgentWorkspaceView({
         <div className="mx-auto w-full max-w-3xl min-w-0 space-y-6">
           {turns.length === 0 && !job && filteredMcpCalls.length === 0 && (
             <div className="flex flex-col items-center justify-center py-14 text-center space-y-4">
-              <AgentAvatar avatar={profileToAvatarConfig(headerAgent)} size="xl" />
+              <AgentAvatar
+                avatar={profileToAvatarConfig(headerAgent)}
+                size="xl"
+                activity={headerActivity}
+                activityLabel={activityLabels[headerActivity]}
+              />
               <div className="space-y-2 max-w-lg">
                 <h2 className="text-lg font-semibold text-zinc-900 dark:text-white">
                   {tr('Hi! How can your AI team help today?', 'สวัสดีครับ วันนี้อยากให้ทีมผู้ช่วย AI ช่วยเรื่องอะไรดี?')}
@@ -843,20 +908,28 @@ export function AgentWorkspaceView({
         <div className="relative mx-auto max-w-3xl">
           {showMentionMenu && (
             <div className="absolute bottom-full left-0 mb-2 w-72 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-2xl dark:border-zinc-800 dark:bg-[#14151b]">
-              {allTeam.map((ag) => (
-                <button
-                  key={ag.id}
-                  type="button"
-                  onClick={() => insertMention(ag)}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <AgentAvatar avatar={profileToAvatarConfig(ag)} size="xs" />
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold text-zinc-900 dark:text-white">@{ag.name}</p>
-                    <p className="truncate text-[10.5px] text-zinc-500">{ag.role || ag.provider || 'Agent'}</p>
-                  </div>
-                </button>
-              ))}
+              {allTeam.map((ag) => {
+                const agActivity = getAgentActivity(ag.id);
+                return (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    onClick={() => insertMention(ag)}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <AgentAvatar
+                      avatar={profileToAvatarConfig(ag)}
+                      size="xs"
+                      activity={agActivity}
+                      activityLabel={activityLabels[agActivity]}
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-zinc-900 dark:text-white">@{ag.name}</p>
+                      <p className="truncate text-[10.5px] text-zinc-500">{ag.role || ag.provider || 'Agent'}</p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
 

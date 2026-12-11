@@ -18,7 +18,8 @@ export type AvatarExpression =
   | 'excited'
   | 'sleepy'
   | 'wink'
-  | 'sparkle';
+  | 'sparkle'
+  | 'worried';
 
 export type AvatarStyle = 'frameless' | 'soft' | 'dark';
 
