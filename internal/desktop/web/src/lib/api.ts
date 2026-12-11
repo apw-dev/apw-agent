@@ -1,5 +1,5 @@
 export interface StatusPayload {
-  version: string;
+  version?: string;
   brain1_name: string;
   brain1_model?: string;
   brain1_state: string;

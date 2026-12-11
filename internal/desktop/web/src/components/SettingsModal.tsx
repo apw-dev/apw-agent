@@ -24,6 +24,7 @@ export function SettingsModal({
   initialTab,
   lang,
   theme,
+  version,
   status,
   models,
   providers,
@@ -45,6 +46,7 @@ export function SettingsModal({
   initialTab: SettingsTabId;
   lang: LangMode;
   theme: ThemeMode;
+  version?: string;
   status: StatusPayload | null;
   models: ModelsPayload | null;
   providers: ProvidersPayload | null;
@@ -63,6 +65,17 @@ export function SettingsModal({
   onInitInstructions: () => Promise<void>;
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
+  const rawVersion = (version ?? status?.version ?? '').trim();
+  const versionBadge = !rawVersion
+    ? ''
+    : rawVersion.toLowerCase() === 'dev'
+      ? tr('dev build', 'รุ่นพัฒนา')
+      : /^v/i.test(rawVersion)
+        ? rawVersion
+        : `v${rawVersion}`;
+  const versionLabel = versionBadge
+    ? tr(`APW version ${versionBadge}`, `เวอร์ชัน APW ${versionBadge}`)
+    : '';
   const [tab, setTab] = React.useState<SettingsTabId>(initialTab);
   const [leadProvider, setLeadProvider] = React.useState(models?.lead_provider || models?.architect || '');
   const [approval, setApproval] = React.useState(models?.approval || 'ask');
@@ -183,6 +196,16 @@ export function SettingsModal({
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               {tr('APW Settings', 'ตั้งค่า APW')}
             </h2>
+            {versionBadge && (
+              <span
+                data-testid="settings-version-badge"
+                title={versionLabel}
+                aria-label={versionLabel}
+                className="select-text rounded-full border border-zinc-200 bg-zinc-100 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
+              >
+                {versionBadge}
+              </span>
+            )}
           </div>
           <button
             type="button"

@@ -27,8 +27,10 @@ interface SessionDetailView {
 }
 import {
   getNativeShellState,
+  inDesktopShell,
   openExternalURL,
   openWorkspaceDir,
+  subscribeNativeEvent,
   type ProjectFolderView,
 } from './lib/shell';
 import type { LangMode, RunMode, ThemeMode, WorkspaceSection } from './types/workspace';
@@ -292,6 +294,18 @@ export default function App() {
     setActiveSessionId(id);
   }, []);
 
+  const applyMcpStatus = React.useCallback((next: MCPStatusPayload | null | undefined) => {
+    if (!next || unmountedRef.current) return;
+    try {
+      const serialized = JSON.stringify(next);
+      if (serialized === lastMcpJsonRef.current) return;
+      lastMcpJsonRef.current = serialized;
+    } catch {
+      // ignore serialization failure and still update state
+    }
+    setMcpStatus(next);
+  }, []);
+
   React.useEffect(() => {
     activeSessionIdRef.current = activeSessionId;
   }, [activeSessionId]);
@@ -433,7 +447,7 @@ export default function App() {
       setRepoFiles(extractFilePaths(filesRes.data.files));
     }
     if (termRes.ok && termRes.data) setTerminalState(termRes.data);
-    if (mcpRes.ok && mcpRes.data) setMcpStatus(mcpRes.data);
+    if (mcpRes.ok && mcpRes.data) applyMcpStatus(mcpRes.data);
     if (shell?.projects) setProjects(shell.projects);
 
     // Load latest task list so switching sessions always binds the matching job/diff/events
@@ -589,22 +603,39 @@ export default function App() {
   }, [anyJobRunning]);
 
   React.useEffect(() => {
+    const unsub = subscribeNativeEvent<MCPStatusPayload>('apw:mcp', (payload) => {
+      applyMcpStatus(payload);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [applyMcpStatus]);
+
+  React.useEffect(() => {
     if (!mcpStatus?.running) return;
     let cancelled = false;
     let controller: AbortController | null = null;
     let reconnectTimer: number | null = null;
+    let sseStreaming = false;
+    // Wails AssetServer buffers responses without http.Flusher, so /api/mcp/stream returns 500 there.
+    let sseUnsupported = inDesktopShell();
 
     const connectSSE = async () => {
-      if (cancelled) return;
+      if (cancelled || sseUnsupported) return;
       controller = new AbortController();
       try {
         const res = await apiFetch('/api/mcp/stream', {
           headers: { Accept: 'text/event-stream' },
           signal: controller.signal,
         });
+        if (res.status === 500 || res.status === 501) {
+          sseUnsupported = true;
+          return;
+        }
         if (!res.ok || !res.body) {
           throw new Error(`SSE HTTP ${res.status}`);
         }
+        sseStreaming = true;
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -622,10 +653,9 @@ export default function App() {
             if (!dataLines.length) continue;
             const rawFrame = dataLines.join('\n');
             if (rawFrame === lastMcpJsonRef.current) continue;
-            lastMcpJsonRef.current = rawFrame;
             try {
               const parsed = JSON.parse(rawFrame) as MCPStatusPayload;
-              if (!cancelled && parsed) setMcpStatus(parsed);
+              if (!cancelled && parsed) applyMcpStatus(parsed);
             } catch {
               // ignore malformed keepalive/partial frame
             }
@@ -633,19 +663,32 @@ export default function App() {
         }
       } catch {
         // stream closed or test env without ReadableStream — fall back silently
+      } finally {
+        sseStreaming = false;
       }
-      if (!cancelled) {
+      if (!cancelled && !sseUnsupported) {
         reconnectTimer = window.setTimeout(() => void connectSSE(), 2000);
       }
     };
 
     void connectSSE();
 
-    // Lightweight approvals & fallback sync while MCP is active
-    const pollApprovals = async () => {
-      if (!cancelled) await fetchLatestApprovals();
+    // Lightweight approvals & MCP fallback sync (handles Wails desktop shell and SSE gaps)
+    const pollSync = async () => {
+      if (cancelled) return;
+      if (sseStreaming) {
+        await fetchLatestApprovals();
+        return;
+      }
+      const [, mcpRes] = await Promise.all([
+        fetchLatestApprovals(),
+        getAPI<MCPStatusPayload>('/api/mcp'),
+      ]);
+      if (!cancelled && mcpRes.ok && mcpRes.data) {
+        applyMcpStatus(mcpRes.data);
+      }
     };
-    const timer = window.setInterval(() => void pollApprovals(), 2500);
+    const timer = window.setInterval(() => void pollSync(), 2000);
 
     return () => {
       cancelled = true;
@@ -653,7 +696,7 @@ export default function App() {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       window.clearInterval(timer);
     };
-  }, [mcpStatus?.running, fetchLatestApprovals]);
+  }, [mcpStatus?.running, fetchLatestApprovals, applyMcpStatus]);
 
   React.useEffect(() => {
     if (!activeJob?.id || !status?.trusted) return;
@@ -1320,6 +1363,7 @@ export default function App() {
         initialTab={settingsTab}
         lang={lang}
         theme={theme}
+        version={status?.version}
         status={status}
         models={models}
         providers={providers}
