@@ -5,6 +5,7 @@ import { AgentAvatar, EXPRESSION_OPTIONS, profileToAvatarConfig } from "./compon
 import { AgentWorkspaceView } from "./components/AgentWorkspaceView";
 import { MarkdownContent } from "./components/MarkdownMessage";
 import { McpServerView } from "./components/McpServerView";
+import { NewAgentView } from "./components/NewAgentView";
 import { ReviewPanel } from "./components/ReviewPanel";
 import { MCP_TURN_WINDOW_MS, McpConversationTurnCard, McpGroupedTurnCard, groupMcpCallsIntoTurns } from "./components/RichAgentTraceCard";
 import { WorkflowGraphView } from "./components/WorkflowGraphView";
@@ -2453,6 +2454,178 @@ describe("APW Desktop", () => {
         expect(screen.getByTestId("composer-input")).toBeInTheDocument();
       });
     } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("loads user agent templates after built-in presets, fills form on click, saves template without creating agent, and confirms delete", async () => {
+    let storeTemplates = [
+      {
+        id: "sec-tpl",
+        name: "Sec Reviewer",
+        role: "Security Lead",
+        tier: "lead",
+        capabilities: ["audit", "review"],
+        provider: "openai-gpt",
+        system_prompt: "Audit every auth path carefully.",
+        avatar: "diamond",
+        expression: "sparkle",
+        color: "#A855F7",
+      },
+      {
+        id: "portable-tpl",
+        name: "Portable Bot",
+        role: "Cross-Workspace Helper",
+        tier: "specialist",
+        capabilities: ["code"],
+        provider: "missing-provider",
+        system_prompt: "Use another workspace provider.",
+        avatar: "blob",
+        expression: "wink",
+        color: "#3DC7B0",
+      },
+    ];
+    const postedPayloads: Array<Record<string, any>> = [];
+    const onSave = vi.fn().mockResolvedValue({ ok: true, message: "" });
+    const confirmSpy = vi.spyOn(window, "confirm");
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/agent-templates" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ templates: storeTemplates }), { status: 200 });
+      }
+      if (url === "/api/agent-templates" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body || "{}"));
+        postedPayloads.push(body);
+        if (body.action === "save") {
+          const t = body.template;
+          const id = t.id || t.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+          const saved = { ...t, id };
+          const idx = storeTemplates.findIndex((item) => item.id === id);
+          if (idx >= 0) {
+            storeTemplates = storeTemplates.map((item, i) => (i === idx ? saved : item));
+          } else {
+            storeTemplates = [...storeTemplates, saved];
+          }
+          return new Response(JSON.stringify({ templates: storeTemplates, template: saved }), { status: 200 });
+        }
+        if (body.action === "delete") {
+          storeTemplates = storeTemplates.filter((item) => item.id !== body.id);
+          return new Response(JSON.stringify({ templates: storeTemplates }), { status: 200 });
+        }
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(
+        <NewAgentView
+          lang="en"
+          providers={[
+            { key: "openai-gpt", type: "openai", model: "gpt-4.1" },
+            { key: "fast-local", type: "local", model: "qwen" },
+          ]}
+          defaultProvider="fast-local"
+          hasCEO={true}
+          onSave={onSave}
+          onBootstrapCEO={vi.fn().mockResolvedValue({ ok: true, message: "" })}
+          onCancel={vi.fn()}
+        />
+      );
+
+      // User templates appear after the 3 built-in presets
+      const chips = await screen.findAllByTestId("user-template-chip");
+      expect(chips).toHaveLength(2);
+      expect(chips[0]).toHaveTextContent("Sec Reviewer");
+      expect(chips[1]).toHaveTextContent("Portable Bot");
+
+      const lastBuiltinPreset = screen.getByRole("button", { name: /Preset: Quality Auditor/i });
+      expect(lastBuiltinPreset.compareDocumentPosition(chips[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      // Clicking a user template fills form fields including avatar/expression/color
+      fireEvent.click(chips[0]);
+      expect(screen.getByLabelText("Agent Name")).toHaveValue("Sec Reviewer");
+      expect(screen.getByLabelText("Specialty / Title")).toHaveValue("Security Lead");
+      expect(screen.getByLabelText("Role Tier")).toHaveValue("lead");
+      expect(screen.getByLabelText("Capabilities (comma separated)")).toHaveValue("audit, review");
+      expect(screen.getByLabelText("Model / Provider")).toHaveValue("openai-gpt");
+      expect(screen.getByLabelText("System Prompt & Instructions")).toHaveValue("Audit every auth path carefully.");
+      expect(screen.getByLabelText("Sec Reviewer (sparkle)")).toBeInTheDocument();
+      expect(screen.queryByTestId("template-provider-note")).not.toBeInTheDocument();
+
+      // Clicking a template whose provider is unavailable leaves defaultProvider and shows note
+      fireEvent.click(chips[1]);
+      expect(screen.getByLabelText("Agent Name")).toHaveValue("Portable Bot");
+      expect(screen.getByLabelText("Model / Provider")).toHaveValue("fast-local");
+      expect(screen.getByTestId("template-provider-note")).toHaveTextContent("missing-provider");
+
+      // Saving as template posts to /api/agent-templates without calling onSave
+      fireEvent.change(screen.getByLabelText("Agent Name"), { target: { value: "Go Architect" } });
+      fireEvent.change(screen.getByLabelText("Specialty / Title"), { target: { value: "Systems Designer" } });
+      fireEvent.change(screen.getByLabelText("Role Tier"), { target: { value: "ceo" } });
+      fireEvent.change(screen.getByLabelText("Capabilities (comma separated)"), { target: { value: "plan, review" } });
+      fireEvent.change(screen.getByLabelText("Model / Provider"), { target: { value: "openai-gpt" } });
+      fireEvent.change(screen.getByLabelText("System Prompt & Instructions"), { target: { value: "Keep diffs minimal." } });
+
+      fireEvent.click(screen.getByTestId("save-as-template-btn"));
+      await waitFor(() => {
+        expect(postedPayloads).toHaveLength(1);
+        expect(screen.getAllByTestId("user-template-chip")).toHaveLength(3);
+      });
+      expect(onSave).not.toHaveBeenCalled();
+      expect(postedPayloads[0]).toEqual({
+        action: "save",
+        template: {
+          name: "Go Architect",
+          role: "Systems Designer",
+          tier: "ceo",
+          capabilities: ["plan", "review"],
+          provider: "openai-gpt",
+          system_prompt: "Keep diffs minimal.",
+          avatar: "blob",
+          expression: "wink",
+          color: "#3DC7B0",
+        },
+      });
+      expect(screen.getByTestId("template-status-msg")).toHaveTextContent('Saved template "Go Architect".');
+
+      // Saving again with the same name upserts using its existing id
+      fireEvent.change(screen.getByLabelText("Specialty / Title"), { target: { value: "Principal Architect" } });
+      fireEvent.click(screen.getByTestId("save-as-template-btn"));
+      await waitFor(() => {
+        expect(postedPayloads).toHaveLength(2);
+      });
+      expect(postedPayloads[1].template.id).toBe("go-architect");
+      expect(postedPayloads[1].template.role).toBe("Principal Architect");
+      expect(screen.getAllByTestId("user-template-chip")).toHaveLength(3);
+      expect(onSave).not.toHaveBeenCalled();
+
+      // Cancelling delete confirmation does not post delete
+      confirmSpy.mockReturnValueOnce(false);
+      const deleteButtons = screen.getAllByTestId("user-template-delete");
+      fireEvent.click(deleteButtons[0]);
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(postedPayloads).toHaveLength(2);
+
+      // Confirming delete calls delete endpoint and removes chip without filling form
+      confirmSpy.mockReturnValueOnce(true);
+      fireEvent.click(screen.getAllByTestId("user-template-delete")[0]);
+      await waitFor(() => {
+        expect(postedPayloads).toHaveLength(3);
+        expect(screen.getAllByTestId("user-template-chip")).toHaveLength(2);
+      });
+      expect(postedPayloads[2]).toEqual({ action: "delete", id: "sec-tpl" });
+      expect(screen.getByLabelText("Agent Name")).toHaveValue("Go Architect");
+
+      // Only "Create & Add to Team" calls onSave
+      fireEvent.click(screen.getByRole("button", { name: /Create & Add to Team/i }));
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      confirmSpy.mockRestore();
       cleanup();
       vi.unstubAllGlobals();
     }

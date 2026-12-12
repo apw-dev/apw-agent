@@ -51,6 +51,7 @@ function renderSettingsModal(overrides: Partial<React.ComponentProps<typeof Sett
       onSetLang={vi.fn()}
       onSaveModels={vi.fn().mockResolvedValue({ ok: true, message: "" })}
       onSetLeadAgent={vi.fn().mockResolvedValue(undefined)}
+      onUseBuiltinCEO={vi.fn().mockResolvedValue(undefined)}
       onBootstrapCEO={vi.fn().mockResolvedValue(undefined)}
       onRefreshProviders={vi.fn().mockResolvedValue(undefined)}
       onSaveProvider={vi.fn().mockResolvedValue({ ok: true, message: "" })}
@@ -144,6 +145,7 @@ describe("SettingsModal version badge", () => {
       onSetLang: vi.fn(),
       onSaveModels: vi.fn().mockResolvedValue({ ok: true, message: "" }),
       onSetLeadAgent: vi.fn().mockResolvedValue(undefined),
+      onUseBuiltinCEO: vi.fn().mockResolvedValue(undefined),
       onBootstrapCEO: vi.fn().mockResolvedValue(undefined),
       onRefreshProviders: vi.fn().mockResolvedValue(undefined),
       onSaveProvider: vi.fn().mockResolvedValue({ ok: true, message: "" }),
@@ -174,8 +176,9 @@ describe("SettingsModal version badge", () => {
 });
 
 describe("SettingsModal CEO tab", () => {
-  it("hides non-lead agents until ceo-show-all-agents is clicked", () => {
+  it("shows built-in CEO card first and displays all agents without any toggle", () => {
     const onSetLeadAgent = vi.fn().mockResolvedValue(undefined);
+    const onUseBuiltinCEO = vi.fn().mockResolvedValue(undefined);
     try {
       renderSettingsModal({
         lang: "en",
@@ -195,50 +198,184 @@ describe("SettingsModal CEO tab", () => {
           providers: [{ key: "openai-gpt", type: "openai", model: "gpt-4.1" }],
         },
         onSetLeadAgent,
+        onUseBuiltinCEO,
       });
+
+      expect(screen.queryByTestId("ceo-show-all-agents")).not.toBeInTheDocument();
+
+      const builtinCard = screen.getByTestId("ceo-builtin-card");
+      const ceoCard = screen.getByTestId("ceo-agent-card-ceo");
+      expect(builtinCard).toHaveTextContent("Built-in CEO Orchestrator");
+      expect(builtinCard).toHaveTextContent("Uses the primary CEO model below");
+      expect(builtinCard).not.toHaveClass("bg-amber-500/10");
+      expect(builtinCard).toHaveAttribute("aria-pressed", "false");
+      expect(ceoCard).toHaveClass("bg-amber-500/10");
+      expect(builtinCard.compareDocumentPosition(ceoCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
       expect(screen.getByText("CEO Orchestrator")).toBeInTheDocument();
       expect(screen.getByText("Team Lead")).toBeInTheDocument();
-      expect(screen.queryByText("Security Auditor")).not.toBeInTheDocument();
-      expect(screen.queryByText("QA Engineer")).not.toBeInTheDocument();
-
-      const toggleBtn = screen.getByTestId("ceo-show-all-agents");
-      expect(toggleBtn).toHaveTextContent("Pick from other agents…");
-      fireEvent.click(toggleBtn);
-
       expect(screen.getByText("Security Auditor")).toBeInTheDocument();
       expect(screen.getByText("QA Engineer")).toBeInTheDocument();
+
       fireEvent.click(screen.getByText("Security Auditor"));
       expect(onSetLeadAgent).toHaveBeenCalledWith("sec");
+
+      fireEvent.click(builtinCard);
+      expect(onUseBuiltinCEO).toHaveBeenCalledTimes(1);
     } finally {
       cleanup();
     }
   });
 
-  it("shows built-in fallback text and hides non-lead agents until ceo-show-all-agents is clicked when no CEO candidates exist", () => {
+  it("selects built-in CEO card when no agent is lead, keeps model select enabled, and saves lead_provider", async () => {
+    const onUseBuiltinCEO = vi.fn().mockResolvedValue(undefined);
+    const onSaveModels = vi.fn().mockResolvedValue({ ok: true, message: "" });
+    const baseProps = {
+      models: {
+        lead_agent_id: "",
+        lead_provider: "openai-gpt",
+        architect: "openai-gpt",
+        reflex: "openai-gpt",
+        approval: "ask",
+        sandbox_mode: "off",
+        providers: [{ key: "openai-gpt", type: "openai", model: "gpt-4.1" }],
+      },
+      agents: [{ id: "sec", name: "Security Auditor", tier: "specialist" }],
+      onUseBuiltinCEO,
+      onSaveModels,
+    };
+
     try {
-      renderSettingsModal({
-        lang: "th",
-        models: {
-          lead_agent_id: "",
+      const { rerender } = renderSettingsModal({ lang: "th", ...baseProps });
+
+      expect(screen.queryByTestId("ceo-show-all-agents")).not.toBeInTheDocument();
+      const builtinCard = screen.getByTestId("ceo-builtin-card");
+      expect(builtinCard).toHaveClass("border-amber-500/50", "bg-amber-500/10");
+      expect(builtinCard).toHaveAttribute("aria-pressed", "true");
+      expect(builtinCard).toHaveTextContent("CEO ของระบบ (CEO Orchestrator)");
+      expect(builtinCard).toHaveTextContent("ใช้โมเดลหลักของ CEO ด้านล่าง");
+      expect(screen.getByText("Security Auditor")).toBeInTheDocument();
+      expect(screen.getByLabelText("โมเดลหลักของ CEO")).toBeEnabled();
+
+      rerender(
+        <SettingsModal
+          open={true}
+          initialTab="ceo"
+          lang="en"
+          theme="dark"
+          status={null}
+          providers={null}
+          onClose={vi.fn()}
+          onSetTheme={vi.fn()}
+          onSetLang={vi.fn()}
+          onSetLeadAgent={vi.fn().mockResolvedValue(undefined)}
+          onBootstrapCEO={vi.fn().mockResolvedValue(undefined)}
+          onRefreshProviders={vi.fn().mockResolvedValue(undefined)}
+          onSaveProvider={vi.fn().mockResolvedValue({ ok: true, message: "" })}
+          onDeleteProvider={vi.fn().mockResolvedValue({ ok: true, message: "" })}
+          onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+          onInitInstructions={vi.fn().mockResolvedValue(undefined)}
+          {...baseProps}
+        />
+      );
+
+      expect(screen.getByTestId("ceo-builtin-card")).toHaveTextContent("Built-in CEO Orchestrator");
+      expect(screen.getByTestId("ceo-builtin-card")).toHaveTextContent("Uses the primary CEO model below");
+      expect(screen.getByLabelText("Primary CEO Model")).toBeEnabled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Save Orchestrator Policy" }));
+      await waitFor(() => {
+        expect(onSaveModels).toHaveBeenLastCalledWith({
           lead_provider: "openai-gpt",
-          architect: "openai-gpt",
-          reflex: "openai-gpt",
           approval: "ask",
           sandbox_mode: "off",
-          providers: [{ key: "openai-gpt", type: "openai", model: "gpt-4.1" }],
-        },
-        agents: [{ id: "sec", name: "Security Auditor", tier: "specialist" }],
+        });
       });
 
-      expect(screen.getByText(/ระบบใช้ CEO Orchestrator อัตโนมัติ/)).toBeInTheDocument();
-      expect(screen.queryByText("Security Auditor")).not.toBeInTheDocument();
-      const thToggle = screen.getByTestId("ceo-show-all-agents");
-      expect(thToggle).toHaveTextContent("เลือกจาก agent อื่น…");
-      fireEvent.click(thToggle);
-      expect(screen.getByText("Security Auditor")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("ceo-builtin-card"));
+      expect(onUseBuiltinCEO).toHaveBeenCalledTimes(1);
     } finally {
       cleanup();
+    }
+  });
+
+  it("wires App onUseBuiltinCEO to POST /api/agents clear_lead and refreshes models", async () => {
+    let leadId = "sec";
+    let currentAgents = [{ id: "sec", name: "Security Auditor", is_lead: true, tier: "ceo", provider: "openai-gpt" }];
+    const postedBodies: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(
+          JSON.stringify({
+            lead_agent_id: leadId,
+            lead_provider: "openai-gpt",
+            architect: "openai-gpt",
+            reflex: "openai-gpt",
+            approval: "ask",
+            sandbox_mode: "off",
+            providers: [{ key: "openai-gpt", type: "openai", model: "gpt-4.1" }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/agents") && init?.method === "POST") {
+        const bodyStr = String(init.body || "");
+        postedBodies.push(bodyStr);
+        const parsed = JSON.parse(bodyStr);
+        if (parsed.action === "clear_lead") {
+          leadId = "";
+          currentAgents = [{ id: "sec", name: "Security Auditor", is_lead: false, tier: "specialist", provider: "openai-gpt" }];
+        }
+        return new Response(JSON.stringify({ agents: currentAgents, lead_agent_id: leadId }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: currentAgents, lead_agent_id: leadId }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/providers")) {
+        return new Response(JSON.stringify({ providers: [], connections: [] }), { status: 200 });
+      }
+      if (url.endsWith("/v1/tasks")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      const settingsBtn = await screen.findByRole("button", { name: /^(ตั้งค่า|Settings)$/i });
+      fireEvent.click(settingsBtn);
+
+      const builtinCard = await screen.findByTestId("ceo-builtin-card");
+      await waitFor(() => {
+        expect(screen.getByTestId("ceo-agent-card-sec")).toBeInTheDocument();
+        expect(builtinCard).toHaveAttribute("aria-pressed", "false");
+      });
+
+      fireEvent.click(builtinCard);
+      await waitFor(() => {
+        expect(postedBodies).toContain(JSON.stringify({ action: "clear_lead" }));
+        expect(screen.getByTestId("ceo-builtin-card")).toHaveAttribute("aria-pressed", "true");
+        expect(screen.getByTestId("ceo-builtin-card")).toHaveClass("bg-amber-500/10");
+        expect(screen.getByTestId("ceo-agent-card-sec")).not.toHaveClass("bg-amber-500/10");
+      });
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
     }
   });
 

@@ -3,6 +3,7 @@ package desktop
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -201,6 +202,28 @@ func (s *Server) handleManageAgents(w http.ResponseWriter, r *http.Request) {
 			"lead_agent_id": id,
 		})
 
+	case "clear_lead":
+		for i := range merged {
+			merged[i].IsLead = false
+			tier := strings.ToLower(strings.TrimSpace(merged[i].Tier))
+			if tier == "ceo" || tier == "lead" {
+				merged[i].Tier = "specialist"
+			}
+		}
+		if err := config.SaveGlobalAgents(merged); err != nil {
+			writeError(w, http.StatusInternalServerError, "config_error", err.Error())
+			return
+		}
+		cfg.LeadAgentID = ""
+		if err := cfg.Save(cfgFile); err != nil {
+			writeError(w, http.StatusInternalServerError, "config_error", err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{
+			"agents":        merged,
+			"lead_agent_id": "",
+		})
+
 	case "bootstrap_ceo":
 		primary := cfg.EffectiveLeadProvider()
 		ceo := config.DefaultCEOTemplate(primary)
@@ -330,11 +353,19 @@ func (s *Server) handleManageAgents(w http.ResponseWriter, r *http.Request) {
 		})
 
 	default:
-		writeError(w, http.StatusBadRequest, "invalid_action", "action must be save, set_lead, bootstrap_ceo, or delete")
+		writeError(w, http.StatusBadRequest, "invalid_action", "action must be save, set_lead, clear_lead, bootstrap_ceo, or delete")
 	}
 }
 
 func generateAgentID(name string, existing []config.AgentProfile) string {
+	used := make(map[string]bool, len(existing))
+	for _, ag := range existing {
+		used[ag.ID] = true
+	}
+	return generateSlugID(name, used, "agent-", "architect", "reflex")
+}
+
+func generateSlugID(name string, used map[string]bool, fallbackPrefix string, reserved ...string) string {
 	var b strings.Builder
 	lastDash := false
 	for _, r := range strings.ToLower(name) {
@@ -348,32 +379,31 @@ func generateAgentID(name string, existing []config.AgentProfile) string {
 		}
 	}
 	base := strings.Trim(b.String(), "-_")
-	if base == "" || base == "architect" || base == "reflex" {
+	isReserved := false
+	for _, res := range reserved {
+		if base == res {
+			isReserved = true
+			break
+		}
+	}
+	if base == "" || isReserved {
 		var rnd [3]byte
 		_, _ = rand.Read(rnd[:])
-		base = "agent-" + hex.EncodeToString(rnd[:])
+		base = fallbackPrefix + hex.EncodeToString(rnd[:])
 	}
 	if len(base) > 40 {
-		base = base[:40]
-	}
-	used := make(map[string]bool, len(existing))
-	for _, ag := range existing {
-		used[ag.ID] = true
+		base = strings.TrimRight(base[:40], "-_")
 	}
 	if !used[base] {
 		return base
 	}
 	for i := 2; i < 100; i++ {
-		cand := base + "-" + strings.Repeat("x", 0)
-		cand = cand + string(rune('0'+i/10)) + string(rune('0'+i%10))
-		if i < 10 {
-			cand = base + "-" + string(rune('0'+i))
-		}
+		cand := fmt.Sprintf("%s-%d", base, i)
 		if !used[cand] {
 			return cand
 		}
 	}
 	var rnd [4]byte
 	_, _ = rand.Read(rnd[:])
-	return "agent-" + hex.EncodeToString(rnd[:])
+	return fallbackPrefix + hex.EncodeToString(rnd[:])
 }

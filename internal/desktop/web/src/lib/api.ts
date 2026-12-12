@@ -96,6 +96,25 @@ export interface AgentsPayload {
   lead_agent_id?: string;
 }
 
+export interface AgentTemplate {
+  id: string;
+  name: string;
+  role?: string;
+  tier?: "ceo" | "lead" | "specialist" | string;
+  capabilities?: string[];
+  provider?: string;
+  system_prompt?: string;
+  avatar?: string;
+  expression?: string;
+  color?: string;
+  created_at?: string;
+}
+
+export interface AgentTemplatesPayload {
+  templates: AgentTemplate[];
+  template?: AgentTemplate;
+}
+
 export interface SessionSummary {
   id: string;
   updated_at: string;
@@ -833,6 +852,30 @@ export async function fetchMcpThread(id: string): Promise<ApiResult<MCPThreadDet
 
 export async function newMcpThread(agentId: string): Promise<ApiResult<MCPNewThreadResponse>> {
   return postAPI<MCPNewThreadResponse>("/api/mcp", { action: "new_thread", agent_id: agentId });
+}
+
+export async function clearLeadAgent(): Promise<ApiResult<AgentsPayload>> {
+  return postAPI<AgentsPayload>("/api/agents", { action: "clear_lead" });
+}
+
+export async function fetchAgentTemplates(): Promise<ApiResult<AgentTemplatesPayload>> {
+  return getAPI<AgentTemplatesPayload>("/api/agent-templates");
+}
+
+export async function saveAgentTemplate(
+  template: Partial<AgentTemplate> & { name: string }
+): Promise<ApiResult<AgentTemplatesPayload>> {
+  return postAPI<AgentTemplatesPayload>("/api/agent-templates", {
+    action: "save",
+    template,
+  });
+}
+
+export async function deleteAgentTemplate(id: string): Promise<ApiResult<AgentTemplatesPayload>> {
+  return postAPI<AgentTemplatesPayload>("/api/agent-templates", {
+    action: "delete",
+    id,
+  });
 }
 
 export function isReadyStatus(status?: string): boolean {

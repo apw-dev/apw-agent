@@ -35,6 +35,7 @@ export function SettingsModal({
   onSetLang,
   onSaveModels,
   onSetLeadAgent,
+  onUseBuiltinCEO,
   onBootstrapCEO,
   onRefreshProviders,
   onClearAutoProviders,
@@ -57,6 +58,7 @@ export function SettingsModal({
   onSetLang: (l: LangMode) => void;
   onSaveModels: (patch: { lead_agent_id?: string; lead_provider?: string; approval?: string; sandbox_mode?: string }) => Promise<{ ok: boolean; message: string }>;
   onSetLeadAgent: (id: string) => Promise<void>;
+  onUseBuiltinCEO?: () => Promise<void>;
   onBootstrapCEO: () => Promise<void>;
   onRefreshProviders: () => Promise<void>;
   onClearAutoProviders?: () => Promise<void>;
@@ -78,29 +80,6 @@ export function SettingsModal({
     ? tr(`APW version ${versionBadge}`, `เวอร์ชัน APW ${versionBadge}`)
     : '';
   const [tab, setTab] = React.useState<SettingsTabId>(initialTab);
-  const [showAllAgents, setShowAllAgents] = React.useState(false);
-
-  const isCeoCandidate = React.useCallback(
-    (ag: AgentProfile) => {
-      const tier = (ag.tier || '').trim().toLowerCase();
-      return (
-        Boolean(ag.is_lead) ||
-        tier === 'ceo' ||
-        tier === 'lead' ||
-        (Boolean(models?.lead_agent_id) && ag.id === models?.lead_agent_id)
-      );
-    },
-    [models?.lead_agent_id]
-  );
-
-  const ceoCandidates = React.useMemo(
-    () => agents.filter(isCeoCandidate),
-    [agents, isCeoCandidate]
-  );
-  const otherAgents = React.useMemo(
-    () => agents.filter((ag) => !isCeoCandidate(ag)),
-    [agents, isCeoCandidate]
-  );
 
   // Mirror backend EffectiveLeadAgent: explicit lead_agent_id first, then first lead/ceo/lead-tier agent.
   const effectiveLeadAgent = React.useMemo<AgentProfile | undefined>(() => {
@@ -192,9 +171,6 @@ export function SettingsModal({
 
   React.useEffect(() => {
     setTab(initialTab);
-    if (!open) {
-      setShowAllAgents(false);
-    }
   }, [initialTab, open]);
 
   React.useEffect(() => {
@@ -363,35 +339,44 @@ export function SettingsModal({
                   <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
                     {tr('Active CEO / Lead Agent', 'เลือก Agent ที่เป็นหัวหน้าทีม (CEO)')}
                   </p>
-                  {ceoCandidates.length === 0 ? (
-                    <p className="text-xs text-zinc-500">
-                      {tr('No custom agents yet — system uses built-in CEO Orchestrator.', 'ยังไม่มีรายการ Agent — ระบบใช้ CEO Orchestrator อัตโนมัติ')}
-                    </p>
-                  ) : (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {ceoCandidates.map(renderAgentCard)}
-                    </div>
-                  )}
-                  {otherAgents.length > 0 && (
-                    <div className="space-y-2 pt-1">
-                      <button
-                        type="button"
-                        data-testid="ceo-show-all-agents"
-                        aria-expanded={showAllAgents}
-                        onClick={() => setShowAllAgents((v) => !v)}
-                        className="text-[11px] font-medium text-sky-500 hover:text-sky-400"
-                      >
-                        {showAllAgents
-                          ? tr('Hide other agents', 'ซ่อน agent อื่น')
-                          : tr('Pick from other agents…', 'เลือกจาก agent อื่น…')}
-                      </button>
-                      {showAllAgents && (
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {otherAgents.map(renderAgentCard)}
-                        </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      data-testid="ceo-builtin-card"
+                      aria-pressed={!effectiveLeadAgent}
+                      onClick={() => void onUseBuiltinCEO?.()}
+                      className={cn(
+                        'flex items-center gap-3 rounded-xl border p-2.5 text-left transition-colors',
+                        !effectiveLeadAgent
+                          ? 'border-amber-500/50 bg-amber-500/10'
+                          : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900'
                       )}
-                    </div>
-                  )}
+                    >
+                      <AgentAvatar
+                        avatar={profileToAvatarConfig({
+                          id: 'ceo',
+                          name: 'CEO Orchestrator',
+                          is_lead: true,
+                          avatar: 'dolphin',
+                          expression: 'pill',
+                          color: '#5EB2F7',
+                        })}
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
+                            {tr('Built-in CEO Orchestrator', 'CEO ของระบบ (CEO Orchestrator)')}
+                          </span>
+                          {!effectiveLeadAgent && <Crown className="size-3.5 shrink-0 text-amber-400" />}
+                        </div>
+                        <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {tr('Uses the primary CEO model below', 'ใช้โมเดลหลักของ CEO ด้านล่าง')}
+                        </p>
+                      </div>
+                    </button>
+                    {agents.map(renderAgentCard)}
+                  </div>
                 </div>
 
                 {leadProviderMismatch && (

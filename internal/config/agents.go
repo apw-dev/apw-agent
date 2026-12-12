@@ -32,14 +32,10 @@ func LoadGlobalAgents() ([]AgentProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return []AgentProfile{}, nil
-	}
+	data, err := readGlobalJSONBytes(path)
 	if err != nil {
 		return nil, err
 	}
-	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 	if len(data) == 0 {
 		return []AgentProfile{}, nil
 	}
@@ -69,19 +65,38 @@ func SaveGlobalAgents(agents []AgentProfile) error {
 	if err != nil {
 		return err
 	}
+	if agents == nil {
+		agents = []AgentProfile{}
+	}
+	return writeGlobalJSONAtomic(path, ".agents-*.json", globalAgentsFile{Agents: agents})
+}
+
+func readGlobalJSONBytes(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if len(data) == 0 {
+		return nil, nil
+	}
+	return data, nil
+}
+
+func writeGlobalJSONAtomic(path, tempPattern string, payload any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if agents == nil {
-		agents = []AgentProfile{}
-	}
-	data, err := json.MarshalIndent(globalAgentsFile{Agents: agents}, "", "  ")
+	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(dir, ".agents-*.json")
+	tmp, err := os.CreateTemp(dir, tempPattern)
 	if err != nil {
 		return err
 	}

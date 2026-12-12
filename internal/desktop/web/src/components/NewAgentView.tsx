@@ -1,7 +1,14 @@
 import * as React from 'react';
-import { Crown, PlugZap, Plus, Sparkles, UserPlus } from 'lucide-react';
+import { Bookmark, Crown, PlugZap, Plus, Sparkles, UserPlus } from 'lucide-react';
 import { Button, cn } from '../framework/primitives';
-import type { AgentProfile, ProviderOption } from '../lib/api';
+import {
+  deleteAgentTemplate,
+  fetchAgentTemplates,
+  saveAgentTemplate,
+  type AgentProfile,
+  type AgentTemplate,
+  type ProviderOption,
+} from '../lib/api';
 import { AvatarCustomizer, AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 import type { AgentAvatarConfig, LangMode } from '../types/workspace';
 
@@ -69,6 +76,22 @@ export function NewAgentView({
   );
   const [saving, setSaving] = React.useState(false);
   const [errMsg, setErrMsg] = React.useState('');
+  const [templates, setTemplates] = React.useState<AgentTemplate[]>([]);
+  const [savingTemplate, setSavingTemplate] = React.useState(false);
+  const [templateStatus, setTemplateStatus] = React.useState<{ ok: boolean; message: string } | null>(null);
+  const [templateNote, setTemplateNote] = React.useState('');
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void fetchAgentTemplates().then((res) => {
+      if (!cancelled && res.ok && Array.isArray(res.data?.templates)) {
+        setTemplates(res.data.templates);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   React.useEffect(() => {
     if (tier === 'ceo' || tier === 'lead') {
@@ -77,6 +100,9 @@ export function NewAgentView({
   }, [tier]);
 
   const applyPreset = (kind: 'ceo' | 'builder' | 'auditor') => {
+    setErrMsg('');
+    setTemplateStatus(null);
+    setTemplateNote('');
     if (kind === 'ceo') {
       setName('CEO Orchestrator');
       setRole('Lead Coordinator, Auto-Hirer & Verification Gate');
@@ -103,6 +129,127 @@ export function NewAgentView({
       setCapabilitiesText('review, security, audit, verify');
       setSystemPrompt('Audit modified diffs strictly for bugs, edge cases, injection flaws, and test gaps.');
       setAvatarCfg({ name: 'Quality Auditor', shape: 'diamond', expression: 'sparkle', color: '#A855F7', style: 'frameless' });
+    }
+  };
+
+  const applyUserTemplate = (tpl: AgentTemplate) => {
+    setErrMsg('');
+    setTemplateStatus(null);
+    const nextName = tpl.name || '';
+    const rawTier = (tpl.tier || '').trim().toLowerCase();
+    const nextTier: 'ceo' | 'lead' | 'specialist' =
+      rawTier === 'ceo' || rawTier === 'lead' || rawTier === 'specialist' ? rawTier : 'specialist';
+    setName(nextName);
+    setRole(tpl.role || '');
+    setTier(nextTier);
+    setCanAutoHire(nextTier === 'ceo' || nextTier === 'lead');
+    setCapabilitiesText((tpl.capabilities || []).join(', '));
+    setSystemPrompt(tpl.system_prompt || '');
+    setAvatarCfg(
+      profileToAvatarConfig({
+        name: nextName || 'Agent',
+        tier: nextTier,
+        is_lead: nextTier === 'ceo' || nextTier === 'lead',
+        avatar: tpl.avatar,
+        expression: tpl.expression,
+        color: tpl.color,
+      })
+    );
+
+    const tplProvider = (tpl.provider || '').trim();
+    if (!tplProvider) {
+      setProvider('');
+      setTemplateNote('');
+    } else if (providers.some((p) => p.key === tplProvider)) {
+      setProvider(tplProvider);
+      setTemplateNote('');
+    } else {
+      setProvider(defaultProvider || '');
+      setTemplateNote(
+        tr(
+          `Template provider "${tplProvider}" is not configured here — using default instead.`,
+          `ไม่พบโมเดล "${tplProvider}" ในคลังงานนี้ — ใช้โมเดลเริ่มต้นแทน`
+        )
+      );
+    }
+  };
+
+  const handleSaveAsTemplate = async () => {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setTemplateStatus({
+        ok: false,
+        message: tr('Please enter an agent name before saving a template.', 'กรุณาใส่ชื่อ Agent ก่อนบันทึกเป็นแม่แบบ'),
+      });
+      return;
+    }
+    setSavingTemplate(true);
+    setTemplateStatus(null);
+    const existing = templates.find((t) => t.name.trim().toLowerCase() === trimmedName.toLowerCase());
+    const caps = capabilitiesText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const res = await saveAgentTemplate({
+      id: existing?.id,
+      name: trimmedName,
+      role: role.trim(),
+      tier,
+      capabilities: caps,
+      provider,
+      system_prompt: systemPrompt.trim(),
+      avatar: avatarCfg.shape || 'dolphin',
+      expression: avatarCfg.expression,
+      color: avatarCfg.color,
+    });
+    setSavingTemplate(false);
+    if (!res.ok) {
+      setTemplateStatus({
+        ok: false,
+        message: res.message || tr('Could not save template.', 'ไม่สามารถบันทึกแม่แบบได้'),
+      });
+      return;
+    }
+    if (Array.isArray(res.data?.templates)) {
+      setTemplates(res.data.templates);
+    } else if (res.data?.template) {
+      const saved = res.data.template;
+      setTemplates((prev) => {
+        const idx = prev.findIndex((t) => t.id === saved.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = saved;
+          return next;
+        }
+        return [...prev, saved];
+      });
+    }
+    setTemplateStatus({
+      ok: true,
+      message: existing
+        ? tr(`Updated template "${trimmedName}".`, `อัปเดตแม่แบบ "${trimmedName}" แล้ว`)
+        : tr(`Saved template "${trimmedName}".`, `บันทึกแม่แบบ "${trimmedName}" แล้ว`),
+    });
+  };
+
+  const handleDeleteTemplate = async (tpl: AgentTemplate) => {
+    const confirmed = window.confirm(
+      tr(`Delete template "${tpl.name}"?`, `ต้องการลบแม่แบบ "${tpl.name}" หรือไม่?`)
+    );
+    if (!confirmed) return;
+    setTemplateStatus(null);
+    const res = await deleteAgentTemplate(tpl.id);
+    if (!res.ok) {
+      setTemplateStatus({
+        ok: false,
+        message: res.message || tr('Could not delete template.', 'ไม่สามารถลบแม่แบบได้'),
+      });
+      return;
+    }
+    if (Array.isArray(res.data?.templates)) {
+      setTemplates(res.data.templates);
+    } else {
+      setTemplates((prev) => prev.filter((item) => item.id !== tpl.id));
     }
   };
 
@@ -183,7 +330,7 @@ export function NewAgentView({
         </div>
 
         {!editingAgent && (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => applyPreset('ceo')}
@@ -208,6 +355,43 @@ export function NewAgentView({
               <UserPlus className="size-3.5 text-purple-500" />
               <span>{tr('Preset: Quality Auditor', 'แม่แบบ: ผู้ตรวจคุณภาพ & ความปลอดภัย')}</span>
             </button>
+            {templates.map((tpl) => (
+              <div
+                key={tpl.id}
+                data-testid="user-template-chip"
+                onClick={() => applyUserTemplate(tpl)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 pl-2.5 pr-1 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    applyUserTemplate(tpl);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-left"
+                >
+                  <span
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: tpl.color || '#38BDF8' }}
+                    aria-hidden="true"
+                  />
+                  <span>{tpl.name}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="user-template-delete"
+                  aria-label={tr(`Delete template ${tpl.name}`, `ลบแม่แบบ ${tpl.name}`)}
+                  title={tr('Delete template', 'ลบแม่แบบ')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleDeleteTemplate(tpl);
+                  }}
+                  className="grid size-5 place-items-center rounded text-emerald-700/70 hover:bg-rose-500/15 hover:text-rose-500 dark:text-emerald-300/70 dark:hover:text-rose-400"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
           </div>
         )}
 
@@ -216,10 +400,11 @@ export function NewAgentView({
           <div className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-5 lg:col-span-7 dark:border-zinc-800 dark:bg-[#111115]">
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                <label htmlFor="agent-name-input" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
                   {tr('Agent Name', 'ชื่อ Agent')}
                 </label>
                 <input
+                  id="agent-name-input"
                   type="text"
                   value={name}
                   onChange={(e) => {
@@ -232,10 +417,11 @@ export function NewAgentView({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                <label htmlFor="agent-tier-select" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
                   {tr('Role Tier', 'บทบาทในทีม')}
                 </label>
                 <select
+                  id="agent-tier-select"
                   value={tier}
                   onChange={(e) => setTier(e.target.value as 'ceo' | 'lead' | 'specialist')}
                   className="mt-1.5 h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -249,10 +435,11 @@ export function NewAgentView({
 
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                <label htmlFor="agent-role-input" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
                   {tr('Specialty / Title', 'ความเชี่ยวชาญ')}
                 </label>
                 <input
+                  id="agent-role-input"
                   type="text"
                   value={role}
                   onChange={(e) => setRole(e.target.value)}
@@ -262,12 +449,16 @@ export function NewAgentView({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                <label htmlFor="agent-provider-select" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
                   {tr('Model / Provider', 'โมเดลประจำตัวของ Agent')}
                 </label>
                 <select
+                  id="agent-provider-select"
                   value={provider}
-                  onChange={(e) => setProvider(e.target.value)}
+                  onChange={(e) => {
+                    setProvider(e.target.value);
+                    setTemplateNote('');
+                  }}
                   className="mt-1.5 h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 >
                   <option value="">{tr('Follow Lead / Workspace Default', 'ใช้โมเดลหลักของระบบอัตโนมัติ')}</option>
@@ -277,14 +468,20 @@ export function NewAgentView({
                     </option>
                   ))}
                 </select>
+                {templateNote && (
+                  <p data-testid="template-provider-note" className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    {templateNote}
+                  </p>
+                )}
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+              <label htmlFor="agent-capabilities-input" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
                 {tr('Capabilities (comma separated)', 'ความสามารถ (คั่นด้วยจุลภาค)')}
               </label>
               <input
+                id="agent-capabilities-input"
                 type="text"
                 value={capabilitiesText}
                 onChange={(e) => setCapabilitiesText(e.target.value)}
@@ -309,10 +506,11 @@ export function NewAgentView({
             </label>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+              <label htmlFor="agent-system-prompt-input" className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
                 {tr('System Prompt & Instructions', 'คำสั่งประจำตัว (System Prompt)')}
               </label>
               <textarea
+                id="agent-system-prompt-input"
                 rows={4}
                 value={systemPrompt}
                 onChange={(e) => setSystemPrompt(e.target.value)}
@@ -327,9 +525,37 @@ export function NewAgentView({
               </div>
             )}
 
+            {templateStatus && (
+              <div
+                data-testid="template-status-msg"
+                className={cn(
+                  'rounded-xl border px-3 py-2 text-xs',
+                  templateStatus.ok
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                    : 'border-rose-500/30 bg-rose-500/10 text-rose-500'
+                )}
+              >
+                {templateStatus.message}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <Button variant="ghost" onClick={onCancel}>
                 {tr('Cancel', 'ยกเลิก')}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                data-testid="save-as-template-btn"
+                disabled={saving || savingTemplate}
+                onClick={() => void handleSaveAsTemplate()}
+              >
+                <Bookmark className="size-4 text-emerald-500" />
+                <span>
+                  {savingTemplate
+                    ? tr('Saving template...', 'กำลังบันทึกแม่แบบ...')
+                    : tr('Save as template', 'บันทึกเป็นแม่แบบ')}
+                </span>
               </Button>
               {onSaveAndOpenMCP && (
                 <Button type="button" variant="secondary" disabled={saving} onClick={() => void handleSubmitAndOpenMCP()}>

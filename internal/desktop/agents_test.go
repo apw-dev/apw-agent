@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apiwat/apw-agent/internal/daemon"
 )
 
 func newAgentsTestServer(t *testing.T) (*Server, http.Handler) {
@@ -267,5 +268,91 @@ func TestAgentsBootstrapCEOAndSetLead(t *testing.T) {
 		if ag.ID == "director" && (!ag.IsLead || !ag.CanAutoHire) {
 			t.Fatalf("expected director promoted cleanly: %+v", ag)
 		}
+	}
+}
+
+func TestAgentsClearLeadResetsLeadIDAndFlagsWithoutChangingRoles(t *testing.T) {
+	srv, h := newAgentsTestServer(t)
+
+	// Save a CEO agent, a team lead agent, and a specialist agent
+	for _, body := range []string{
+		`{"id":"ceo","name":"CEO Orchestrator","tier":"ceo","is_lead":true,"provider":"m"}`,
+		`{"id":"sub-lead","name":"Sub Lead","tier":"LEAD","is_lead":false,"provider":"fast"}`,
+		`{"id":"builder","name":"Core Builder","tier":"specialist","provider":"fast"}`,
+	} {
+		rec := doAuthedJSON(t, h, srv.Token, http.MethodPost, "/api/agents", body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save agent %s = %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Set lead to sub-lead so cfg.LeadAgentID and roles are populated, then customize roles distinctly
+	rec := doAuthedJSON(t, h, srv.Token, http.MethodPost, "/api/agents", `{"action":"set_lead","id":"ceo"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set_lead = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Restore distinct architect/reflex roles before clear_lead to ensure clear_lead leaves roles untouched
+	cfgBefore, cfgFile, err := daemon.LoadConfig(srv.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgBefore.Roles.Architect = "m"
+	cfgBefore.Roles.Reflex = "fast"
+	if err := cfgBefore.Save(cfgFile); err != nil {
+		t.Fatal(err)
+	}
+
+	rec = doAuthedJSON(t, h, srv.Token, http.MethodPost, "/api/agents", `{"action":"clear_lead"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear_lead = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"lead_agent_id":""`) {
+		t.Fatalf("expected explicit empty lead_agent_id in response: %s", rec.Body.String())
+	}
+
+	var clearRes struct {
+		LeadAgentID string                `json:"lead_agent_id"`
+		Agents      []config.AgentProfile `json:"agents"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &clearRes); err != nil {
+		t.Fatal(err)
+	}
+	if clearRes.LeadAgentID != "" {
+		t.Fatalf("expected lead_agent_id=\"\", got %q", clearRes.LeadAgentID)
+	}
+	if len(clearRes.Agents) != 3 {
+		t.Fatalf("expected 3 agents preserved, got %+v", clearRes.Agents)
+	}
+	for _, ag := range clearRes.Agents {
+		if ag.IsLead {
+			t.Fatalf("expected IsLead=false on %s after clear_lead: %+v", ag.ID, ag)
+		}
+		if ag.Tier != "specialist" {
+			t.Fatalf("expected Tier=specialist on %s after clear_lead, got %q", ag.ID, ag.Tier)
+		}
+	}
+
+	cfgAfter, _, err := daemon.LoadConfig(srv.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgAfter.LeadAgentID != "" {
+		t.Fatalf("expected cfg.LeadAgentID=\"\", got %q", cfgAfter.LeadAgentID)
+	}
+	if cfgAfter.Roles.Architect != "m" || cfgAfter.Roles.Reflex != "fast" {
+		t.Fatalf("clear_lead must not change roles: %+v", cfgAfter.Roles)
+	}
+	if got := resolveLeadID(cfgAfter, clearRes.Agents); got != "" {
+		t.Fatalf("resolveLeadID after clear_lead = %q, want \"\"", got)
+	}
+	if lead, ok := cfgAfter.EffectiveLeadAgent(); ok {
+		t.Fatalf("EffectiveLeadAgent after clear_lead = (%+v, true), want none", lead)
+	}
+
+	// Verify invalid action error lists clear_lead
+	recBad := doAuthedJSON(t, h, srv.Token, http.MethodPost, "/api/agents", `{"action":"bogus"}`)
+	if recBad.Code != http.StatusBadRequest || !strings.Contains(recBad.Body.String(), "clear_lead") {
+		t.Fatalf("expected 400 mentioning clear_lead, got %d: %s", recBad.Code, recBad.Body.String())
 	}
 }

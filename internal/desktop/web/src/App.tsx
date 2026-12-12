@@ -3,12 +3,14 @@ import { PanelLeft, PanelRight, Search, X } from 'lucide-react';
 import { ResizeHandle } from './framework/primitives';
 import {
   apiFetch,
+  clearLeadAgent,
   getAPI,
   isReadyStatus,
   newMcpThread,
   postAPI,
   type AgentProfile,
   type AgentsPayload,
+  type ApiResult,
   type ApprovalsPayload,
   type MCPStatusPayload,
   type MCPThread,
@@ -1054,6 +1056,20 @@ export default function App() {
     return { ok: true, message: '' };
   };
 
+  const syncLeadAgentState = async (res: ApiResult<AgentsPayload>, fallbackLeadId: string) => {
+    if (!res.ok || !res.data) return;
+    const nextAgents = res.data.agents || [];
+    const nextLeadId = res.data.lead_agent_id || fallbackLeadId;
+    setAgents(nextAgents);
+    setLeadAgentId(nextLeadId);
+    const modelsRes = await getAPI<ModelsPayload>('/api/models');
+    if (modelsRes.ok && modelsRes.data && 'providers' in modelsRes.data) {
+      setModels(modelsRes.data);
+    } else {
+      setModels((prev) => (prev ? { ...prev, lead_agent_id: nextLeadId } : prev));
+    }
+  };
+
   return (
     <div
       data-testid="app-shell"
@@ -1488,18 +1504,11 @@ export default function App() {
         }}
         onSetLeadAgent={async (id) => {
           const res = await postAPI<AgentsPayload>('/api/agents', { action: 'set_lead', id });
-          if (res.ok && res.data) {
-            const nextAgents = res.data.agents || [];
-            const nextLeadId = res.data.lead_agent_id || id;
-            setAgents(nextAgents);
-            setLeadAgentId(nextLeadId);
-            const modelsRes = await getAPI<ModelsPayload>('/api/models');
-            if (modelsRes.ok && modelsRes.data && 'providers' in modelsRes.data) {
-              setModels(modelsRes.data);
-            } else {
-              setModels((prev) => (prev ? { ...prev, lead_agent_id: nextLeadId } : prev));
-            }
-          }
+          await syncLeadAgentState(res, id);
+        }}
+        onUseBuiltinCEO={async () => {
+          const res = await clearLeadAgent();
+          await syncLeadAgentState(res, '');
         }}
         onBootstrapCEO={async () => {
           await handleBootstrapCEO();
