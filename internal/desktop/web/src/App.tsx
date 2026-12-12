@@ -5,11 +5,13 @@ import {
   apiFetch,
   getAPI,
   isReadyStatus,
+  newMcpThread,
   postAPI,
   type AgentProfile,
   type AgentsPayload,
   type ApprovalsPayload,
   type MCPStatusPayload,
+  type MCPThread,
   type ModelsPayload,
   type ProvidersPayload,
   type SessionSummary,
@@ -272,6 +274,8 @@ export default function App() {
   const [selectedFilePath, setSelectedFilePath] = React.useState('');
   const [selectedFileContent, setSelectedFileContent] = React.useState('');
   const [mcpStatus, setMcpStatus] = React.useState<MCPStatusPayload | null>(null);
+  const [selectedMcpThreads, setSelectedMcpThreads] = React.useState<Record<string, string>>({});
+  const [mcpFocusSeq, setMcpFocusSeq] = React.useState(0);
   const [highlightMcpAgentId, setHighlightMcpAgentId] = React.useState('');
   const autoStartedTasksRef = React.useRef<Set<string>>(new Set());
   const lastMcpJsonRef = React.useRef<string>('');
@@ -777,8 +781,54 @@ export default function App() {
   }, [activeJob, events, agents]);
 
   const activeAgent = React.useMemo<AgentProfile>(() => {
-    return agents.find((a) => a.id === activeAgentId) || hiredAgents.find((a) => a.id === activeAgentId) || leadAgent;
-  }, [agents, hiredAgents, activeAgentId, leadAgent]);
+    const lower = activeAgentId.toLowerCase();
+    const fromTeam =
+      agents.find((a) => a.id.toLowerCase() === lower) ||
+      hiredAgents.find((a) => a.id.toLowerCase() === lower);
+    if (fromTeam) return fromTeam;
+    const fromMcpAgent = (mcpStatus?.agents || []).find((a) => a.id.toLowerCase() === lower);
+    if (fromMcpAgent) {
+      return {
+        id: fromMcpAgent.id,
+        name: fromMcpAgent.name,
+        role: fromMcpAgent.role,
+        tier: fromMcpAgent.tier,
+        color: fromMcpAgent.color,
+        avatar: fromMcpAgent.avatar,
+      };
+    }
+    const fromMcpThread = (mcpStatus?.threads || []).find((t) => t.agent_id.toLowerCase() === lower);
+    if (fromMcpThread) {
+      return {
+        id: fromMcpThread.agent_id,
+        name: fromMcpThread.agent_name || fromMcpThread.agent_id,
+      };
+    }
+    return leadAgent;
+  }, [agents, hiredAgents, activeAgentId, leadAgent, mcpStatus?.agents, mcpStatus?.threads]);
+
+  const selectedMcpThreadId = React.useMemo(() => {
+    const direct = selectedMcpThreads[activeAgent.id];
+    if (direct) return direct;
+    const lower = activeAgent.id.toLowerCase();
+    for (const [k, v] of Object.entries(selectedMcpThreads)) {
+      if (k.toLowerCase() === lower && v) return v;
+    }
+    return '';
+  }, [selectedMcpThreads, activeAgent.id]);
+
+  const currentMcpThreadId = React.useMemo(() => {
+    const map = mcpStatus?.current_threads || {};
+    const direct = map[activeAgent.id];
+    if (direct) return direct;
+    const lower = activeAgent.id.toLowerCase();
+    for (const [k, v] of Object.entries(map)) {
+      if (k.toLowerCase() === lower && v) return v;
+    }
+    return '';
+  }, [mcpStatus?.current_threads, activeAgent.id]);
+
+  const activeMcpThreadId = selectedMcpThreadId || currentMcpThreadId;
 
   const activeSession = React.useMemo(
     () => sessions.find((s) => s.id === activeSessionId) || null,
@@ -945,6 +995,44 @@ export default function App() {
     return { ok: true, message: '' };
   };
 
+  const handleNewMcpThread = React.useCallback(async (agentId: string): Promise<MCPThread | null> => {
+    const res = await newMcpThread(agentId);
+    if (!res.ok || !res.data?.thread) return null;
+    const created = res.data.thread;
+    const key = created.agent_id || agentId;
+    setSelectedMcpThreads((prev) => ({ ...prev, [key]: created.id }));
+    lastMcpJsonRef.current = '';
+    setMcpStatus((prev) => {
+      if (!prev) {
+        return {
+          running: false,
+          port: 0,
+          configured_port: 18790,
+          tunnel_running: false,
+          cloudflared_installed: false,
+          require_auth: true,
+          token: '',
+          auto_start: false,
+          agents: [],
+          tools: [],
+          recent_calls: [],
+          threads: [created],
+          current_threads: { [key]: created.id },
+        };
+      }
+      const deduped = (prev.threads || []).filter((t) => t.id !== created.id);
+      return {
+        ...prev,
+        threads: [created, ...deduped],
+        current_threads: {
+          ...(prev.current_threads || {}),
+          [key]: created.id,
+        },
+      };
+    });
+    return created;
+  }, []);
+
   const handleSaveEphemeralAgent = async (ag: AgentProfile) => {
     const res = await postAPI<AgentsPayload>('/api/agents', {
       action: 'save',
@@ -1096,6 +1184,16 @@ export default function App() {
                 });
               }}
               mcpRunning={Boolean(mcpStatus?.running)}
+              mcpThreads={mcpStatus?.threads || []}
+              activeMcpThreadId={activeMcpThreadId}
+              onSelectMcpThread={(thread) => {
+                const agentId = thread.agent_id || leadAgent.id;
+                setActiveAgentId(agentId);
+                setIsTeamMode(false);
+                setSelectedMcpThreads((prev) => ({ ...prev, [agentId]: thread.id }));
+                setMcpFocusSeq((n) => n + 1);
+                setSection('workspace');
+              }}
               jobs={allJobs}
               activeJobId={activeJob?.id}
               onSelectJob={(j) => {
@@ -1178,6 +1276,11 @@ export default function App() {
               onStopTerminal={handleStopTerminal}
               onOpenURL={(u) => void openExternalURL(u)}
               mcpCalls={mcpStatus?.recent_calls || []}
+              mcpThreads={mcpStatus?.threads || []}
+              mcpCurrentThreads={mcpStatus?.current_threads || {}}
+              selectedMcpThreadId={selectedMcpThreadId}
+              mcpFocusSeq={mcpFocusSeq}
+              onNewMcpThread={handleNewMcpThread}
             />
           )}
 
@@ -1257,6 +1360,12 @@ export default function App() {
                 if (agentId) {
                   setActiveAgentId(agentId);
                   setIsTeamMode(false);
+                  setSelectedMcpThreads((prev) => {
+                    if (!prev[agentId]) return prev;
+                    const next = { ...prev };
+                    delete next[agentId];
+                    return next;
+                  });
                 }
                 setSection('workspace');
               }}

@@ -6,11 +6,12 @@ import { AgentWorkspaceView } from "./components/AgentWorkspaceView";
 import { MarkdownContent } from "./components/MarkdownMessage";
 import { McpServerView } from "./components/McpServerView";
 import { ReviewPanel } from "./components/ReviewPanel";
-import { McpConversationTurnCard, McpGroupedTurnCard, groupMcpCallsIntoTurns } from "./components/RichAgentTraceCard";
+import { MCP_TURN_WINDOW_MS, McpConversationTurnCard, McpGroupedTurnCard, groupMcpCallsIntoTurns } from "./components/RichAgentTraceCard";
 import { WorkflowGraphView } from "./components/WorkflowGraphView";
+import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import { deriveAgentActivity, jobStatusToActivity, type AgentActivity } from "./lib/agentActivity";
 import { parseUnifiedDiff } from "./lib/diff";
-import type { AgentProfile, SessionSummary, TaskJob } from "./lib/api";
+import type { AgentProfile, MCPThread, SessionSummary, TaskJob } from "./lib/api";
 
 describe("APW Desktop", () => {
   it("renders frameless 3D clay avatars without box frames", () => {
@@ -601,6 +602,227 @@ describe("APW Desktop", () => {
     const filesBar = screen.getByTestId("mcp-files-changed-bar");
     expect(progressCounter.compareDocumentPosition(traceRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(traceRow.compareDocumentPosition(filesBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps latest MCP card live in waiting-for-Gemini state when last call finished 60s ago", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T14:01:00Z"));
+    try {
+      const groups = groupMcpCallsIntoTurns([
+        {
+          id: "c-wait-60",
+          timestamp: "2026-12-08T14:00:00Z",
+          agent_id: "ui",
+          agent_name: "UI",
+          tool: "patch_file",
+          status: "done",
+          success: true,
+          duration_ms: 5,
+          file_path: "src/App.tsx",
+          lines_added: 3,
+          lines_removed: 1,
+        },
+      ]);
+      expect(groups).toHaveLength(1);
+      const { rerender } = render(
+        <McpGroupedTurnCard
+          lang="th"
+          group={groups[0]}
+          agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+          allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+          isLatest={true}
+          onOpenInspector={vi.fn()}
+        />
+      );
+
+      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("รอ Gemini 60s");
+      const liveFooter = screen.getByTestId("mcp-live-footer");
+      expect(liveFooter).toBeInTheDocument();
+      const waitingSpan = screen.getByTestId("mcp-waiting-gemini");
+      expect(waitingSpan).toBeInTheDocument();
+      expect(waitingSpan).toHaveTextContent("รอ Gemini… (60s)");
+      expect(within(liveFooter).getAllByText("รอ Gemini… (60s)")).toHaveLength(2);
+      expect(screen.queryByText(/แก้ไขไฟล์ทั้งหมด/)).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-files-changed-bar")).not.toBeInTheDocument();
+      expect(screen.queryByText("คัดลอกสรุป")).not.toBeInTheDocument();
+
+      rerender(
+        <McpGroupedTurnCard
+          lang="en"
+          group={groups[0]}
+          agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+          allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+          isLatest={true}
+          onOpenInspector={vi.fn()}
+        />
+      );
+      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("Waiting for Gemini 60s");
+      expect(screen.getByTestId("mcp-waiting-gemini")).toHaveTextContent("Waiting for Gemini (60s)...");
+
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("Waiting for Gemini 65s");
+      expect(screen.getByTestId("mcp-waiting-gemini")).toHaveTextContent("Waiting for Gemini (65s)...");
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("groups two MCP calls 120s apart into 1 turn", () => {
+    expect(MCP_TURN_WINDOW_MS).toBe(180_000);
+    const groups = groupMcpCallsIntoTurns([
+      {
+        id: "c-120-1",
+        timestamp: "2026-12-08T14:00:00Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "read_file",
+        success: true,
+        duration_ms: 2,
+        file_path: "src/App.tsx",
+      },
+      {
+        id: "c-120-2",
+        timestamp: "2026-12-08T14:02:00Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "patch_file",
+        success: true,
+        duration_ms: 4,
+        file_path: "src/App.tsx",
+      },
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].calls.map((c) => c.id)).toEqual(["c-120-1", "c-120-2"]);
+  });
+
+  it("splits two MCP calls 200s apart into 2 turns", () => {
+    const groups = groupMcpCallsIntoTurns([
+      {
+        id: "c-200-1",
+        timestamp: "2026-12-08T14:00:00Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "read_file",
+        success: true,
+        duration_ms: 2,
+        file_path: "src/App.tsx",
+      },
+      {
+        id: "c-200-2",
+        timestamp: "2026-12-08T14:03:20Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "patch_file",
+        success: true,
+        duration_ms: 4,
+        file_path: "src/App.tsx",
+      },
+    ]);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].calls.map((c) => c.id)).toEqual(["c-200-1"]);
+    expect(groups[1].calls.map((c) => c.id)).toEqual(["c-200-2"]);
+  });
+
+  it("renders finished layout once the latest MCP call finished 200s ago", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T14:03:20Z"));
+    try {
+      const groups = groupMcpCallsIntoTurns([
+        {
+          id: "c-done-200",
+          timestamp: "2026-12-08T14:00:00Z",
+          agent_id: "ui",
+          agent_name: "UI",
+          tool: "patch_file",
+          status: "done",
+          success: true,
+          duration_ms: 5,
+          file_path: "src/App.tsx",
+          lines_added: 3,
+          lines_removed: 1,
+        },
+      ]);
+      expect(groups).toHaveLength(1);
+      render(
+        <McpGroupedTurnCard
+          lang="th"
+          group={groups[0]}
+          agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+          allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+          isLatest={true}
+          onOpenInspector={vi.fn()}
+        />
+      );
+
+      expect(screen.queryByTestId("mcp-live-footer")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-waiting-gemini")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-live-status")).not.toBeInTheDocument();
+      expect(screen.getAllByText("เสร็จสิ้น")).toHaveLength(2);
+      expect(screen.getByText(/แก้ไขไฟล์ทั้งหมด/)).toBeInTheDocument();
+      expect(screen.getByTestId("mcp-files-changed-bar")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("transitions latest MCP card from thinking (<15s) to waiting (>=15s) to finished (>=180s) on timer", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T14:00:10Z"));
+    try {
+      const groups = groupMcpCallsIntoTurns([
+        {
+          id: "c-trans-1",
+          timestamp: "2026-12-08T14:00:00Z",
+          agent_id: "ui",
+          agent_name: "UI",
+          tool: "patch_file",
+          status: "done",
+          success: true,
+          duration_ms: 5,
+          file_path: "src/App.tsx",
+          lines_added: 2,
+          lines_removed: 1,
+        },
+      ]);
+      render(
+        <McpGroupedTurnCard
+          lang="th"
+          group={groups[0]}
+          agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+          allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+          isLatest={true}
+          onOpenInspector={vi.fn()}
+        />
+      );
+
+      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("กำลังคิด 10s");
+      expect(screen.getByTestId("mcp-live-footer")).toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-waiting-gemini")).not.toBeInTheDocument();
+      expect(screen.getByText("กำลังคิดและวิเคราะห์ผลลัพธ์ (10s)...")).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(6_000);
+      });
+      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("รอ Gemini 16s");
+      expect(screen.getByTestId("mcp-live-footer")).toBeInTheDocument();
+      expect(screen.getByTestId("mcp-waiting-gemini")).toHaveTextContent("รอ Gemini… (16s)");
+
+      act(() => {
+        vi.advanceTimersByTime(164_000);
+      });
+      expect(screen.queryByTestId("mcp-live-footer")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-waiting-gemini")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-live-status")).not.toBeInTheDocument();
+      expect(screen.getAllByText("เสร็จสิ้น")).toHaveLength(2);
+      expect(screen.getByText(/แก้ไขไฟล์ทั้งหมด/)).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("polls /api/approvals while apply is pending, prevents double clicks, and transitions to Applied on approval", async () => {
@@ -1419,5 +1641,603 @@ describe("APW Desktop", () => {
 
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "@" } });
     expect(screen.getByLabelText("Security Auditor (มีข้อผิดพลาด)")).toHaveAttribute("data-activity", "error");
+  });
+
+  it("uses thread.call_count for MCP label, loads older threads via fetchMcpThread, and creates a new MCP chat via API", async () => {
+    const newThreadResp: MCPThread = {
+      id: "mcpt_new_1",
+      agent_id: "builder",
+      agent_name: "Core Builder",
+      title: "MCP chat",
+      started_at: "2026-12-12T10:15:00Z",
+      last_at: "2026-12-12T10:15:00Z",
+      call_count: 0,
+    };
+    const postedBodies: string[] = [];
+    const fetchedUrls: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url === "/api/mcp" && init?.method === "POST") {
+        postedBodies.push(String(init.body || ""));
+        return new Response(JSON.stringify({ thread: newThreadResp }), { status: 200 });
+      }
+      if (url === "/api/mcp/thread?id=mcpt_old") {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: "mcpt_old",
+              agent_id: "builder",
+              agent_name: "Core Builder",
+              title: "Inspect old module",
+              started_at: "2026-12-12T09:00:00Z",
+              last_at: "2026-12-12T09:05:00Z",
+              call_count: 42,
+            },
+            calls: [
+              {
+                id: "old-call-1",
+                timestamp: "2026-12-12T09:00:00Z",
+                agent_id: "builder",
+                agent_name: "Core Builder",
+                thread_id: "mcpt_old",
+                tool: "read_file",
+                status: "done",
+                success: true,
+                duration_ms: 5,
+                file_path: "src/legacy.go",
+                prompt_text: "Read `src/legacy.go`",
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const builder: AgentProfile = { id: "builder", name: "Core Builder", tier: "specialist" };
+      const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+      const curThread: MCPThread = {
+        id: "mcpt_cur",
+        agent_id: "builder",
+        agent_name: "Core Builder",
+        title: "Current MCP thread",
+        started_at: "2026-12-12T10:00:00Z",
+        last_at: "2026-12-12T10:10:00Z",
+        call_count: 142,
+      };
+      const oldThread: MCPThread = {
+        id: "mcpt_old",
+        agent_id: "builder",
+        agent_name: "Core Builder",
+        title: "Inspect old module",
+        started_at: "2026-12-12T09:00:00Z",
+        last_at: "2026-12-12T09:05:00Z",
+        call_count: 42,
+      };
+
+      const baseProps = {
+        lang: "en" as const,
+        status: null,
+        activeSession: null,
+        turns: [],
+        job: null,
+        events: [],
+        agents: [ceo, builder],
+        hiredAgents: [],
+        leadAgent: ceo,
+        activeAgent: builder,
+        runMode: "execute" as const,
+        isTeamMode: false,
+        onChangeRunMode: vi.fn(),
+        onToggleTeamMode: vi.fn(),
+        onSelectAgent: vi.fn(),
+        onSendMessage: vi.fn().mockResolvedValue(undefined),
+        onCancelJob: vi.fn().mockResolvedValue(undefined),
+        onApplyJob: vi.fn().mockResolvedValue(undefined),
+        onTrustWorkspace: vi.fn().mockResolvedValue(undefined),
+        onSaveEphemeralAgent: vi.fn().mockResolvedValue(undefined),
+        onOpenFile: vi.fn(),
+        onOpenSection: vi.fn(),
+        onOpenInspector: vi.fn(),
+        mcpThreads: [curThread, oldThread],
+        mcpCurrentThreads: { builder: "mcpt_cur" },
+        mcpCalls: [
+          {
+            id: "cur-2",
+            timestamp: "2026-12-12T10:10:00Z",
+            agent_id: "builder",
+            agent_name: "Core Builder",
+            thread_id: "mcpt_cur",
+            tool: "read_file",
+            status: "done",
+            success: true,
+            duration_ms: 4,
+            file_path: "src/cur2.go",
+          },
+          {
+            id: "cur-1",
+            timestamp: "2026-12-12T10:00:00Z",
+            agent_id: "builder",
+            agent_name: "Core Builder",
+            thread_id: "mcpt_cur",
+            tool: "read_file",
+            status: "done",
+            success: true,
+            duration_ms: 3,
+            file_path: "src/cur1.go",
+          },
+        ],
+      };
+
+      const { rerender } = render(<AgentWorkspaceView {...baseProps} />);
+
+      // Label uses thread.call_count (142), not recent_calls length (2)
+      expect(screen.getByRole("button", { name: "MCP (142)" })).toBeInTheDocument();
+      expect(fetchedUrls).not.toContain("/api/mcp/thread?id=mcpt_cur");
+
+      // Selecting an older thread fetches via /api/mcp/thread?id=mcpt_old
+      rerender(<AgentWorkspaceView {...baseProps} selectedMcpThreadId="mcpt_old" />);
+      await waitFor(() => {
+        expect(fetchedUrls).toContain("/api/mcp/thread?id=mcpt_old");
+        expect(screen.getByRole("button", { name: "MCP (42)" })).toBeInTheDocument();
+        expect(screen.getAllByText(/src\/legacy\.go/).length).toBeGreaterThan(0);
+      });
+
+      // Clicking "New MCP chat" calls POST /api/mcp { action: "new_thread", agent_id: "builder" }
+      fireEvent.click(screen.getByRole("button", { name: "New MCP chat" }));
+      await waitFor(() => {
+        expect(postedBodies).toHaveLength(1);
+        expect(JSON.parse(postedBodies[0])).toEqual({ action: "new_thread", agent_id: "builder" });
+        expect(screen.getByRole("button", { name: "MCP (0)" })).toBeInTheDocument();
+        expect(screen.getByText("Waiting for Gemini to call this agent…")).toBeInTheDocument();
+      });
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("lists MCP threads with badge in WorkspaceSidebar, filters by title, and opens selected thread in App", async () => {
+    const onSelectMcpThread = vi.fn();
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+    const uiAgent: AgentProfile = { id: "ui", name: "UI Designer", tier: "specialist" };
+    const sessions: SessionSummary[] = [
+      {
+        id: "conv-mid",
+        updated_at: "2026-12-12T10:05:00Z",
+        turn_count: 2,
+        first_instruction: "Normal chat task",
+        last_instruction: "Normal chat task",
+        kind: "group",
+      },
+    ];
+    const mcpThreads: MCPThread[] = [
+      {
+        id: "mcpt_old",
+        agent_id: "ui",
+        agent_name: "UI Designer",
+        title: "Earlier MCP history",
+        started_at: "2026-12-12T09:50:00Z",
+        last_at: "2026-12-12T10:00:00Z",
+        call_count: 3,
+      },
+      {
+        id: "mcpt_new",
+        agent_id: "ui",
+        agent_name: "UI Designer",
+        title: "Polish sidebar badges",
+        started_at: "2026-12-12T10:08:00Z",
+        last_at: "2026-12-12T10:10:00Z",
+        call_count: 15,
+      },
+    ];
+
+    render(
+      <WorkspaceSidebar
+        lang="en"
+        section="workspace"
+        status={null}
+        projects={[]}
+        agents={[ceo, uiAgent]}
+        hiredAgents={[]}
+        leadAgent={ceo}
+        sessions={sessions}
+        activeSessionId=""
+        activeAgentId="ceo"
+        onSelectSection={vi.fn()}
+        onSelectSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onNewChat={vi.fn()}
+        onStartTeamChat={vi.fn()}
+        onSelectAgent={vi.fn()}
+        onEditAgent={vi.fn()}
+        onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
+        onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
+        onOpenSettings={vi.fn()}
+        mcpThreads={mcpThreads}
+        onSelectMcpThread={onSelectMcpThread}
+      />
+    );
+
+    expect(screen.getByText(/Threads \(3\)/)).toBeInTheDocument();
+    const allRows = document.querySelectorAll('[data-testid="mcp-thread-item"], [data-testid="session-item"]');
+    expect(Array.from(allRows).map((el) => el.getAttribute("data-mcp-thread-id") || el.getAttribute("data-session-id"))).toEqual([
+      "mcpt_new",
+      "conv-mid",
+      "mcpt_old",
+    ]);
+
+    const newRow = document.querySelector('[data-mcp-thread-id="mcpt_new"]') as HTMLElement;
+    expect(within(newRow).getByText("MCP")).toBeInTheDocument();
+    expect(within(newRow).getByText("Polish sidebar badges")).toBeInTheDocument();
+    expect(within(newRow).getByText("UI Designer · 15 calls")).toBeInTheDocument();
+    expect(within(newRow).queryByTestId("delete-session-btn")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("Filter threads & agents..."), { target: { value: "sidebar" } });
+    expect(screen.getByText(/Threads \(1\)/)).toBeInTheDocument();
+    expect(screen.getByText("Polish sidebar badges")).toBeInTheDocument();
+
+    fireEvent.click(newRow);
+    expect(onSelectMcpThread).toHaveBeenCalledWith(mcpThreads[1]);
+    cleanup();
+
+    // End-to-end App wiring: clicking an older MCP thread in sidebar opens that agent's view and fetches its calls
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(
+          JSON.stringify({
+            agents: [
+              { id: "ceo", name: "CEO Orchestrator", is_lead: true },
+              { id: "builder", name: "Core Builder", tier: "specialist" },
+            ],
+            lead_agent_id: "ceo",
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.endsWith("/v1/tasks")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/mcp")) {
+        return new Response(
+          JSON.stringify({
+            running: false,
+            port: 0,
+            configured_port: 18790,
+            cloudflared_installed: false,
+            require_auth: true,
+            token: "tok",
+            auto_start: false,
+            agents: [],
+            tools: [],
+            recent_calls: [],
+            current_threads: { builder: "mcpt_cur_builder" },
+            threads: [
+              {
+                id: "mcpt_cur_builder",
+                agent_id: "builder",
+                agent_name: "Core Builder",
+                title: "Current builder chat",
+                started_at: "2026-12-12T10:20:00Z",
+                last_at: "2026-12-12T10:20:00Z",
+                call_count: 1,
+              },
+              {
+                id: "mcpt_old_builder",
+                agent_id: "builder",
+                agent_name: "Core Builder",
+                title: "Fix legacy parser",
+                started_at: "2026-12-12T09:00:00Z",
+                last_at: "2026-12-12T09:30:00Z",
+                call_count: 25,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "/api/mcp/thread?id=mcpt_old_builder") {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: "mcpt_old_builder",
+              agent_id: "builder",
+              agent_name: "Core Builder",
+              title: "Fix legacy parser",
+              started_at: "2026-12-12T09:00:00Z",
+              last_at: "2026-12-12T09:30:00Z",
+              call_count: 25,
+            },
+            calls: [
+              {
+                id: "c-old-builder-1",
+                timestamp: "2026-12-12T09:30:00Z",
+                agent_id: "builder",
+                agent_name: "Core Builder",
+                thread_id: "mcpt_old_builder",
+                tool: "read_file",
+                status: "done",
+                success: true,
+                duration_ms: 8,
+                file_path: "internal/parser.go",
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(document.querySelector('[data-mcp-thread-id="mcpt_old_builder"]')).toBeInTheDocument();
+      });
+      const targetRow = document.querySelector('[data-mcp-thread-id="mcpt_old_builder"]') as HTMLElement;
+      expect(within(targetRow).getByText("MCP")).toBeInTheDocument();
+      expect(within(targetRow).getByText("Fix legacy parser")).toBeInTheDocument();
+
+      fireEvent.click(targetRow);
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "MCP (25)" })).toBeInTheDocument();
+        expect(screen.getAllByText(/internal\/parser\.go/).length).toBeGreaterThan(0);
+      });
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("declutters WorkspaceSidebar navigation, moves new-agent to team header, and moves MCP and Traffic to footer", () => {
+    const onSelectSection = vi.fn();
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+
+    try {
+      const { rerender } = render(
+        <WorkspaceSidebar
+          lang="th"
+          section="workspace"
+          status={null}
+          projects={[]}
+          agents={[ceo]}
+          hiredAgents={[]}
+          leadAgent={ceo}
+          sessions={[]}
+          activeSessionId=""
+          activeAgentId="ceo"
+          onSelectSection={onSelectSection}
+          onSelectSession={vi.fn()}
+          onDeleteSession={vi.fn()}
+          onNewChat={vi.fn()}
+          onStartTeamChat={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onEditAgent={vi.fn()}
+          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
+          onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
+          onOpenSettings={vi.fn()}
+          mcpRunning={true}
+        />
+      );
+
+      const sidebar = screen.getByTestId("workspace-sidebar");
+      const workspaceBtn = within(sidebar).getByTestId("sidebar-workspace-nav-btn");
+      expect(workspaceBtn).toHaveTextContent("หน้าแชทผู้ช่วย");
+      expect(workspaceBtn).toHaveClass("w-full");
+      expect(within(sidebar).getByTestId("new-conversation-btn")).toBeInTheDocument();
+
+      expect(within(sidebar).queryByText("ห้องทำงานทีม 3D")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("แผนภาพงาน")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("Team Room 3D")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("Workflow")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("เพิ่มผู้ช่วยใหม่")).not.toBeInTheDocument();
+
+      const newAgentBtn = within(sidebar).getByTestId("sidebar-new-agent-btn");
+      expect(newAgentBtn).toHaveAttribute("title", "เพิ่มผู้ช่วยใหม่");
+      fireEvent.click(newAgentBtn);
+      expect(onSelectSection).toHaveBeenCalledWith("new-agent");
+
+      const footer = within(sidebar).getByTestId("sidebar-footer");
+      const mcpBtn = within(footer).getByTestId("sidebar-mcp-nav-btn");
+      expect(mcpBtn).toHaveAttribute("title", "เชื่อม Gemini");
+      expect(within(mcpBtn).getByTestId("sidebar-mcp-status-dot")).toHaveClass("bg-emerald-400");
+      fireEvent.click(mcpBtn);
+      expect(onSelectSection).toHaveBeenCalledWith("mcp");
+
+      const trafficBtn = within(footer).getByTestId("sidebar-traffic-nav-btn");
+      expect(trafficBtn).toHaveAttribute("title", "ทราฟฟิก & Token");
+      fireEvent.click(trafficBtn);
+      expect(onSelectSection).toHaveBeenCalledWith("traffic");
+      expect(within(footer).getByText("ตั้งค่า")).toBeInTheDocument();
+
+      rerender(
+        <WorkspaceSidebar
+          lang="en"
+          section="mcp"
+          status={null}
+          projects={[]}
+          agents={[ceo]}
+          hiredAgents={[]}
+          leadAgent={ceo}
+          sessions={[]}
+          activeSessionId=""
+          activeAgentId="ceo"
+          onSelectSection={onSelectSection}
+          onSelectSession={vi.fn()}
+          onDeleteSession={vi.fn()}
+          onNewChat={vi.fn()}
+          onStartTeamChat={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onEditAgent={vi.fn()}
+          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
+          onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
+          onOpenSettings={vi.fn()}
+          mcpRunning={false}
+        />
+      );
+
+      expect(screen.getByTestId("sidebar-new-agent-btn")).toHaveAttribute("title", "New Assistant");
+      expect(screen.getByTestId("sidebar-mcp-nav-btn")).toHaveAttribute("title", "Gemini MCP");
+      expect(screen.getByTestId("sidebar-mcp-nav-btn")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("sidebar-mcp-status-dot")).toHaveClass("bg-zinc-400/50");
+      expect(screen.getByTestId("sidebar-traffic-nav-btn")).toHaveAttribute("title", "Traffic & Token");
+      expect(screen.getByTestId("sidebar-traffic-nav-btn")).toHaveAttribute("aria-pressed", "false");
+      expect(within(screen.getByTestId("sidebar-footer")).getByText("Settings")).toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("opens new-agent, MCP, Traffic, and header 3D Pod/Graph sections and returns to workspace from App sidebar", async () => {
+    const onOpenSection = vi.fn();
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+
+    try {
+      render(
+        <AgentWorkspaceView
+          lang="th"
+          status={null}
+          activeSession={null}
+          turns={[]}
+          job={null}
+          events={[]}
+          agents={[ceo]}
+          hiredAgents={[]}
+          leadAgent={ceo}
+          activeAgent={ceo}
+          runMode="execute"
+          isTeamMode={true}
+          onChangeRunMode={vi.fn()}
+          onToggleTeamMode={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onSendMessage={vi.fn().mockResolvedValue(undefined)}
+          onCancelJob={vi.fn().mockResolvedValue(undefined)}
+          onApplyJob={vi.fn().mockResolvedValue(undefined)}
+          onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
+          onOpenFile={vi.fn()}
+          onOpenSection={onOpenSection}
+          onOpenInspector={vi.fn()}
+        />
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "3D Pod" }));
+      expect(onOpenSection).toHaveBeenCalledWith("visual");
+      fireEvent.click(screen.getByRole("button", { name: "กราฟ" }));
+      expect(onOpenSection).toHaveBeenCalledWith("graph");
+    } finally {
+      cleanup();
+    }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.endsWith("/v1/tasks")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/mcp")) {
+        return new Response(
+          JSON.stringify({
+            running: false,
+            port: 0,
+            configured_port: 18790,
+            cloudflared_installed: false,
+            require_auth: true,
+            token: "tok",
+            auto_start: false,
+            agents: [],
+            tools: [],
+            recent_calls: [],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByTestId("workspace-sidebar")).toBeInTheDocument();
+      });
+
+      const sidebar = screen.getByTestId("workspace-sidebar");
+      expect(within(sidebar).queryByText(/ห้องทำงานทีม 3D|Team Room 3D/)).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText(/แผนภาพงาน|Workflow/)).not.toBeInTheDocument();
+
+      fireEvent.click(within(sidebar).getByTestId("sidebar-new-agent-btn"));
+      await waitFor(() => {
+        expect(screen.getByText(/สร้าง Agent ใหม่ในทีม|New Agent Studio/)).toBeInTheDocument();
+      });
+
+      const footer = within(sidebar).getByTestId("sidebar-footer");
+      fireEvent.click(within(footer).getByTestId("sidebar-mcp-nav-btn"));
+      await waitFor(() => {
+        expect(screen.getByTestId("mcp-server-view")).toBeInTheDocument();
+      });
+
+      fireEvent.click(within(footer).getByTestId("sidebar-traffic-nav-btn"));
+      await waitFor(() => {
+        expect(screen.getByTestId("traffic-kpi-grid")).toBeInTheDocument();
+      });
+
+      fireEvent.click(within(sidebar).getByTestId("sidebar-workspace-nav-btn"));
+      await waitFor(() => {
+        expect(screen.getByTestId("composer-input")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /กราฟ|Graph/ }));
+      await waitFor(() => {
+        expect(screen.getByText(/แผนภาพขั้นตอนงานจริง|Live Execution Graph/)).toBeInTheDocument();
+      });
+
+      fireEvent.click(within(sidebar).getByTestId("sidebar-workspace-nav-btn"));
+      await waitFor(() => {
+        expect(screen.getByTestId("composer-input")).toBeInTheDocument();
+      });
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
   });
 });

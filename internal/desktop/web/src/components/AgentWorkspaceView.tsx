@@ -10,6 +10,7 @@ import {
   Loader2,
   Paperclip,
   Play,
+  Plus,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -21,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button, cn } from '../framework/primitives';
-import { isPreviewStatus, isReadyStatus, type AgentProfile, type MCPCallLog, type SessionSummary, type StatusPayload, type TaskEvent, type TaskJob, type TerminalStatePayload, type TurnView } from '../lib/api';
+import { fetchMcpThread, isPreviewStatus, isReadyStatus, newMcpThread, type AgentProfile, type MCPCallLog, type MCPThread, type SessionSummary, type StatusPayload, type TaskEvent, type TaskJob, type TerminalStatePayload, type TurnView } from '../lib/api';
 import { deriveAgentActivity, formatAgentActivityLabel, RUNNING_TASK_STATUSES, type AgentActivity } from '../lib/agentActivity';
 import type { LangMode, RunMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
@@ -71,6 +72,11 @@ export function AgentWorkspaceView({
   onStopTerminal,
   onOpenURL,
   mcpCalls = [],
+  mcpThreads = [],
+  mcpCurrentThreads = {},
+  selectedMcpThreadId = '',
+  mcpFocusSeq = 0,
+  onNewMcpThread,
 }: {
   lang: LangMode;
   status: StatusPayload | null;
@@ -106,6 +112,11 @@ export function AgentWorkspaceView({
   onStopTerminal?: (id: string) => Promise<void>;
   onOpenURL?: (url: string) => void;
   mcpCalls?: MCPCallLog[];
+  mcpThreads?: MCPThread[];
+  mcpCurrentThreads?: Record<string, string>;
+  selectedMcpThreadId?: string;
+  mcpFocusSeq?: number;
+  onNewMcpThread?: (agentId: string) => Promise<MCPThread | null | void> | void;
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
   const [draft, setDraft] = React.useState('');
@@ -115,17 +126,166 @@ export function AgentWorkspaceView({
   const [traceExpanded, setTraceExpanded] = React.useState(true);
   const [showAllFeed, setShowAllFeed] = React.useState(false);
   const [streamFilter, setStreamFilter] = React.useState<'all' | 'chat' | 'mcp'>('all');
+  const [creatingMcpThread, setCreatingMcpThread] = React.useState(false);
+  const [localCreatedThread, setLocalCreatedThread] = React.useState<MCPThread | null>(null);
+  const [loadedMcpThread, setLoadedMcpThread] = React.useState<{
+    id: string;
+    thread: MCPThread;
+    calls: MCPCallLog[];
+  } | null>(null);
+  const [loadingMcpThread, setLoadingMcpThread] = React.useState(false);
+  const prevMcpFocusSeqRef = React.useRef(mcpFocusSeq);
+  const prevSelectedMcpThreadIdRef = React.useRef(selectedMcpThreadId);
   const endRef = React.useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const pinnedToBottomRef = React.useRef(true);
   const [showScrollToBottom, setShowScrollToBottom] = React.useState(false);
 
+  React.useEffect(() => {
+    if (mcpFocusSeq > prevMcpFocusSeqRef.current) {
+      prevMcpFocusSeqRef.current = mcpFocusSeq;
+      setStreamFilter('mcp');
+    }
+  }, [mcpFocusSeq]);
+
+  React.useEffect(() => {
+    if (selectedMcpThreadId !== prevSelectedMcpThreadIdRef.current) {
+      prevSelectedMcpThreadIdRef.current = selectedMcpThreadId;
+      if (localCreatedThread && selectedMcpThreadId !== localCreatedThread.id) {
+        setLocalCreatedThread(null);
+      }
+    }
+  }, [selectedMcpThreadId, localCreatedThread]);
+
+  React.useEffect(() => {
+    if (localCreatedThread && mcpThreads.some((t) => t.id === localCreatedThread.id)) {
+      setLocalCreatedThread(null);
+    }
+  }, [mcpThreads, localCreatedThread]);
+
+  const effectiveMcpThreads = React.useMemo(() => {
+    if (!localCreatedThread) return mcpThreads;
+    if (mcpThreads.some((t) => t.id === localCreatedThread.id)) return mcpThreads;
+    return [localCreatedThread, ...mcpThreads];
+  }, [mcpThreads, localCreatedThread]);
+
+  const currentThreadIdForAgent = React.useMemo(() => {
+    const lower = activeAgent.id.toLowerCase();
+    if (localCreatedThread && localCreatedThread.agent_id.toLowerCase() === lower) {
+      return localCreatedThread.id;
+    }
+    const direct = mcpCurrentThreads[activeAgent.id];
+    if (direct) return direct;
+    for (const [k, v] of Object.entries(mcpCurrentThreads)) {
+      if (k.toLowerCase() === lower && v) return v;
+    }
+    return '';
+  }, [mcpCurrentThreads, activeAgent.id, localCreatedThread]);
+
+  const activeMcpThread = React.useMemo<MCPThread | null>(() => {
+    const lowerAgent = activeAgent.id.toLowerCase();
+    if (localCreatedThread && localCreatedThread.agent_id.toLowerCase() === lowerAgent) {
+      return localCreatedThread;
+    }
+    if (selectedMcpThreadId) {
+      const selected = effectiveMcpThreads.find((t) => t.id === selectedMcpThreadId);
+      if (selected) return selected;
+      if (loadedMcpThread?.id === selectedMcpThreadId) return loadedMcpThread.thread;
+    }
+    if (currentThreadIdForAgent) {
+      const cur = effectiveMcpThreads.find((t) => t.id === currentThreadIdForAgent);
+      if (cur) return cur;
+    }
+    return effectiveMcpThreads.find((t) => t.agent_id.toLowerCase() === lowerAgent) || null;
+  }, [effectiveMcpThreads, activeAgent.id, selectedMcpThreadId, currentThreadIdForAgent, localCreatedThread, loadedMcpThread]);
+
+  const isCurrentMcpThread = Boolean(
+    activeMcpThread && currentThreadIdForAgent && activeMcpThread.id === currentThreadIdForAgent
+  );
+  const hasMatchingRecentMcpCalls = React.useMemo(
+    () => (activeMcpThread ? mcpCalls.some((c) => c.thread_id === activeMcpThread.id) : false),
+    [mcpCalls, activeMcpThread]
+  );
+  const shouldFetchOlderThread = Boolean(
+    activeMcpThread &&
+      !isCurrentMcpThread &&
+      (Boolean(currentThreadIdForAgent) || !hasMatchingRecentMcpCalls)
+  );
+
+  React.useEffect(() => {
+    if (!shouldFetchOlderThread || !activeMcpThread) {
+      setLoadingMcpThread(false);
+      return;
+    }
+    const threadId = activeMcpThread.id;
+    if (loadedMcpThread?.id === threadId && loadedMcpThread.calls.length >= activeMcpThread.call_count) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingMcpThread(true);
+    void fetchMcpThread(threadId).then((res) => {
+      if (cancelled) return;
+      setLoadingMcpThread(false);
+      if (res.ok && res.data) {
+        setLoadedMcpThread({
+          id: threadId,
+          thread: res.data.thread,
+          calls: res.data.calls || [],
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldFetchOlderThread, activeMcpThread?.id, activeMcpThread?.call_count]);
+
   const filteredMcpCalls = React.useMemo(() => {
+    if (activeMcpThread) {
+      if (shouldFetchOlderThread && loadedMcpThread?.id === activeMcpThread.id) {
+        return loadedMcpThread.calls;
+      }
+      const list = mcpCalls.filter((c) => c.thread_id === activeMcpThread.id);
+      return [...list].reverse();
+    }
+    if (effectiveMcpThreads.length > 0) {
+      return [];
+    }
     const list = isTeamMode
       ? mcpCalls
       : mcpCalls.filter((c) => !c.agent_id || c.agent_id.toLowerCase() === activeAgent.id.toLowerCase());
     return [...list].reverse();
-  }, [mcpCalls, isTeamMode, activeAgent.id]);
+  }, [activeMcpThread, shouldFetchOlderThread, loadedMcpThread, mcpCalls, effectiveMcpThreads.length, isTeamMode, activeAgent.id]);
+
+  const mcpLabelCount = activeMcpThread
+    ? loadedMcpThread?.id === activeMcpThread.id
+      ? loadedMcpThread.thread.call_count
+      : activeMcpThread.call_count
+    : filteredMcpCalls.length;
+
+  const handleNewMcpThreadClick = async () => {
+    if (creatingMcpThread) return;
+    setCreatingMcpThread(true);
+    try {
+      let created: MCPThread | null = null;
+      if (onNewMcpThread) {
+        const res = await onNewMcpThread(activeAgent.id);
+        if (res && typeof res === 'object' && 'id' in res) {
+          created = res;
+        }
+      } else {
+        const res = await newMcpThread(activeAgent.id);
+        if (res.ok && res.data?.thread) {
+          created = res.data.thread;
+        }
+      }
+      if (created) {
+        setLocalCreatedThread(created);
+      }
+      setStreamFilter('mcp');
+    } finally {
+      setCreatingMcpThread(false);
+    }
+  };
 
   const groupedMcpTurns = React.useMemo(() => groupMcpCallsIntoTurns(filteredMcpCalls), [filteredMcpCalls]);
 
@@ -677,13 +837,13 @@ export function AgentWorkspaceView({
             <option value="unverified">{tr('Unverified Patch', 'แก้โดยไม่รันคำสั่ง')}</option>
           </select>
 
-          {mcpCalls.length > 0 && (
+          {(mcpCalls.length > 0 || effectiveMcpThreads.length > 0 || Boolean(activeMcpThread) || streamFilter !== 'all') && (
             <div className="inline-flex h-7 items-center rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900">
               {(
                 [
                   ['all', tr('All', 'ทั้งหมด')],
                   ['chat', tr('Chat', 'แชท')],
-                  ['mcp', `MCP (${filteredMcpCalls.length})`],
+                  ['mcp', `MCP (${mcpLabelCount})`],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -702,6 +862,17 @@ export function AgentWorkspaceView({
               ))}
             </div>
           )}
+
+          <button
+            type="button"
+            data-testid="new-mcp-chat-btn"
+            disabled={creatingMcpThread}
+            onClick={() => void handleNewMcpThreadClick()}
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 text-[11px] font-medium text-sky-600 hover:bg-sky-500/20 disabled:opacity-50 dark:border-sky-500/30 dark:text-sky-300"
+          >
+            <Plus className="size-3" />
+            <span>{tr('New MCP chat', 'แชท MCP ใหม่')}</span>
+          </button>
 
           <button
             type="button"
@@ -730,7 +901,7 @@ export function AgentWorkspaceView({
         className="relative flex-1 overflow-y-auto overflow-x-hidden px-4 py-6 sm:px-6"
       >
         <div className="mx-auto w-full max-w-3xl min-w-0 space-y-6">
-          {turns.length === 0 && !job && filteredMcpCalls.length === 0 && (
+          {streamFilter !== 'mcp' && turns.length === 0 && !job && filteredMcpCalls.length === 0 && !activeMcpThread && (
             <div className="flex flex-col items-center justify-center py-14 text-center space-y-4">
               <AgentAvatar
                 avatar={profileToAvatarConfig(headerAgent)}
@@ -859,29 +1030,44 @@ export function AgentWorkspaceView({
           )}
 
           {/* External MCP Conversation History (Grouped into clean Pipeline + Trace + Changed Files Turns) */}
-          {streamFilter !== 'chat' && groupedMcpTurns.length > 0 && (
+          {streamFilter !== 'chat' && (groupedMcpTurns.length > 0 || Boolean(activeMcpThread) || streamFilter === 'mcp') && (
             <div className="space-y-6 pt-2" data-testid="mcp-chat-history-stream">
               <TimelineMarker
-                label={tr('External MCP Agent Activity', 'ประวัติการทำงานจาก MCP ภายนอก')}
-                badge={`${groupedMcpTurns.length} ${tr('turns', 'รอบ')} · ${filteredMcpCalls.length} ${tr('calls', 'คำสั่ง')}`}
+                label={
+                  activeMcpThread
+                    ? `MCP · ${activeMcpThread.title || tr('MCP chat', 'แชท MCP')}`
+                    : tr('External MCP Agent Activity', 'ประวัติการทำงานจาก MCP ภายนอก')
+                }
+                badge={`${groupedMcpTurns.length} ${tr('turns', 'รอบ')} · ${mcpLabelCount} ${tr('calls', 'คำสั่ง')}`}
                 tone="purple"
               />
-              {groupedMcpTurns.map((group, idx) => {
-                const callAgent = findAgentMeta(group.agentId, group.agentName);
-                return (
-                  <McpGroupedTurnCard
-                    key={group.id}
-                    lang={lang}
-                    group={group}
-                    agent={callAgent}
-                    allAgents={allTeam}
-                    isLatest={idx === groupedMcpTurns.length - 1}
-                    onOpenFile={onOpenFile}
-                    onSelectAgent={onSelectAgent}
-                    onOpenInspector={onOpenInspector}
-                  />
-                );
-              })}
+              {groupedMcpTurns.length === 0 ? (
+                <div
+                  data-testid="mcp-empty-state"
+                  className="rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 px-6 py-10 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/40 dark:text-zinc-400"
+                >
+                  {loadingMcpThread
+                    ? tr('Loading MCP thread…', 'กำลังโหลดแชท MCP…')
+                    : tr('Waiting for Gemini to call this agent…', 'รอ Gemini เรียกใช้ agent นี้…')}
+                </div>
+              ) : (
+                groupedMcpTurns.map((group, idx) => {
+                  const callAgent = findAgentMeta(group.agentId, group.agentName);
+                  return (
+                    <McpGroupedTurnCard
+                      key={group.id}
+                      lang={lang}
+                      group={group}
+                      agent={callAgent}
+                      allAgents={allTeam}
+                      isLatest={(!activeMcpThread || isCurrentMcpThread) && idx === groupedMcpTurns.length - 1}
+                      onOpenFile={onOpenFile}
+                      onSelectAgent={onSelectAgent}
+                      onOpenInspector={onOpenInspector}
+                    />
+                  );
+                })
+              )}
             </div>
           )}
 

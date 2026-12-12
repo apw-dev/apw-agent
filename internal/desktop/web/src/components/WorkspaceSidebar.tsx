@@ -4,20 +4,18 @@ import {
   CheckCircle2,
   Crown,
   FolderOpen,
-  GitBranch,
   Loader2,
   MessageSquare,
   PlugZap,
   Plus,
   Search,
   Settings,
-  Sparkles,
   Trash2,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { cn } from '../framework/primitives';
-import { isPreviewStatus, isReadyStatus, type AgentProfile, type SessionSummary, type StatusPayload, type TaskJob } from '../lib/api';
+import { isPreviewStatus, isReadyStatus, type AgentProfile, type MCPThread, type SessionSummary, type StatusPayload, type TaskJob } from '../lib/api';
 import { RUNNING_TASK_STATUSES } from '../lib/agentActivity';
 import { chooseWorkspace, type ProjectFolderView } from '../lib/shell';
 import type { LangMode, WorkspaceSection } from '../types/workspace';
@@ -46,6 +44,9 @@ export function WorkspaceSidebar({
   onSwitchWorkspace,
   onOpenSettings,
   mcpRunning,
+  mcpThreads = [],
+  activeMcpThreadId = '',
+  onSelectMcpThread,
   jobs = [],
   activeJobId,
   onSelectJob,
@@ -72,6 +73,9 @@ export function WorkspaceSidebar({
   onSwitchWorkspace: (dir: string) => Promise<void>;
   onOpenSettings: () => void;
   mcpRunning?: boolean;
+  mcpThreads?: MCPThread[];
+  activeMcpThreadId?: string;
+  onSelectMcpThread?: (thread: MCPThread) => void;
   jobs?: TaskJob[];
   activeJobId?: string;
   onSelectJob?: (job: TaskJob) => void;
@@ -90,10 +94,44 @@ export function WorkspaceSidebar({
     );
   }, [sessions, filter]);
 
+  const filteredMcpThreads = React.useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return mcpThreads;
+    return mcpThreads.filter(
+      (t) =>
+        (t.title || '').toLowerCase().includes(q) ||
+        (t.agent_name || '').toLowerCase().includes(q) ||
+        (t.agent_id || '').toLowerCase().includes(q)
+    );
+  }, [mcpThreads, filter]);
+
+  const combinedThreads = React.useMemo(() => {
+    const items: Array<
+      | { kind: 'session'; sortTime: number; session: SessionSummary }
+      | { kind: 'mcp'; sortTime: number; thread: MCPThread }
+    > = [
+      ...filteredSessions.map((session) => ({
+        kind: 'session' as const,
+        sortTime: Date.parse(session.updated_at || '') || 0,
+        session,
+      })),
+      ...filteredMcpThreads.map((thread) => ({
+        kind: 'mcp' as const,
+        sortTime: Date.parse(thread.last_at || thread.started_at || '') || 0,
+        thread,
+      })),
+    ];
+    items.sort((a, b) => b.sortTime - a.sortTime);
+    return items;
+  }, [filteredSessions, filteredMcpThreads]);
+
   const wsName = (status?.workspace || 'workspace').split(/[/\\]/).filter(Boolean).pop() || 'APW Workspace';
 
   return (
-    <aside className="flex h-full flex-col border-r border-zinc-200 bg-zinc-50 dark:border-zinc-800/90 dark:bg-[#0d0d11]">
+    <aside
+      data-testid="workspace-sidebar"
+      className="flex h-full flex-col border-r border-zinc-200 bg-zinc-50 dark:border-zinc-800/90 dark:bg-[#0d0d11]"
+    >
       {/* Workspace Header */}
       <div className="flex items-center justify-between gap-2 border-b border-zinc-200/80 px-3.5 py-3 dark:border-zinc-800/80">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -126,65 +164,21 @@ export function WorkspaceSidebar({
         </div>
       </div>
 
-      {/* Navigation Switcher */}
-      <div className="grid grid-cols-2 gap-1.5 border-b border-zinc-200/70 p-2.5 dark:border-zinc-800/70">
-        {(
-          [
-            { id: 'workspace', label: tr('Assistant Chat', 'หน้าแชทผู้ช่วย'), icon: MessageSquare },
-            { id: 'visual', label: tr('Team Room 3D', 'ห้องทำงานทีม 3D'), icon: Sparkles },
-            { id: 'graph', label: tr('Workflow', 'แผนภาพงาน'), icon: GitBranch },
-            { id: 'new-agent', label: tr('New Assistant', 'เพิ่มผู้ช่วยใหม่'), icon: UserPlus },
-          ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          const active = section === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectSection(item.id)}
-              className={cn(
-                'flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium transition-colors',
-                active
-                  ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
-                  : 'text-zinc-600 hover:bg-zinc-200/50 dark:text-zinc-400 dark:hover:bg-zinc-800/60'
-              )}
-            >
-              <Icon className="size-3.5 shrink-0" />
-              <span className="truncate">{item.label}</span>
-            </button>
-          );
-        })}
+      {/* Primary Navigation */}
+      <div className="border-b border-zinc-200/70 p-2.5 dark:border-zinc-800/70">
         <button
           type="button"
-          onClick={() => onSelectSection('mcp')}
-          data-testid="sidebar-mcp-nav-btn"
+          data-testid="sidebar-workspace-nav-btn"
+          onClick={() => onSelectSection('workspace')}
           className={cn(
-            'flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium transition-colors',
-            section === 'mcp'
+            'flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium transition-colors',
+            section === 'workspace'
               ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
               : 'text-zinc-600 hover:bg-zinc-200/50 dark:text-zinc-400 dark:hover:bg-zinc-800/60'
           )}
         >
-          <span className="inline-flex min-w-0 items-center gap-1.5">
-            <PlugZap className="size-3.5 shrink-0 text-sky-500" />
-            <span className="truncate">{tr('Gemini MCP', 'เชื่อม Gemini')}</span>
-          </span>
-          <span className={cn('size-2 shrink-0 rounded-full', mcpRunning ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400/50')} />
-        </button>
-        <button
-          type="button"
-          onClick={() => onSelectSection('traffic')}
-          data-testid="sidebar-traffic-nav-btn"
-          className={cn(
-            'flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium transition-colors',
-            section === 'traffic'
-              ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
-              : 'text-zinc-600 hover:bg-zinc-200/50 dark:text-zinc-400 dark:hover:bg-zinc-800/60'
-          )}
-        >
-          <BarChart3 className="size-3.5 shrink-0 text-emerald-500" />
-          <span className="truncate">{tr('Traffic & Token', 'ทราฟฟิก & Token')}</span>
+          <MessageSquare className="size-3.5 shrink-0" />
+          <span className="truncate">{tr('Assistant Chat', 'หน้าแชทผู้ช่วย')}</span>
         </button>
       </div>
 
@@ -206,18 +200,35 @@ export function WorkspaceSidebar({
       <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
         {/* CEO + Team Roster */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between px-1.5">
-            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+          <div className="mb-1.5 flex items-center justify-between gap-1.5 px-1.5">
+            <span className="min-w-0 truncate text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
               {tr('Lead & Specialist Team', 'ทีม Agent (CEO + ผู้เชี่ยวชาญ)')}
             </span>
-            <button
-              type="button"
-              onClick={onStartTeamChat}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-sky-500 hover:bg-sky-500/10"
-            >
-              <Users className="size-3" />
-              <span>{tr('Team Mode', 'โหมดทีม')}</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={onStartTeamChat}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-sky-500 hover:bg-sky-500/10"
+              >
+                <Users className="size-3" />
+                <span>{tr('Team Mode', 'โหมดทีม')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-new-agent-btn"
+                onClick={() => onSelectSection('new-agent')}
+                title={tr('New Assistant', 'เพิ่มผู้ช่วยใหม่')}
+                aria-label={tr('New Assistant', 'เพิ่มผู้ช่วยใหม่')}
+                className={cn(
+                  'grid size-6 shrink-0 place-items-center rounded-md transition-colors',
+                  section === 'new-agent'
+                    ? 'bg-zinc-200 text-zinc-950 dark:bg-zinc-800 dark:text-white'
+                    : 'text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100'
+                )}
+              >
+                <UserPlus className="size-3.5" />
+              </button>
+            </div>
           </div>
 
           <div className="space-y-1">
@@ -397,10 +408,51 @@ export function WorkspaceSidebar({
         {/* Recent Conversations */}
         <div>
           <p className="mb-1.5 px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
-            {tr('Threads', 'ประวัติการสนทนา')} ({filteredSessions.length})
+            {tr('Threads', 'ประวัติการสนทนา')} ({combinedThreads.length})
           </p>
           <div className="space-y-1">
-            {filteredSessions.map((sess) => {
+            {combinedThreads.map((item) => {
+              if (item.kind === 'mcp') {
+                const t = item.thread;
+                const active = Boolean(activeMcpThreadId && t.id === activeMcpThreadId);
+                return (
+                  <div
+                    key={`mcp-${t.id}`}
+                    data-testid="mcp-thread-item"
+                    data-mcp-thread-id={t.id}
+                    onClick={() => onSelectMcpThread?.(t)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectMcpThread?.(t);
+                      }
+                    }}
+                    className={cn(
+                      'group flex cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 transition-colors',
+                      active
+                        ? 'bg-zinc-200/80 dark:bg-zinc-800/90'
+                        : 'hover:bg-zinc-200/40 dark:hover:bg-zinc-800/50'
+                    )}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="shrink-0 rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-purple-600 dark:text-purple-300">
+                          MCP
+                        </span>
+                        <p className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                          {t.title || tr('MCP chat', 'แชท MCP')}
+                        </p>
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                        {t.agent_name || t.agent_id} · {t.call_count} {tr('calls', 'ครั้ง')}
+                      </p>
+                    </div>
+                  </div>
+                );
+              }
+              const sess = item.session;
               const active = sess.id === activeSessionId;
               return (
                 <div
@@ -448,19 +500,63 @@ export function WorkspaceSidebar({
       </div>
 
       {/* Sidebar Footer */}
-      <div className="flex items-center justify-between border-t border-zinc-200/80 px-3 py-2.5 dark:border-zinc-800/80">
-        <div className="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-          <CheckCircle2 className={cn('size-3.5', status?.daemon_running ? 'text-emerald-400' : 'text-amber-400')} />
-          <span>{status?.daemon_running ? 'apwd ready' : 'connecting'}</span>
+      <div
+        data-testid="sidebar-footer"
+        className="flex items-center justify-between gap-1.5 border-t border-zinc-200/80 px-2.5 py-2 dark:border-zinc-800/80"
+      >
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+          <CheckCircle2 className={cn('size-3.5 shrink-0', status?.daemon_running ? 'text-emerald-400' : 'text-amber-400')} />
+          <span className="truncate">{status?.daemon_running ? 'apwd ready' : 'connecting'}</span>
         </div>
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
-        >
-          <Settings className="size-3.5" />
-          <span>{tr('Settings', 'ตั้งค่า')}</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid="sidebar-mcp-nav-btn"
+            onClick={() => onSelectSection('mcp')}
+            title={tr('Gemini MCP', 'เชื่อม Gemini')}
+            aria-label={tr('Gemini MCP', 'เชื่อม Gemini')}
+            aria-pressed={section === 'mcp'}
+            className={cn(
+              'relative grid size-7 shrink-0 place-items-center rounded-lg transition-colors',
+              section === 'mcp'
+                ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-white dark:ring-zinc-700/70'
+                : 'text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800'
+            )}
+          >
+            <PlugZap className="size-3.5 text-sky-500" />
+            <span
+              data-testid="sidebar-mcp-status-dot"
+              className={cn(
+                'absolute top-0.5 right-0.5 size-2 rounded-full ring-1 ring-zinc-50 dark:ring-[#0d0d11]',
+                mcpRunning ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400/50'
+              )}
+            />
+          </button>
+          <button
+            type="button"
+            data-testid="sidebar-traffic-nav-btn"
+            onClick={() => onSelectSection('traffic')}
+            title={tr('Traffic & Token', 'ทราฟฟิก & Token')}
+            aria-label={tr('Traffic & Token', 'ทราฟฟิก & Token')}
+            aria-pressed={section === 'traffic'}
+            className={cn(
+              'grid size-7 shrink-0 place-items-center rounded-lg transition-colors',
+              section === 'traffic'
+                ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-white dark:ring-zinc-700/70'
+                : 'text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800'
+            )}
+          >
+            <BarChart3 className="size-3.5 text-emerald-500" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            <Settings className="size-3.5 shrink-0" />
+            <span>{tr('Settings', 'ตั้งค่า')}</span>
+          </button>
+        </div>
       </div>
     </aside>
   );

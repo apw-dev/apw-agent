@@ -651,6 +651,7 @@ export interface MCPCallLog {
   timestamp: string;
   agent_id: string;
   agent_name: string;
+  thread_id?: string;
   tool: string;
   kind?: string;
   status?: 'running' | 'done' | 'error' | string;
@@ -673,6 +674,25 @@ export interface MCPCallLog {
   est_input_tokens?: number;
   est_output_tokens?: number;
   commit?: MCPCommitSnapshot;
+}
+
+export interface MCPThread {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  title: string;
+  started_at: string;
+  last_at: string;
+  call_count: number;
+}
+
+export interface MCPThreadDetail {
+  thread: MCPThread;
+  calls: MCPCallLog[];
+}
+
+export interface MCPNewThreadResponse {
+  thread: MCPThread;
 }
 
 export interface MCPAgentTrafficStat {
@@ -731,6 +751,8 @@ export interface MCPStatusPayload {
   agents: MCPAgentEndpoint[];
   tools: MCPToolDef[];
   recent_calls: MCPCallLog[];
+  threads?: MCPThread[];
+  current_threads?: Record<string, string>;
   traffic?: MCPTrafficMetrics;
 }
 
@@ -803,6 +825,14 @@ export async function postAPI<T>(path: string, body: unknown = {}): Promise<ApiR
       message: err?.message || "Failed to connect to APW server"
     };
   }
+}
+
+export async function fetchMcpThread(id: string): Promise<ApiResult<MCPThreadDetail>> {
+  return getAPI<MCPThreadDetail>(`/api/mcp/thread?id=${encodeURIComponent(id)}`);
+}
+
+export async function newMcpThread(agentId: string): Promise<ApiResult<MCPNewThreadResponse>> {
+  return postAPI<MCPNewThreadResponse>("/api/mcp", { action: "new_thread", agent_id: agentId });
 }
 
 export function isReadyStatus(status?: string): boolean {
