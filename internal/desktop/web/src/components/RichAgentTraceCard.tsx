@@ -856,6 +856,9 @@ export function McpConversationTurnCard({
  *  - Bottom "N files changed +X -Y > [Review]" bar
  * ============================================================================ */
 
+export const MCP_TURN_WINDOW_MS = 180_000;
+const MCP_WAITING_AFTER_MS = 15_000;
+
 export interface McpTurnGroup {
   id: string;
   agentId: string;
@@ -865,7 +868,7 @@ export interface McpTurnGroup {
   calls: MCPCallLog[];
 }
 
-export function groupMcpCallsIntoTurns(chronologicalCalls: MCPCallLog[], gapMs = 90_000): McpTurnGroup[] {
+export function groupMcpCallsIntoTurns(chronologicalCalls: MCPCallLog[], gapMs = MCP_TURN_WINDOW_MS): McpTurnGroup[] {
   const groups: McpTurnGroup[] = [];
   for (const call of chronologicalCalls) {
     const ts = Date.parse(call.timestamp || '') || 0;
@@ -983,8 +986,9 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   const endedAtMs = React.useMemo(() => Date.parse(group.endedAt || '') || 0, [group.endedAt]);
   const startedAtMs = React.useMemo(() => Date.parse(group.startedAt || '') || 0, [group.startedAt]);
   const msSinceLastActivity = endedAtMs > 0 ? Math.max(0, nowMs - endedAtMs) : Number.POSITIVE_INFINITY;
-  // When Gemini Web just finished a tool call on the latest turn (<15s ago), it is typically thinking/analyzing the result before the next call or final reply.
-  const isThinkingLive = isLatest && !isCallRunning && msSinceLastActivity < 15_000;
+  // Keep the latest turn live across MCP_TURN_WINDOW_MS while Gemini Web may still be thinking or between tool calls.
+  const isThinkingLive = isLatest && !isCallRunning && msSinceLastActivity < MCP_TURN_WINDOW_MS;
+  const isWaitingGemini = isThinkingLive && msSinceLastActivity >= MCP_WAITING_AFTER_MS;
   const isLive = isCallRunning || isThinkingLive;
 
   React.useEffect(() => {
@@ -1139,9 +1143,11 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
 
   const activeProcessLabel = isCallRunning
     ? tr(`Running ${runningCalls[0].tool}...`, `กำลังรัน ${runningCalls[0].tool}...`)
-    : isThinkingLive
-      ? tr(`Thinking (${thoughtSeconds}s)...`, `กำลังคิดและวิเคราะห์ (${thoughtSeconds}s)...`)
-      : tr('Completed', 'เสร็จสิ้น');
+    : isWaitingGemini
+      ? tr(`Waiting for Gemini (${thoughtSeconds}s)...`, `รอ Gemini… (${thoughtSeconds}s)`)
+      : isThinkingLive
+        ? tr(`Thinking (${thoughtSeconds}s)...`, `กำลังคิดและวิเคราะห์ (${thoughtSeconds}s)...`)
+        : tr('Completed', 'เสร็จสิ้น');
 
   // Process & Pipeline Progress Bar
   const progressBar = (
@@ -1223,16 +1229,24 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
           ) : (
             <Brain className="size-4 shrink-0 text-purple-400/80" strokeWidth={1.75} />
           )}
-          <span className="truncate text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-300 dark:group-hover:text-zinc-100">
-            {isThinkingLive
+          <span
+            data-testid={isWaitingGemini ? 'mcp-waiting-gemini' : undefined}
+            className="truncate text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-300 dark:group-hover:text-zinc-100"
+          >
+            {isWaitingGemini
               ? tr(
-                  `Thinking (${thoughtSeconds}s) — Gemini is analyzing results...`,
-                  `กำลังคิดและวิเคราะห์ผลลัพธ์ (${thoughtSeconds}s)...`
+                  `Waiting for Gemini (${thoughtSeconds}s)...`,
+                  `รอ Gemini… (${thoughtSeconds}s)`
                 )
-              : tr(
-                  `Thought${thoughtSeconds > 0 ? ` for ${thoughtSeconds}s` : ''} — ${latestReasoning || `coordinated ${totalCalls} steps`}`,
-                  `คิดและวิเคราะห์${thoughtSeconds > 0 ? ` ${thoughtSeconds} วินาที` : ''} — ${latestReasoning || `ประสานงานทั้งหมด ${totalCalls} ขั้นตอน`}`
-                )}
+              : isThinkingLive
+                ? tr(
+                    `Thinking (${thoughtSeconds}s) — Gemini is analyzing results...`,
+                    `กำลังคิดและวิเคราะห์ผลลัพธ์ (${thoughtSeconds}s)...`
+                  )
+                : tr(
+                    `Thought${thoughtSeconds > 0 ? ` for ${thoughtSeconds}s` : ''} — ${latestReasoning || `coordinated ${totalCalls} steps`}`,
+                    `คิดและวิเคราะห์${thoughtSeconds > 0 ? ` ${thoughtSeconds} วินาที` : ''} — ${latestReasoning || `ประสานงานทั้งหมด ${totalCalls} ขั้นตอน`}`
+                  )}
           </span>
           {thoughtExpanded ? (
             <ChevronDown className="size-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
@@ -1278,7 +1292,11 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
             className="inline-flex items-center gap-1.5 rounded-full border border-purple-500/30 bg-purple-500/10 px-2 py-0.5 text-[11px] font-medium text-purple-600 dark:text-purple-300"
           >
             <Brain className="size-3 animate-pulse" />
-            <span>{tr(`Thinking ${thoughtSeconds}s`, `กำลังคิด ${thoughtSeconds}s`)}</span>
+            <span>
+              {isWaitingGemini
+                ? tr(`Waiting for Gemini ${thoughtSeconds}s`, `รอ Gemini ${thoughtSeconds}s`)
+                : tr(`Thinking ${thoughtSeconds}s`, `กำลังคิด ${thoughtSeconds}s`)}
+            </span>
           </span>
         ) : (
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
