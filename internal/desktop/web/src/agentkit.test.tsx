@@ -454,6 +454,155 @@ describe("APW Desktop", () => {
     expect(screen.getAllByText("-4").length).toBeGreaterThanOrEqual(2);
   });
 
+  it("moves live MCP progress to the bottom and hides summary and files footer while a call is running", () => {
+    const groups = groupMcpCallsIntoTurns([
+      {
+        id: "c-run-1",
+        timestamp: "2026-12-08T14:00:00Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "patch_file",
+        status: "done",
+        success: true,
+        duration_ms: 3,
+        file_path: "src/App.tsx",
+        lines_added: 12,
+        lines_removed: 4,
+        diff_preview: "@@ -10,1 +10,2 @@\n- const x = 1;\n+ const x = 2;",
+      },
+      {
+        id: "c-run-2",
+        timestamp: "2026-12-08T14:00:05Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "read_file",
+        status: "running",
+        success: true,
+        duration_ms: 0,
+        file_path: "src/index.css",
+      },
+    ]);
+    expect(groups.length).toBe(1);
+    render(
+      <McpGroupedTurnCard
+        lang="th"
+        group={groups[0]}
+        agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+        allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+        isLatest={true}
+        onOpenInspector={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("กำลังทำงาน");
+    expect(screen.queryByText(/แก้ไขไฟล์ทั้งหมด/)).not.toBeInTheDocument();
+    expect(screen.queryByText("ดู Diff")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mcp-files-changed-bar")).not.toBeInTheDocument();
+    expect(screen.queryByText("คัดลอกสรุป")).not.toBeInTheDocument();
+
+    const firstTraceRow = screen.getByText("Ran patch_file on src/App.tsx");
+    const lastTraceRow = screen.getByText('Running read_file("src/index.css")');
+    const liveFooter = screen.getByTestId("mcp-live-footer");
+    expect(firstTraceRow.compareDocumentPosition(lastTraceRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(lastTraceRow.compareDocumentPosition(liveFooter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(liveFooter).getByText("1/2")).toBeInTheDocument();
+    expect(within(liveFooter).getByTestId("mcp-thought-row")).toBeInTheDocument();
+  });
+
+  it("keeps live status at the bottom and hides summary while thinking after the latest call", () => {
+    const recentTs = new Date(Date.now() - 2000).toISOString();
+    const groups = groupMcpCallsIntoTurns([
+      {
+        id: "c-think-1",
+        timestamp: recentTs,
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "patch_file",
+        status: "done",
+        success: true,
+        duration_ms: 5,
+        file_path: "src/App.tsx",
+        lines_added: 3,
+        lines_removed: 1,
+      },
+    ]);
+    expect(groups.length).toBe(1);
+    render(
+      <McpGroupedTurnCard
+        lang="th"
+        group={groups[0]}
+        agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+        allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+        isLatest={true}
+        onOpenInspector={vi.fn()}
+      />
+    );
+
+    const traceRow = screen.getByText("Ran patch_file on src/App.tsx");
+    const liveFooter = screen.getByTestId("mcp-live-footer");
+    expect(traceRow.compareDocumentPosition(liveFooter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(liveFooter).getByTestId("mcp-thought-row")).toBeInTheDocument();
+    expect(within(liveFooter).getByText(/กำลังคิดและวิเคราะห์ผลลัพธ์/)).toBeInTheDocument();
+    expect(screen.queryByText(/แก้ไขไฟล์ทั้งหมด/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mcp-files-changed-bar")).not.toBeInTheDocument();
+    expect(screen.queryByText("ดู Diff")).not.toBeInTheDocument();
+    expect(screen.queryByText("คัดลอกสรุป")).not.toBeInTheDocument();
+  });
+
+  it("renders summary and files-changed footer without mcp-live-footer when an MCP turn is finished", () => {
+    const groups = groupMcpCallsIntoTurns([
+      {
+        id: "c-done-1",
+        timestamp: "2026-12-08T14:00:00Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "read_file",
+        status: "done",
+        success: true,
+        duration_ms: 1,
+        file_path: "src/App.tsx",
+        output: "10| const x = 1;",
+      },
+      {
+        id: "c-done-2",
+        timestamp: "2026-12-08T14:00:05Z",
+        agent_id: "ui",
+        agent_name: "UI",
+        tool: "patch_file",
+        status: "done",
+        success: true,
+        duration_ms: 3,
+        file_path: "src/App.tsx",
+        lines_added: 12,
+        lines_removed: 4,
+        diff_preview: "@@ -10,1 +10,2 @@\n- const x = 1;\n+ const x = 2;",
+      },
+    ]);
+    expect(groups.length).toBe(1);
+    render(
+      <McpGroupedTurnCard
+        lang="th"
+        group={groups[0]}
+        agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+        allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+        isLatest={true}
+        onOpenInspector={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByTestId("mcp-live-footer")).not.toBeInTheDocument();
+    expect(screen.getByText(/แก้ไขไฟล์ทั้งหมด/)).toBeInTheDocument();
+    expect(screen.getByTestId("mcp-files-changed-bar")).toBeInTheDocument();
+    expect(screen.getByText("ดู Diff")).toBeInTheDocument();
+    expect(screen.getByText("คัดลอกสรุป")).toBeInTheDocument();
+
+    const progressCounter = screen.getByText("2/2");
+    const traceRow = screen.getByText("Ran patch_file on src/App.tsx");
+    const filesBar = screen.getByTestId("mcp-files-changed-bar");
+    expect(progressCounter.compareDocumentPosition(traceRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(traceRow.compareDocumentPosition(filesBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("polls /api/approvals while apply is pending, prevents double clicks, and transitions to Applied on approval", async () => {
     let applyCalls = 0;
     let totalApprovalCalls = 0;

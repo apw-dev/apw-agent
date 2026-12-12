@@ -985,12 +985,13 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   const msSinceLastActivity = endedAtMs > 0 ? Math.max(0, nowMs - endedAtMs) : Number.POSITIVE_INFINITY;
   // When Gemini Web just finished a tool call on the latest turn (<15s ago), it is typically thinking/analyzing the result before the next call or final reply.
   const isThinkingLive = isLatest && !isCallRunning && msSinceLastActivity < 15_000;
+  const isLive = isCallRunning || isThinkingLive;
 
   React.useEffect(() => {
-    if (!isCallRunning && !isThinkingLive) return;
+    if (!isLive) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [isCallRunning, isThinkingLive]);
+  }, [isLive]);
 
   const totalCalls = group.calls.length;
   const completedCalls = group.calls.filter((c) => c.status !== 'running');
@@ -1142,6 +1143,117 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
       ? tr(`Thinking (${thoughtSeconds}s)...`, `กำลังคิดและวิเคราะห์ (${thoughtSeconds}s)...`)
       : tr('Completed', 'เสร็จสิ้น');
 
+  // Process & Pipeline Progress Bar
+  const progressBar = (
+    <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5 text-xs dark:border-white/[0.08] dark:bg-[#13141a]">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="inline-flex items-center gap-2 font-medium text-zinc-800 dark:text-zinc-200">
+          {isCallRunning ? (
+            <Loader2 className="size-4 shrink-0 animate-spin text-sky-400" strokeWidth={1.75} />
+          ) : isThinkingLive ? (
+            <Brain className="size-4 shrink-0 animate-pulse text-purple-400" strokeWidth={1.75} />
+          ) : (
+            <ListChecks className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
+          )}
+          <span>
+            {tr('Process', 'การทำงาน')} ·{' '}
+            <span className={cn(isCallRunning ? 'text-sky-500 dark:text-sky-300' : isThinkingLive ? 'text-purple-500 dark:text-purple-300' : 'text-zinc-500 dark:text-zinc-400')}>
+              {activeProcessLabel}
+            </span>
+          </span>
+        </span>
+        <div className="flex items-center gap-3">
+          <div className="h-1.5 w-28 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800 sm:w-40">
+            <div
+              className={cn(
+                'h-full rounded-full transition-all duration-300',
+                isCallRunning
+                  ? 'animate-pulse bg-sky-500'
+                  : isThinkingLive
+                    ? 'animate-pulse bg-purple-500'
+                    : 'bg-blue-500'
+              )}
+              style={{ width: `${Math.max(progressPct, isCallRunning ? 15 : 0)}%` }}
+            />
+          </div>
+          <span className="font-mono text-[11.5px] tabular-nums text-zinc-600 dark:text-zinc-400">
+            {succeededCalls}/{totalCalls}
+          </span>
+        </div>
+      </div>
+
+      {/* Process Breakdown Chips */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+        {inspectedFiles.length > 0 && (
+          <span>{tr(`Read ${inspectedFiles.length} files`, `อ่าน ${inspectedFiles.length} ไฟล์`)}</span>
+        )}
+        {modifiedMap.length > 0 && (
+          <span className="text-emerald-600 dark:text-emerald-400">
+            {tr(`Edited ${modifiedMap.length} files`, `แก้ไข ${modifiedMap.length} ไฟล์`)}
+          </span>
+        )}
+        {commandCalls.length > 0 && (
+          <span className="text-amber-600 dark:text-amber-400">
+            {tr(`Ran ${commandCalls.length} cmd`, `รันคำสั่ง ${commandCalls.length} ครั้ง`)}
+          </span>
+        )}
+        {totalToolDurationMs > 0 && (
+          <span className="font-mono tabular-nums">
+            {totalToolDurationMs >= 1000
+              ? `${(totalToolDurationMs / 1000).toFixed(1)}s`
+              : `${totalToolDurationMs}ms`}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+
+  // Thinking / Thought Row (Studio Agent style)
+  const thoughtRow =
+    isThinkingLive || thoughtSeconds > 0 || latestReasoning ? (
+      <div className="space-y-1.5" data-testid="mcp-thought-row">
+        <button
+          type="button"
+          aria-expanded={thoughtExpanded}
+          onClick={() => setThoughtExpanded((v) => !v)}
+          className="group flex w-full max-w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-900/70"
+        >
+          {isThinkingLive ? (
+            <Loader2 className="size-4 shrink-0 animate-spin text-purple-400" strokeWidth={1.75} />
+          ) : (
+            <Brain className="size-4 shrink-0 text-purple-400/80" strokeWidth={1.75} />
+          )}
+          <span className="truncate text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-300 dark:group-hover:text-zinc-100">
+            {isThinkingLive
+              ? tr(
+                  `Thinking (${thoughtSeconds}s) — Gemini is analyzing results...`,
+                  `กำลังคิดและวิเคราะห์ผลลัพธ์ (${thoughtSeconds}s)...`
+                )
+              : tr(
+                  `Thought${thoughtSeconds > 0 ? ` for ${thoughtSeconds}s` : ''} — ${latestReasoning || `coordinated ${totalCalls} steps`}`,
+                  `คิดและวิเคราะห์${thoughtSeconds > 0 ? ` ${thoughtSeconds} วินาที` : ''} — ${latestReasoning || `ประสานงานทั้งหมด ${totalCalls} ขั้นตอน`}`
+                )}
+          </span>
+          {thoughtExpanded ? (
+            <ChevronDown className="size-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+          ) : (
+            <ChevronRight className="size-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+          )}
+        </button>
+        {thoughtExpanded && (
+          <div className="ml-3.5 border-l border-zinc-200 pl-3.5 dark:border-zinc-800">
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs leading-relaxed text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-300">
+              {latestReasoning ||
+                tr(
+                  'External MCP clients (like Gemini Web) keep raw private thoughts on the client side and stream tool invocations here. APW tracks elapsed thinking windows and every executed step.',
+                  'Gemini บนเว็บจะประมวลผลความคิดภายในฝั่งเว็บแล้วส่งคำสั่งมาที่ APW ทีละขั้นตอน โดย APW จะจับจังหวะช่วงที่กำลังคิดและบันทึกทุกขั้นตอนที่รันจริงไว้ให้ตรงนี้'
+                )}
+            </div>
+          </div>
+        )}
+      </div>
+    ) : null;
+
   return (
     <div className="min-w-0 max-w-full space-y-3" data-testid="mcp-grouped-turn">
       {/* Header: Avatar + Agent Name + Timestamp + Live Process Pill */}
@@ -1176,113 +1288,9 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
         )}
       </div>
 
-      {/* Process & Pipeline Progress Bar */}
-      <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5 text-xs dark:border-white/[0.08] dark:bg-[#13141a]">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="inline-flex items-center gap-2 font-medium text-zinc-800 dark:text-zinc-200">
-            {isCallRunning ? (
-              <Loader2 className="size-4 shrink-0 animate-spin text-sky-400" strokeWidth={1.75} />
-            ) : isThinkingLive ? (
-              <Brain className="size-4 shrink-0 animate-pulse text-purple-400" strokeWidth={1.75} />
-            ) : (
-              <ListChecks className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
-            )}
-            <span>
-              {tr('Process', 'การทำงาน')} ·{' '}
-              <span className={cn(isCallRunning ? 'text-sky-500 dark:text-sky-300' : isThinkingLive ? 'text-purple-500 dark:text-purple-300' : 'text-zinc-500 dark:text-zinc-400')}>
-                {activeProcessLabel}
-              </span>
-            </span>
-          </span>
-          <div className="flex items-center gap-3">
-            <div className="h-1.5 w-28 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800 sm:w-40">
-              <div
-                className={cn(
-                  'h-full rounded-full transition-all duration-300',
-                  isCallRunning
-                    ? 'animate-pulse bg-sky-500'
-                    : isThinkingLive
-                      ? 'animate-pulse bg-purple-500'
-                      : 'bg-blue-500'
-                )}
-                style={{ width: `${Math.max(progressPct, isCallRunning ? 15 : 0)}%` }}
-              />
-            </div>
-            <span className="font-mono text-[11.5px] tabular-nums text-zinc-600 dark:text-zinc-400">
-              {succeededCalls}/{totalCalls}
-            </span>
-          </div>
-        </div>
+      {!isLive && progressBar}
 
-        {/* Process Breakdown Chips */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-          {inspectedFiles.length > 0 && (
-            <span>{tr(`Read ${inspectedFiles.length} files`, `อ่าน ${inspectedFiles.length} ไฟล์`)}</span>
-          )}
-          {modifiedMap.length > 0 && (
-            <span className="text-emerald-600 dark:text-emerald-400">
-              {tr(`Edited ${modifiedMap.length} files`, `แก้ไข ${modifiedMap.length} ไฟล์`)}
-            </span>
-          )}
-          {commandCalls.length > 0 && (
-            <span className="text-amber-600 dark:text-amber-400">
-              {tr(`Ran ${commandCalls.length} cmd`, `รันคำสั่ง ${commandCalls.length} ครั้ง`)}
-            </span>
-          )}
-          {totalToolDurationMs > 0 && (
-            <span className="font-mono tabular-nums">
-              {totalToolDurationMs >= 1000
-                ? `${(totalToolDurationMs / 1000).toFixed(1)}s`
-                : `${totalToolDurationMs}ms`}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Thinking / Thought Row (Studio Agent style) */}
-      {(isThinkingLive || thoughtSeconds > 0 || latestReasoning) && (
-        <div className="space-y-1.5" data-testid="mcp-thought-row">
-          <button
-            type="button"
-            aria-expanded={thoughtExpanded}
-            onClick={() => setThoughtExpanded((v) => !v)}
-            className="group flex w-full max-w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-900/70"
-          >
-            {isThinkingLive ? (
-              <Loader2 className="size-4 shrink-0 animate-spin text-purple-400" strokeWidth={1.75} />
-            ) : (
-              <Brain className="size-4 shrink-0 text-purple-400/80" strokeWidth={1.75} />
-            )}
-            <span className="truncate text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-300 dark:group-hover:text-zinc-100">
-              {isThinkingLive
-                ? tr(
-                    `Thinking (${thoughtSeconds}s) — Gemini is analyzing results...`,
-                    `กำลังคิดและวิเคราะห์ผลลัพธ์ (${thoughtSeconds}s)...`
-                  )
-                : tr(
-                    `Thought${thoughtSeconds > 0 ? ` for ${thoughtSeconds}s` : ''} — ${latestReasoning || `coordinated ${totalCalls} steps`}`,
-                    `คิดและวิเคราะห์${thoughtSeconds > 0 ? ` ${thoughtSeconds} วินาที` : ''} — ${latestReasoning || `ประสานงานทั้งหมด ${totalCalls} ขั้นตอน`}`
-                  )}
-            </span>
-            {thoughtExpanded ? (
-              <ChevronDown className="size-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
-            ) : (
-              <ChevronRight className="size-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
-            )}
-          </button>
-          {thoughtExpanded && (
-            <div className="ml-3.5 border-l border-zinc-200 pl-3.5 dark:border-zinc-800">
-              <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs leading-relaxed text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-300">
-                {latestReasoning ||
-                  tr(
-                    'External MCP clients (like Gemini Web) keep raw private thoughts on the client side and stream tool invocations here. APW tracks elapsed thinking windows and every executed step.',
-                    'Gemini บนเว็บจะประมวลผลความคิดภายในฝั่งเว็บแล้วส่งคำสั่งมาที่ APW ทีละขั้นตอน โดย APW จะจับจังหวะช่วงที่กำลังคิดและบันทึกทุกขั้นตอนที่รันจริงไว้ให้ตรงนี้'
-                  )}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+      {!isLive && thoughtRow}
 
       {/* Compact Frameless Run / Ran Trace Rows */}
       <div className="space-y-1">
@@ -1399,89 +1407,101 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
         })}
       </div>
 
-      {/* Clear Markdown Summary of What AI Did (like Image 3 & 4) */}
-      <div className="text-[14px] leading-relaxed text-zinc-800 dark:text-zinc-200">
-        <MarkdownContent
-          content={summaryMarkdown}
-          agents={allAgents}
-          onOpenFile={onOpenFile}
-          onSelectAgent={onSelectAgent}
-        />
-      </div>
-
-      {/* Bottom "N files changed +X -Y > [Review]" Footer Bar (exact Image 4 layout) */}
-      {modifiedMap.length > 0 && (
-        <div
-          className="overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50/70 dark:border-white/[0.08] dark:bg-[#13141a]"
-          data-testid="mcp-files-changed-bar"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setChangesExpanded((v) => !v)}
-              className="inline-flex items-center gap-2 font-medium text-zinc-800 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white"
-            >
-              <span>
-                {modifiedMap.length} {tr(modifiedMap.length === 1 ? 'file changed' : 'files changed', 'ไฟล์ที่แก้ไข')}
-              </span>
-              <span className="font-mono text-[11.5px] tabular-nums text-emerald-600 dark:text-emerald-400">
-                +{totalAdded}
-              </span>
-              <span className="font-mono text-[11.5px] tabular-nums text-rose-500 dark:text-rose-400">
-                -{totalRemoved}
-              </span>
-              {changesExpanded ? <ChevronDown className="size-3.5 text-zinc-400" /> : <ChevronRight className="size-3.5 text-zinc-400" />}
-            </button>
-            {onOpenInspector && (
-              <button
-                type="button"
-                onClick={onOpenInspector}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-              >
-                <FileCode2 className="size-3.5 text-zinc-400" />
-                <span>{tr('Review', 'ดู Diff')}</span>
-              </button>
-            )}
-          </div>
-
-          {changesExpanded && (
-            <div className="space-y-3 border-t border-zinc-200 px-4 py-3 dark:border-white/[0.06]">
-              <InlineFileTree
-                lang={lang}
-                files={modifiedMap.map((f) => f.path)}
-                title={tr('Changed Files', 'ไฟล์ที่แก้ไขทั้งหมด')}
-                onOpenFile={onOpenFile}
-                defaultOpen
-              />
-              {modifiedMap.map((f) =>
-                f.call.diff_preview ? (
-                  <RichCodeBlock
-                    key={f.path}
-                    code={f.call.diff_preview}
-                    language="diff"
-                    filePath={f.path}
-                    onOpenFile={onOpenFile}
-                    maxPreviewLines={20}
-                  />
-                ) : null
-              )}
-            </div>
-          )}
+      {/* Live status footer pinned at the bottom while the turn is still in progress */}
+      {isLive && (
+        <div className="space-y-3" data-testid="mcp-live-footer">
+          {progressBar}
+          {thoughtRow}
         </div>
       )}
 
-      {/* Subtle Action Footer (like Image 3) */}
-      <div className="flex items-center gap-3 pt-0.5 text-[11px] text-zinc-400 dark:text-zinc-500">
-        <button
-          type="button"
-          onClick={handleCopySummary}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-        >
-          {copiedSummary ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
-          <span>{copiedSummary ? tr('Copied', 'คัดลอกแล้ว') : tr('Copy summary', 'คัดลอกสรุป')}</span>
-        </button>
-        {timeLabel && <span className="font-mono tabular-nums">{timeLabel}</span>}
-      </div>
+      {!isLive && (
+        <>
+          {/* Clear Markdown Summary of What AI Did (like Image 3 & 4) */}
+          <div className="text-[14px] leading-relaxed text-zinc-800 dark:text-zinc-200">
+            <MarkdownContent
+              content={summaryMarkdown}
+              agents={allAgents}
+              onOpenFile={onOpenFile}
+              onSelectAgent={onSelectAgent}
+            />
+          </div>
+
+          {/* Bottom "N files changed +X -Y > [Review]" Footer Bar (exact Image 4 layout) */}
+          {modifiedMap.length > 0 && (
+            <div
+              className="overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50/70 dark:border-white/[0.08] dark:bg-[#13141a]"
+              data-testid="mcp-files-changed-bar"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setChangesExpanded((v) => !v)}
+                  className="inline-flex items-center gap-2 font-medium text-zinc-800 hover:text-zinc-950 dark:text-zinc-200 dark:hover:text-white"
+                >
+                  <span>
+                    {modifiedMap.length} {tr(modifiedMap.length === 1 ? 'file changed' : 'files changed', 'ไฟล์ที่แก้ไข')}
+                  </span>
+                  <span className="font-mono text-[11.5px] tabular-nums text-emerald-600 dark:text-emerald-400">
+                    +{totalAdded}
+                  </span>
+                  <span className="font-mono text-[11.5px] tabular-nums text-rose-500 dark:text-rose-400">
+                    -{totalRemoved}
+                  </span>
+                  {changesExpanded ? <ChevronDown className="size-3.5 text-zinc-400" /> : <ChevronRight className="size-3.5 text-zinc-400" />}
+                </button>
+                {onOpenInspector && (
+                  <button
+                    type="button"
+                    onClick={onOpenInspector}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <FileCode2 className="size-3.5 text-zinc-400" />
+                    <span>{tr('Review', 'ดู Diff')}</span>
+                  </button>
+                )}
+              </div>
+
+              {changesExpanded && (
+                <div className="space-y-3 border-t border-zinc-200 px-4 py-3 dark:border-white/[0.06]">
+                  <InlineFileTree
+                    lang={lang}
+                    files={modifiedMap.map((f) => f.path)}
+                    title={tr('Changed Files', 'ไฟล์ที่แก้ไขทั้งหมด')}
+                    onOpenFile={onOpenFile}
+                    defaultOpen
+                  />
+                  {modifiedMap.map((f) =>
+                    f.call.diff_preview ? (
+                      <RichCodeBlock
+                        key={f.path}
+                        code={f.call.diff_preview}
+                        language="diff"
+                        filePath={f.path}
+                        onOpenFile={onOpenFile}
+                        maxPreviewLines={20}
+                      />
+                    ) : null
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Subtle Action Footer (like Image 3) */}
+          <div className="flex items-center gap-3 pt-0.5 text-[11px] text-zinc-400 dark:text-zinc-500">
+            <button
+              type="button"
+              onClick={handleCopySummary}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+            >
+              {copiedSummary ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
+              <span>{copiedSummary ? tr('Copied', 'คัดลอกแล้ว') : tr('Copy summary', 'คัดลอกสรุป')}</span>
+            </button>
+            {timeLabel && <span className="font-mono tabular-nums">{timeLabel}</span>}
+          </div>
+        </>
+      )}
     </div>
   );
 });
