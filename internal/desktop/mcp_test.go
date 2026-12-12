@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/apiwat/apw-agent/internal/mcpserver"
@@ -61,6 +62,130 @@ func TestDesktopMCPStartStopAndCopyURL(t *testing.T) {
 	stopRec := post(map[string]any{"action": "stop"})
 	if stopRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on stop, got %d", stopRec.Code)
+	}
+}
+
+func TestDesktopMCPNewThreadAndGetThreadEndpoint(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "README.md"), []byte("# Test Repo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(ws, "apw.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"workspace":"."}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agentsPath := filepath.Join(tmp, "agents.json")
+	t.Setenv("APW_GLOBAL_AGENTS_PATH", agentsPath)
+	if err := os.WriteFile(agentsPath, []byte(`{"agents":[{"id":"builder","name":"Core Builder","role":"Go Engineer"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(cfgPath, "test")
+	mgr := mcpserver.NewManager(filepath.Join(tmp, "mcp.json"))
+	srv.MCP = mgr
+	defer mgr.Stop()
+
+	h := srv.Handler()
+	doAuthed := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rdr = bytes.NewReader(raw)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Authorization", "Bearer "+srv.Token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	ch, unsub := mgr.Subscribe()
+	defer unsub()
+
+	// Empty agent_id is rejected
+	badRec := doAuthed(http.MethodPost, "/api/mcp", map[string]any{"action": "new_thread", "agent_id": ""})
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty agent_id, got %d", badRec.Code)
+	}
+
+	// new_thread action returns new thread and notifies subscribers
+	newRec := doAuthed(http.MethodPost, "/api/mcp", map[string]any{"action": "new_thread", "agent_id": "builder"})
+	if newRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on new_thread, got %d: %s", newRec.Code, newRec.Body.String())
+	}
+	var newResp struct {
+		Thread mcpserver.MCPThread `json:"thread"`
+	}
+	if err := json.Unmarshal(newRec.Body.Bytes(), &newResp); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(newResp.Thread.ID, "mcpt_") || newResp.Thread.AgentID != "builder" || newResp.Thread.CallCount != 0 {
+		t.Fatalf("unexpected new_thread response: %+v", newResp)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("expected new_thread to notify MCP subscribers")
+	}
+
+	// Execute two MCP calls against /mcp/builder
+	mcpTok := mgr.Status().Token
+	mcpHandler := mgr.Handler()
+	callMCP := func(id int, tool string, args map[string]any) {
+		raw, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": tool, "arguments": args},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/mcp/builder", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+mcpTok)
+		rec := httptest.NewRecorder()
+		mcpHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("MCP tool %s failed: %d %s", tool, rec.Code, rec.Body.String())
+		}
+	}
+	callMCP(1, "list_files", map[string]any{})
+	callMCP(2, "read_file", map[string]any{"path": "README.md"})
+
+	// GET /api/mcp/thread validates query param and returns chronological calls
+	missingRec := doAuthed(http.MethodGet, "/api/mcp/thread", nil)
+	if missingRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when thread id missing, got %d", missingRec.Code)
+	}
+	notFoundRec := doAuthed(http.MethodGet, "/api/mcp/thread?id=mcpt_missing", nil)
+	if notFoundRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown thread id, got %d", notFoundRec.Code)
+	}
+
+	getRec := doAuthed(http.MethodGet, "/api/mcp/thread?id="+newResp.Thread.ID, nil)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/mcp/thread, got %d: %s", getRec.Code, getRec.Body.String())
+	}
+	var detail struct {
+		Thread mcpserver.MCPThread `json:"thread"`
+		Calls  []mcpserver.CallLog `json:"calls"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Thread.ID != newResp.Thread.ID || detail.Thread.CallCount != 2 {
+		t.Fatalf("unexpected thread detail: %+v", detail.Thread)
+	}
+	if len(detail.Calls) != 2 || detail.Calls[0].Tool != "list_files" || detail.Calls[1].Tool != "read_file" {
+		t.Fatalf("expected 2 chronological calls [list_files, read_file], got %+v", detail.Calls)
 	}
 }
 

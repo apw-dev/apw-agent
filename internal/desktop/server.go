@@ -84,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/agents", s.handleManageAgents)
 	mux.HandleFunc("GET /api/mcp", s.handleGetMCP)
 	mux.HandleFunc("GET /api/mcp/stream", s.handleStreamMCP)
+	mux.HandleFunc("GET /api/mcp/thread", s.handleGetMCPThread)
 	mux.HandleFunc("POST /api/mcp", s.handleManageMCP)
 	mux.HandleFunc("GET /api/channels", s.handleGetChannels)
 	mux.HandleFunc("POST /api/channels", s.handleUpdateChannels)

@@ -50,6 +50,25 @@ func (s *Server) handleGetMCP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.mcpManager().Status())
 }
 
+// handleGetMCPThread returns one MCP thread and its recorded calls in chronological order (oldest first).
+func (s *Server) handleGetMCPThread(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "thread id is required")
+		return
+	}
+	s.SyncMCPTarget()
+	thread, calls, ok := s.mcpManager().GetThread(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "thread_not_found", "mcp thread not found")
+		return
+	}
+	writeJSON(w, map[string]any{
+		"thread": thread,
+		"calls":  calls,
+	})
+}
+
 // handleStreamMCP pushes live MCP status & streaming command output updates over SSE (0ms lag).
 func (s *Server) handleStreamMCP(w http.ResponseWriter, r *http.Request) {
 	s.SyncMCPTarget()
@@ -155,6 +174,16 @@ func (s *Server) handleManageMCP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_settings", err.Error())
 			return
 		}
+	case "new_thread":
+		thread, err := mgr.NewThread(req.AgentID)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_agent", err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{
+			"thread": thread,
+		})
+		return
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_action", "unsupported mcp action")
 		return

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +32,10 @@ var embeddedIconPNG []byte
 var embeddedIconDataURI = "data:image/png;base64," + base64.StdEncoding.EncodeToString(embeddedIconPNG)
 
 const (
-	maxCallLogs       = 100
-	maxSessions       = 256
+	maxCallLogs        = 2000
+	maxRecentCallLogs  = 100
+	maxSnapshotThreads = 200
+	maxSessions        = 256
 	sessionTTL        = 6 * time.Hour
 	rateLimitBurst    = 60.0
 	rateLimitPerSec   = 2.5
@@ -72,11 +75,12 @@ type TraceStep struct {
 
 // CallLog records one MCP tool invocation for live inspection in the Desktop UI and Agent Chat.
 type CallLog struct {
-	ID             string          `json:"id"`
-	Timestamp      string          `json:"timestamp"`
-	AgentID        string          `json:"agent_id"`
-	AgentName      string          `json:"agent_name"`
-	Tool           string          `json:"tool"`
+	ID              string          `json:"id"`
+	Timestamp       string          `json:"timestamp"`
+	AgentID         string          `json:"agent_id"`
+	AgentName       string          `json:"agent_name"`
+	ThreadID        string          `json:"thread_id,omitempty"`
+	Tool            string          `json:"tool"`
 	Kind           string          `json:"kind,omitempty"`
 	Status         string          `json:"status,omitempty"` // running | done | error
 	Success        bool            `json:"success"`
@@ -98,6 +102,17 @@ type CallLog struct {
 	EstInputTokens int             `json:"est_input_tokens,omitempty"`
 	EstOutputTokens int            `json:"est_output_tokens,omitempty"`
 	Commit         *CommitSnapshot `json:"commit,omitempty"`
+}
+
+// MCPThread groups MCP tool calls for one agent into a named conversation thread.
+type MCPThread struct {
+	ID        string `json:"id"`
+	AgentID   string `json:"agent_id"`
+	AgentName string `json:"agent_name"`
+	Title     string `json:"title"`
+	StartedAt string `json:"started_at"`
+	LastAt    string `json:"last_at"`
+	CallCount int    `json:"call_count"`
 }
 
 // AgentTrafficStat aggregates MCP traffic & estimated tokens for one agent.
@@ -174,10 +189,12 @@ type StatusSnapshot struct {
 	Token                string           `json:"token"`
 	AutoStart            bool            `json:"auto_start"`
 	Workspace            string          `json:"workspace,omitempty"`
-	Agents               []AgentEndpoint  `json:"agents"`
-	Tools                []ToolDefinition `json:"tools"`
-	RecentCalls          []CallLog        `json:"recent_calls"`
-	Traffic              TrafficMetrics   `json:"traffic"`
+	Agents               []AgentEndpoint   `json:"agents"`
+	Tools                []ToolDefinition  `json:"tools"`
+	RecentCalls          []CallLog         `json:"recent_calls"`
+	Threads              []MCPThread       `json:"threads"`
+	CurrentThreads       map[string]string `json:"current_threads"`
+	Traffic              TrafficMetrics    `json:"traffic"`
 }
 
 // SettingsPatch updates persisted MCP settings.
@@ -195,16 +212,19 @@ type SettingsPatch struct {
 type Manager struct {
 	configPath string
 
-	mu         sync.Mutex
-	cfg        Config
-	target     Target
-	httpServer  *http.Server
-	listener    net.Listener
-	port        int
-	sessions    map[string]mcpSession
-	rateBuckets map[string]*rateBucket
-	calls       []CallLog
-	subscribers map[chan struct{}]struct{}
+	mu            sync.Mutex
+	saveMu        sync.Mutex
+	cfg           Config
+	target        Target
+	httpServer    *http.Server
+	listener      net.Listener
+	port          int
+	sessions      map[string]mcpSession
+	rateBuckets   map[string]*rateBucket
+	calls         []CallLog
+	threads       []MCPThread
+	currentThread map[string]string
+	subscribers   map[chan struct{}]struct{}
 
 	tunnel tunnelProcess
 }
@@ -216,11 +236,12 @@ func NewManager(configPath string) *Manager {
 		cfg = defaultConfig()
 	}
 	m := &Manager{
-		configPath:  configPath,
-		cfg:         cfg,
-		sessions:    make(map[string]mcpSession),
-		rateBuckets: make(map[string]*rateBucket),
-		subscribers: make(map[chan struct{}]struct{}),
+		configPath:    configPath,
+		cfg:           cfg,
+		sessions:      make(map[string]mcpSession),
+		rateBuckets:   make(map[string]*rateBucket),
+		currentThread: make(map[string]string),
+		subscribers:   make(map[chan struct{}]struct{}),
 	}
 	m.loadHistory()
 	return m
@@ -543,8 +564,27 @@ func (m *Manager) Status() StatusSnapshot {
 			ws = loaded.Workspace
 		}
 	}
-	calls := make([]CallLog, len(m.calls))
-	copy(calls, m.calls)
+	allCalls := make([]CallLog, len(m.calls))
+	copy(allCalls, m.calls)
+	recentCount := len(m.calls)
+	if recentCount > maxRecentCallLogs {
+		recentCount = maxRecentCallLogs
+	}
+	recentCalls := make([]CallLog, recentCount)
+	copy(recentCalls, m.calls[:recentCount])
+
+	threadCount := len(m.threads)
+	if threadCount > maxSnapshotThreads {
+		threadCount = maxSnapshotThreads
+	}
+	threads := make([]MCPThread, threadCount)
+	copy(threads, m.threads[:threadCount])
+
+	currentThreads := make(map[string]string, len(m.currentThread))
+	for k, v := range m.currentThread {
+		currentThreads[k] = v
+	}
+
 	activeSessions := len(m.sessions)
 	enabledMap := make(map[string]bool, len(cfg.EnabledAgents))
 	for k, v := range cfg.EnabledAgents {
@@ -638,8 +678,10 @@ func (m *Manager) Status() StatusSnapshot {
 		Workspace:            ws,
 		Agents:               endpoints,
 		Tools:                tools,
-		RecentCalls:          calls,
-		Traffic:              computeTrafficMetrics(calls, activeSessions),
+		RecentCalls:          recentCalls,
+		Threads:              threads,
+		CurrentThreads:       currentThreads,
+		Traffic:              computeTrafficMetrics(allCalls, activeSessions),
 	}
 }
 
@@ -1521,6 +1563,257 @@ func (m *Manager) recordCall(ag config.AgentProfile, tool string, ok bool, dur t
 	})
 }
 
+type historyFileV2 struct {
+	Version int               `json:"version"`
+	Calls   []CallLog         `json:"calls"`
+	Threads []MCPThread       `json:"threads"`
+	Current map[string]string `json:"current"`
+}
+
+func newThreadID() string {
+	var raw [4]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("mcpt_%d_%d", time.Now().UTC().UnixMilli(), time.Now().UnixNano()%100000)
+	}
+	return fmt.Sprintf("mcpt_%d_%s", time.Now().UTC().UnixMilli(), hex.EncodeToString(raw[:]))
+}
+
+func normalizeThreadAgentID(agentID string) string {
+	id := strings.TrimSpace(agentID)
+	if id == "" {
+		return "ceo"
+	}
+	return id
+}
+
+func deriveThreadTitle(c CallLog) string {
+	raw := strings.TrimSpace(c.PromptText)
+	if raw == "" {
+		raw = strings.TrimSpace(c.Summary)
+	}
+	if raw == "" {
+		return "MCP chat"
+	}
+	raw = strings.Join(strings.Fields(raw), " ")
+	runes := []rune(raw)
+	if len(runes) > 80 {
+		return strings.TrimSpace(string(runes[:80]))
+	}
+	return raw
+}
+
+func parseHistoryTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func normalizeLoadedCalls(calls []CallLog) []CallLog {
+	if len(calls) > maxCallLogs {
+		calls = calls[:maxCallLogs]
+	}
+	for i := range calls {
+		if calls[i].Status == "" || calls[i].Status == "running" {
+			if calls[i].Success {
+				calls[i].Status = "done"
+			} else {
+				calls[i].Status = "error"
+			}
+		}
+	}
+	return calls
+}
+
+func (m *Manager) findCurrentThreadKeyLocked(agentID string) string {
+	if tid := m.currentThread[agentID]; tid != "" {
+		return agentID
+	}
+	for k, tid := range m.currentThread {
+		if strings.EqualFold(k, agentID) && tid != "" {
+			return k
+		}
+	}
+	return agentID
+}
+
+func (m *Manager) countCallsInThreadLocked(threadID string) int {
+	n := 0
+	for i := range m.calls {
+		if m.calls[i].ThreadID == threadID {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Manager) isFirstCallInThreadLocked(threadID, callID string) bool {
+	lastIdx := -1
+	for i := range m.calls {
+		if m.calls[i].ThreadID == threadID {
+			lastIdx = i
+		}
+	}
+	return lastIdx >= 0 && m.calls[lastIdx].ID == callID
+}
+
+func (m *Manager) ensureThreadForCallLocked(entry *CallLog, isNewCall bool) {
+	agID := normalizeThreadAgentID(entry.AgentID)
+	agName := strings.TrimSpace(entry.AgentName)
+	if agName == "" {
+		agName = agID
+	}
+	now := strings.TrimSpace(entry.Timestamp)
+	if now == "" {
+		now = time.Now().UTC().Format(time.RFC3339)
+	}
+
+	if m.currentThread == nil {
+		m.currentThread = make(map[string]string)
+	}
+
+	tid := strings.TrimSpace(entry.ThreadID)
+	if tid == "" {
+		key := m.findCurrentThreadKeyLocked(agID)
+		tid = m.currentThread[key]
+		if tid == "" {
+			tid = newThreadID()
+			m.threads = append([]MCPThread{{
+				ID:        tid,
+				AgentID:   agID,
+				AgentName: agName,
+				Title:     "MCP chat",
+				StartedAt: now,
+				LastAt:    now,
+				CallCount: 0,
+			}}, m.threads...)
+			m.currentThread[agID] = tid
+		}
+		entry.ThreadID = tid
+	}
+
+	tIdx := -1
+	for i := range m.threads {
+		if m.threads[i].ID == tid {
+			tIdx = i
+			break
+		}
+	}
+	if tIdx < 0 {
+		m.threads = append([]MCPThread{{
+			ID:        tid,
+			AgentID:   agID,
+			AgentName: agName,
+			Title:     "MCP chat",
+			StartedAt: now,
+			LastAt:    now,
+			CallCount: 0,
+		}}, m.threads...)
+		tIdx = 0
+	}
+
+	if isNewCall {
+		if m.threads[tIdx].CallCount == 0 {
+			m.threads[tIdx].Title = deriveThreadTitle(*entry)
+			if m.threads[tIdx].StartedAt == "" {
+				m.threads[tIdx].StartedAt = now
+			}
+		}
+		m.threads[tIdx].CallCount++
+	} else if m.threads[tIdx].CallCount == m.countCallsInThreadLocked(tid) && m.isFirstCallInThreadLocked(tid, entry.ID) {
+		m.threads[tIdx].Title = deriveThreadTitle(*entry)
+	}
+
+	m.threads[tIdx].LastAt = now
+	if m.threads[tIdx].AgentName == "" && agName != "" {
+		m.threads[tIdx].AgentName = agName
+	}
+
+	if tIdx > 0 {
+		th := m.threads[tIdx]
+		copy(m.threads[1:tIdx+1], m.threads[:tIdx])
+		m.threads[0] = th
+	}
+}
+
+// NewThread starts a fresh empty MCP conversation thread for agentID and makes it current.
+func (m *Manager) NewThread(agentID string) (MCPThread, error) {
+	id := strings.TrimSpace(agentID)
+	if id == "" {
+		return MCPThread{}, errors.New("agent_id is required")
+	}
+	agName := id
+	if ag, ok := m.resolveAgent(id); ok {
+		id = ag.ID
+		if strings.TrimSpace(ag.Name) != "" {
+			agName = ag.Name
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	th := MCPThread{
+		ID:        newThreadID(),
+		AgentID:   id,
+		AgentName: agName,
+		Title:     "MCP chat",
+		StartedAt: now,
+		LastAt:    now,
+		CallCount: 0,
+	}
+
+	m.mu.Lock()
+	if m.currentThread == nil {
+		m.currentThread = make(map[string]string)
+	}
+	for k := range m.currentThread {
+		if strings.EqualFold(k, id) && k != id {
+			delete(m.currentThread, k)
+		}
+	}
+	m.currentThread[id] = th.ID
+	m.threads = append([]MCPThread{th}, m.threads...)
+	m.mu.Unlock()
+
+	m.notifySubscribers()
+	m.saveHistory()
+	return th, nil
+}
+
+// GetThread returns one MCP thread and its recorded calls in chronological order (oldest first).
+func (m *Manager) GetThread(id string) (MCPThread, []CallLog, bool) {
+	want := strings.TrimSpace(id)
+	if want == "" {
+		return MCPThread{}, nil, false
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var found *MCPThread
+	for i := range m.threads {
+		if m.threads[i].ID == want {
+			th := m.threads[i]
+			found = &th
+			break
+		}
+	}
+	if found == nil {
+		return MCPThread{}, nil, false
+	}
+
+	calls := make([]CallLog, 0)
+	for i := len(m.calls) - 1; i >= 0; i-- {
+		if m.calls[i].ThreadID == want {
+			calls = append(calls, m.calls[i])
+		}
+	}
+	return *found, calls, true
+}
+
 func (m *Manager) historyPath() string {
 	if strings.TrimSpace(m.configPath) == "" {
 		return ""
@@ -1534,36 +1827,131 @@ func (m *Manager) loadHistory() {
 		return
 	}
 	data, err := os.ReadFile(p)
-	if err != nil || len(bytes.TrimSpace(data)) == 0 {
+	if err != nil {
 		return
 	}
-	var loaded []CallLog
-	if err := json.Unmarshal(data, &loaded); err != nil {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
 		return
 	}
-	if len(loaded) > maxCallLogs {
-		loaded = loaded[:maxCallLogs]
-	}
-	for i := range loaded {
-		if loaded[i].Status == "" || loaded[i].Status == "running" {
-			if loaded[i].Success {
-				loaded[i].Status = "done"
-			} else {
-				loaded[i].Status = "error"
+
+	if trimmed[0] == '[' {
+		var loaded []CallLog
+		if err := json.Unmarshal(trimmed, &loaded); err != nil {
+			return
+		}
+		loaded = normalizeLoadedCalls(loaded)
+		threadMap := make(map[string]*MCPThread)
+		threadOrder := make([]string, 0)
+		for i := range loaded {
+			agID := normalizeThreadAgentID(loaded[i].AgentID)
+			agName := strings.TrimSpace(loaded[i].AgentName)
+			if agName == "" {
+				agName = agID
+			}
+			tid := strings.TrimSpace(loaded[i].ThreadID)
+			if tid == "" {
+				tid = "legacy-" + agID
+				loaded[i].ThreadID = tid
+			}
+			th, ok := threadMap[tid]
+			if !ok {
+				title := "Earlier MCP history"
+				if tid != "legacy-"+agID {
+					title = deriveThreadTitle(loaded[i])
+				}
+				threadMap[tid] = &MCPThread{
+					ID:        tid,
+					AgentID:   agID,
+					AgentName: agName,
+					Title:     title,
+					StartedAt: loaded[i].Timestamp,
+					LastAt:    loaded[i].Timestamp,
+					CallCount: 1,
+				}
+				threadOrder = append(threadOrder, tid)
+				continue
+			}
+			th.CallCount++
+			if th.AgentName == "" && agName != "" {
+				th.AgentName = agName
+			}
+			if ts, ok := parseHistoryTime(loaded[i].Timestamp); ok {
+				if curStart, okStart := parseHistoryTime(th.StartedAt); !okStart || ts.Before(curStart) {
+					th.StartedAt = loaded[i].Timestamp
+				}
+				if curLast, okLast := parseHistoryTime(th.LastAt); !okLast || ts.After(curLast) {
+					th.LastAt = loaded[i].Timestamp
+				}
 			}
 		}
+		threads := make([]MCPThread, 0, len(threadOrder))
+		for _, tid := range threadOrder {
+			threads = append(threads, *threadMap[tid])
+		}
+		sort.SliceStable(threads, func(i, j int) bool {
+			ti, oki := parseHistoryTime(threads[i].LastAt)
+			tj, okj := parseHistoryTime(threads[j].LastAt)
+			if oki && okj {
+				return ti.After(tj)
+			}
+			return oki && !okj
+		})
+
+		m.mu.Lock()
+		m.calls = loaded
+		m.threads = threads
+		m.currentThread = make(map[string]string)
+		m.mu.Unlock()
+		return
+	}
+
+	var doc historyFileV2
+	if err := json.Unmarshal(trimmed, &doc); err != nil {
+		return
+	}
+	calls := normalizeLoadedCalls(doc.Calls)
+	threads := doc.Threads
+	if threads == nil {
+		threads = []MCPThread{}
+	}
+	current := doc.Current
+	if current == nil {
+		current = make(map[string]string)
 	}
 	m.mu.Lock()
-	m.calls = loaded
+	m.calls = calls
+	m.threads = threads
+	m.currentThread = current
 	m.mu.Unlock()
 }
 
-func (m *Manager) saveHistorySnapshot(snapshot []CallLog) {
+func (m *Manager) saveHistory() {
 	p := m.historyPath()
 	if p == "" {
 		return
 	}
-	data, err := json.MarshalIndent(snapshot, "", "  ")
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+
+	m.mu.Lock()
+	calls := make([]CallLog, len(m.calls))
+	copy(calls, m.calls)
+	threads := make([]MCPThread, len(m.threads))
+	copy(threads, m.threads)
+	current := make(map[string]string, len(m.currentThread))
+	for k, v := range m.currentThread {
+		current[k] = v
+	}
+	m.mu.Unlock()
+
+	doc := historyFileV2{
+		Version: 2,
+		Calls:   calls,
+		Threads: threads,
+		Current: current,
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return
 	}
@@ -1626,6 +2014,7 @@ func (m *Manager) beginCall(ag config.AgentProfile, toolName string, rawArgs jso
 		Summary:     "Running " + promptText,
 	}
 	m.mu.Lock()
+	m.ensureThreadForCallLocked(&entry, true)
 	m.calls = append([]CallLog{entry}, m.calls...)
 	if len(m.calls) > maxCallLogs {
 		m.calls = m.calls[:maxCallLogs]
@@ -1681,22 +2070,25 @@ func (m *Manager) finishCall(id string, entry CallLog) {
 	replaced := false
 	for i := range m.calls {
 		if m.calls[i].ID == entry.ID {
+			if entry.ThreadID == "" {
+				entry.ThreadID = m.calls[i].ThreadID
+			}
 			m.calls[i] = entry
+			m.ensureThreadForCallLocked(&m.calls[i], false)
 			replaced = true
 			break
 		}
 	}
 	if !replaced {
+		m.ensureThreadForCallLocked(&entry, true)
 		m.calls = append([]CallLog{entry}, m.calls...)
 		if len(m.calls) > maxCallLogs {
 			m.calls = m.calls[:maxCallLogs]
 		}
 	}
-	snapshot := make([]CallLog, len(m.calls))
-	copy(snapshot, m.calls)
 	m.mu.Unlock()
 	m.notifySubscribers()
-	m.saveHistorySnapshot(snapshot)
+	m.saveHistory()
 }
 
 func (m *Manager) recordCallEntry(entry CallLog) {
@@ -1714,15 +2106,14 @@ func (m *Manager) recordCallEntry(entry CallLog) {
 		}
 	}
 	m.mu.Lock()
+	m.ensureThreadForCallLocked(&entry, true)
 	m.calls = append([]CallLog{entry}, m.calls...)
 	if len(m.calls) > maxCallLogs {
 		m.calls = m.calls[:maxCallLogs]
 	}
-	snapshot := make([]CallLog, len(m.calls))
-	copy(snapshot, m.calls)
 	m.mu.Unlock()
 	m.notifySubscribers()
-	m.saveHistorySnapshot(snapshot)
+	m.saveHistory()
 }
 
 func inferLanguageFromPath(p string) string {

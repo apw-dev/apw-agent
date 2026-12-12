@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/apiwat/apw-agent/internal/config"
 )
@@ -566,6 +569,288 @@ func TestMCPLiveStreamingSubscribeAndLifecycle(t *testing.T) {
 	})
 	if mgr.Status().RecentCalls[0].Status != "done" {
 		t.Fatalf("expected finished CallLog status=done, got %q", mgr.Status().RecentCalls[0].Status)
+	}
+}
+
+func TestMCPThreadStampingAndTitleTruncation(t *testing.T) {
+	mgr, _, _, tok := setupTestManager(t, true)
+	h := mgr.Handler()
+
+	postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "read_file", "arguments": map[string]any{"path": "src/hello.go"}},
+	})
+	postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "list_files", "arguments": map[string]any{}},
+	})
+	postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{"name": "list_team_agents", "arguments": map[string]any{}},
+	})
+
+	snap := mgr.Status()
+	if len(snap.RecentCalls) != 3 {
+		t.Fatalf("expected 3 calls, got %d", len(snap.RecentCalls))
+	}
+	ceoCall := snap.RecentCalls[0]
+	builderCall2 := snap.RecentCalls[1]
+	builderCall1 := snap.RecentCalls[2]
+
+	if !strings.HasPrefix(builderCall1.ThreadID, "mcpt_") || builderCall1.ThreadID != builderCall2.ThreadID {
+		t.Fatalf("expected builder calls to share mcpt_ thread id, got %q and %q", builderCall1.ThreadID, builderCall2.ThreadID)
+	}
+	if !strings.HasPrefix(ceoCall.ThreadID, "mcpt_") || ceoCall.ThreadID == builderCall1.ThreadID {
+		t.Fatalf("expected ceo call to have distinct mcpt_ thread id, got %q vs %q", ceoCall.ThreadID, builderCall1.ThreadID)
+	}
+	if snap.CurrentThreads["builder"] != builderCall1.ThreadID || snap.CurrentThreads["ceo"] != ceoCall.ThreadID {
+		t.Fatalf("unexpected current_threads: %+v", snap.CurrentThreads)
+	}
+
+	var builderThread *MCPThread
+	for i := range snap.Threads {
+		if snap.Threads[i].ID == builderCall1.ThreadID {
+			builderThread = &snap.Threads[i]
+			break
+		}
+	}
+	if builderThread == nil || builderThread.CallCount != 2 {
+		t.Fatalf("expected builder thread with CallCount=2, got %+v", builderThread)
+	}
+	if builderThread.Title != "Read `src/hello.go`" {
+		t.Fatalf("expected title from first call prompt, got %q", builderThread.Title)
+	}
+
+	// Long multi-byte Thai prompt is trimmed safely to <= 80 runes
+	longPrompt := strings.Repeat("ทดสอบการตัดข้อความ", 10)
+	mgr.recordCallEntry(CallLog{
+		AgentID:    "ui",
+		AgentName:  "UI Designer",
+		Tool:       "ask_agent",
+		Success:    true,
+		PromptText: longPrompt,
+	})
+	snap2 := mgr.Status()
+	var uiThread *MCPThread
+	for i := range snap2.Threads {
+		if snap2.Threads[i].AgentID == "ui" {
+			uiThread = &snap2.Threads[i]
+			break
+		}
+	}
+	if uiThread == nil || !utf8.ValidString(uiThread.Title) || len([]rune(uiThread.Title)) != 80 {
+		t.Fatalf("expected valid 80-rune title, got %+v", uiThread)
+	}
+}
+
+func TestMCPNewThreadSwitchingAndGetThread(t *testing.T) {
+	mgr, _, _, tok := setupTestManager(t, false)
+	h := mgr.Handler()
+
+	if _, err := mgr.NewThread("   "); err == nil {
+		t.Fatal("expected error for empty agent_id in NewThread")
+	}
+
+	postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "list_files", "arguments": map[string]any{}},
+	})
+	t1ID := mgr.Status().CurrentThreads["builder"]
+	if t1ID == "" {
+		t.Fatal("expected current thread to be created on first call")
+	}
+
+	ch, unsub := mgr.Subscribe()
+	defer unsub()
+
+	t2, err := mgr.NewThread("builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("expected NewThread to notify subscribers")
+	}
+	if t2.ID == t1ID || !strings.HasPrefix(t2.ID, "mcpt_") || t2.Title != "MCP chat" || t2.CallCount != 0 || t2.AgentName != "Core Builder" {
+		t.Fatalf("unexpected new thread: %+v (old=%s)", t2, t1ID)
+	}
+	if mgr.Status().CurrentThreads["builder"] != t2.ID {
+		t.Fatalf("expected current_threads[builder]=%q, got %q", t2.ID, mgr.Status().CurrentThreads["builder"])
+	}
+
+	postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "read_file", "arguments": map[string]any{"path": "src/hello.go"}},
+	})
+
+	snap := mgr.Status()
+	if snap.RecentCalls[0].ThreadID != t2.ID {
+		t.Fatalf("expected new call stamped with %q, got %q", t2.ID, snap.RecentCalls[0].ThreadID)
+	}
+
+	gotT1, calls1, ok1 := mgr.GetThread(t1ID)
+	gotT2, calls2, ok2 := mgr.GetThread(t2.ID)
+	if !ok1 || !ok2 {
+		t.Fatalf("expected both threads to exist (ok1=%v ok2=%v)", ok1, ok2)
+	}
+	if gotT1.CallCount != 1 || len(calls1) != 1 || calls1[0].Tool != "list_files" {
+		t.Fatalf("unexpected thread 1 calls: %+v (%+v)", gotT1, calls1)
+	}
+	if gotT2.CallCount != 1 || len(calls2) != 1 || calls2[0].Tool != "read_file" || gotT2.Title != "Read `src/hello.go`" {
+		t.Fatalf("unexpected thread 2 calls: %+v (%+v)", gotT2, calls2)
+	}
+}
+
+func TestMCPHistoryCap2000AndRecentCallsCap100(t *testing.T) {
+	mgr := NewManager("")
+	for i := 0; i < 2050; i++ {
+		mgr.recordCallEntry(CallLog{
+			ID:         fmt.Sprintf("c-%04d", i),
+			Timestamp:  "2026-12-12T10:00:00Z",
+			AgentID:    "builder",
+			AgentName:  "Core Builder",
+			Tool:       "read_file",
+			Success:    true,
+			PromptText: fmt.Sprintf("call-%04d", i),
+		})
+	}
+
+	if len(mgr.calls) != 2000 {
+		t.Fatalf("expected internal calls capped at 2000, got %d", len(mgr.calls))
+	}
+	if mgr.calls[0].ID != "c-2049" || mgr.calls[1999].ID != "c-0050" {
+		t.Fatalf("unexpected newest/oldest retained calls: first=%s last=%s", mgr.calls[0].ID, mgr.calls[1999].ID)
+	}
+
+	snap := mgr.Status()
+	if len(snap.RecentCalls) != 100 {
+		t.Fatalf("expected Status().RecentCalls capped at 100, got %d", len(snap.RecentCalls))
+	}
+	if snap.RecentCalls[0].ID != "c-2049" || snap.RecentCalls[99].ID != "c-1950" {
+		t.Fatalf("unexpected RecentCalls range: first=%s last=%s", snap.RecentCalls[0].ID, snap.RecentCalls[99].ID)
+	}
+	if snap.Traffic.TotalCalls != 2000 {
+		t.Fatalf("expected Traffic.TotalCalls=2000, got %d", snap.Traffic.TotalCalls)
+	}
+
+	// Threads list in StatusSnapshot is capped at 200 (newest first)
+	for i := 0; i < 205; i++ {
+		if _, err := mgr.NewThread("builder"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap2 := mgr.Status()
+	if len(snap2.Threads) != 200 {
+		t.Fatalf("expected Status().Threads capped at 200, got %d", len(snap2.Threads))
+	}
+}
+
+func TestMCPLegacyHistoryArrayLoadAndV2RoundTrip(t *testing.T) {
+	tmp := t.TempDir()
+	mcpCfgPath := filepath.Join(tmp, "mcp.json")
+	histPath := filepath.Join(tmp, "mcp-history.json")
+
+	legacyCalls := []CallLog{
+		{
+			ID:        "old-2",
+			Timestamp: "2026-12-10T10:02:00Z",
+			AgentID:   "builder",
+			AgentName: "Core Builder",
+			Tool:      "write_file",
+			Status:    "running",
+			Success:   true,
+			Summary:   "Wrote file",
+		},
+		{
+			ID:        "old-ceo",
+			Timestamp: "2026-12-10T10:01:30Z",
+			AgentID:   "ceo",
+			AgentName: "CEO Orchestrator",
+			Tool:      "list_team_agents",
+			Success:   true,
+			Summary:   "Listed team",
+		},
+		{
+			ID:        "old-1",
+			Timestamp: "2026-12-10T10:01:00Z",
+			AgentID:   "builder",
+			AgentName: "Core Builder",
+			Tool:      "read_file",
+			Success:   true,
+			Summary:   "Read file",
+		},
+	}
+	rawLegacy, err := json.MarshalIndent(legacyCalls, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(histPath, rawLegacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(mcpCfgPath)
+	snap := mgr.Status()
+	if len(snap.RecentCalls) != 3 {
+		t.Fatalf("expected 3 legacy calls loaded, got %d", len(snap.RecentCalls))
+	}
+	if snap.RecentCalls[0].ThreadID != "legacy-builder" || snap.RecentCalls[0].Status != "done" {
+		t.Fatalf("expected legacy-builder thread and normalized status=done, got %+v", snap.RecentCalls[0])
+	}
+	if snap.RecentCalls[1].ThreadID != "legacy-ceo" {
+		t.Fatalf("expected legacy-ceo thread, got %+v", snap.RecentCalls[1])
+	}
+
+	legacyThread, legacyThreadCalls, ok := mgr.GetThread("legacy-builder")
+	if !ok {
+		t.Fatal("expected legacy-builder thread to exist")
+	}
+	if legacyThread.Title != "Earlier MCP history" || legacyThread.CallCount != 2 {
+		t.Fatalf("unexpected legacy-builder thread metadata: %+v", legacyThread)
+	}
+	if len(legacyThreadCalls) != 2 || legacyThreadCalls[0].ID != "old-1" || legacyThreadCalls[1].ID != "old-2" {
+		t.Fatalf("expected chronological legacy calls [old-1, old-2], got %+v", legacyThreadCalls)
+	}
+
+	// Start a new thread and record a call -> persists v2 format
+	tNew, err := mgr.NewThread("builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.recordCallEntry(CallLog{
+		ID:         "new-1",
+		Timestamp:  "2026-12-12T12:00:00Z",
+		AgentID:    "builder",
+		AgentName:  "Core Builder",
+		Tool:       "run_command",
+		Success:    true,
+		PromptText: "Run go test ./...",
+	})
+
+	savedRaw, err := os.ReadFile(histPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var savedDoc historyFileV2
+	if err := json.Unmarshal(savedRaw, &savedDoc); err != nil {
+		t.Fatalf("expected v2 JSON object on disk: %v\n%s", err, string(savedRaw))
+	}
+	if savedDoc.Version != 2 || savedDoc.Current["builder"] != tNew.ID {
+		t.Fatalf("unexpected v2 file header: %+v", savedDoc)
+	}
+
+	// Reload in a fresh Manager and verify identical round-trip
+	reloaded := NewManager(mcpCfgPath)
+	snap1 := mgr.Status()
+	snap2 := reloaded.Status()
+	if !reflect.DeepEqual(snap1.RecentCalls, snap2.RecentCalls) {
+		t.Fatalf("RecentCalls mismatch after v2 reload:\n%#v\nvs\n%#v", snap1.RecentCalls, snap2.RecentCalls)
+	}
+	if !reflect.DeepEqual(snap1.Threads, snap2.Threads) {
+		t.Fatalf("Threads mismatch after v2 reload:\n%#v\nvs\n%#v", snap1.Threads, snap2.Threads)
+	}
+	if !reflect.DeepEqual(snap1.CurrentThreads, snap2.CurrentThreads) {
+		t.Fatalf("CurrentThreads mismatch after v2 reload:\n%#v\nvs\n%#v", snap1.CurrentThreads, snap2.CurrentThreads)
 	}
 }
 
