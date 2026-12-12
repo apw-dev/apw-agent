@@ -890,7 +890,7 @@ export function McpServerView({
               <div className="space-y-1.5">
               {(mcp?.tools || []).map((t) => {
                 const isMutating = ['write_file', 'patch_file', 'run_command', 'ask_agent', 'delegate_as_agent'].includes(t.name);
-                const badge = !isMutating
+                const badge: { cls: string; label: string; title?: string } = !isMutating
                   ? {
                       cls: 'bg-emerald-500/15 text-emerald-400',
                       label: tr('Read-Only', 'อ่านอย่างเดียว'),
@@ -903,7 +903,11 @@ export function McpServerView({
                     : mcp?.skip_client_confirm !== false
                       ? {
                           cls: 'bg-sky-500/15 text-sky-400',
-                          label: tr('Write · Auto (DevMode)', 'แก้ไขได้ · อัตโนมัติ (DevMode)'),
+                          label: tr('Write · Skip-confirm hint (Gemini may still ask)', 'แก้ไขได้ · ส่ง hint ข้ามยืนยัน (Gemini อาจยังถาม)'),
+                          title: tr(
+                            'APW only sends read-only hints; Gemini decides itself and may still ask for confirmation.',
+                            'APW ส่งได้เพียง hint แบบอ่านอย่างเดียว Gemini เป็นผู้ตัดสินใจเองและอาจยังถามยืนยัน'
+                          ),
                         }
                       : {
                           cls: 'bg-amber-500/15 text-amber-400',
@@ -918,7 +922,7 @@ export function McpServerView({
                       <p className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">{t.name}</p>
                       <p className="text-[11px] text-zinc-500 dark:text-zinc-400">{t.description}</p>
                     </div>
-                    <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold', badge.cls)}>
+                    <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold', badge.cls)} title={badge.title}>
                       {badge.label}
                     </span>
                   </div>
