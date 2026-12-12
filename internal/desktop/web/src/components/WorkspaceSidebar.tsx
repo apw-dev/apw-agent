@@ -1,7 +1,10 @@
 import * as React from 'react';
 import {
   BarChart3,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Crown,
   FolderOpen,
   Loader2,
@@ -82,6 +85,89 @@ export function WorkspaceSidebar({
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
   const [filter, setFilter] = React.useState('');
+  const [projectMenuOpen, setProjectMenuOpen] = React.useState(false);
+  const projectMenuRef = React.useRef<HTMLDivElement | null>(null);
+
+  const { activeJobs, finishedJobs, hasRunningJob, hasActiveJobSelected } = React.useMemo(() => {
+    const active: TaskJob[] = [];
+    const finished: TaskJob[] = [];
+    let runningAny = false;
+    let selectedInList = false;
+    for (const j of jobs) {
+      if (activeJobId && j.id === activeJobId) {
+        selectedInList = true;
+      }
+      const st = (j.status || '').trim().toLowerCase();
+      const running = RUNNING_TASK_STATUSES.includes(st);
+      if (running) runningAny = true;
+      if (running || isReadyStatus(st) || isPreviewStatus(st)) {
+        active.push(j);
+      } else {
+        finished.push(j);
+      }
+    }
+    return {
+      activeJobs: active,
+      finishedJobs: finished,
+      hasRunningJob: runningAny,
+      hasActiveJobSelected: selectedInList,
+    };
+  }, [jobs, activeJobId]);
+
+  const [worktreesExpanded, setWorktreesExpanded] = React.useState(
+    () => hasRunningJob || hasActiveJobSelected
+  );
+  const [showAllWorktrees, setShowAllWorktrees] = React.useState(false);
+  const prevAutoExpandRef = React.useRef({
+    running: hasRunningJob,
+    selectedId: hasActiveJobSelected ? activeJobId : undefined,
+  });
+
+  React.useEffect(() => {
+    const prev = prevAutoExpandRef.current;
+    const becameRunning = !prev.running && hasRunningJob;
+    const selectedChanged = hasActiveJobSelected && prev.selectedId !== activeJobId;
+    if (becameRunning || selectedChanged) {
+      setWorktreesExpanded(true);
+    }
+    prevAutoExpandRef.current = {
+      running: hasRunningJob,
+      selectedId: hasActiveJobSelected ? activeJobId : undefined,
+    };
+  }, [hasRunningJob, hasActiveJobSelected, activeJobId]);
+
+  React.useEffect(() => {
+    if (!projectMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
+        setProjectMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setProjectMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('click', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('click', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [projectMenuOpen]);
+
+  React.useEffect(() => {
+    if (projects.length === 0) {
+      setProjectMenuOpen(false);
+    }
+  }, [projects.length]);
+
+  const MAX_WORKTREES = 10;
+  const visibleWorktrees = showAllWorktrees
+    ? [...activeJobs, ...finishedJobs].slice(0, MAX_WORKTREES)
+    : activeJobs.slice(0, MAX_WORKTREES);
 
   const filteredSessions = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -144,14 +230,77 @@ export function WorkspaceSidebar({
           </div>
         </div>
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => void chooseWorkspace()}
-            title={tr('Open repository folder (Ctrl+O)', 'เปิดโฟลเดอร์โปรเจกต์ (Ctrl+O)')}
-            className="grid size-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-          >
-            <FolderOpen className="size-3.5" />
-          </button>
+          <div ref={projectMenuRef} className="relative">
+            <button
+              type="button"
+              data-testid="project-menu-trigger"
+              onClick={() => {
+                if (projects.length === 0) {
+                  void chooseWorkspace();
+                } else {
+                  setProjectMenuOpen((v) => !v);
+                }
+              }}
+              title={tr('Open repository folder (Ctrl+O)', 'เปิดโฟลเดอร์โปรเจกต์ (Ctrl+O)')}
+              aria-label={tr('Open repository folder (Ctrl+O)', 'เปิดโฟลเดอร์โปรเจกต์ (Ctrl+O)')}
+              aria-haspopup={projects.length > 0 ? 'menu' : undefined}
+              aria-expanded={projects.length > 0 ? projectMenuOpen : undefined}
+              className="grid size-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            >
+              <FolderOpen className="size-3.5" />
+            </button>
+            {projectMenuOpen && projects.length > 0 && (
+              <div
+                data-testid="project-menu"
+                role="menu"
+                className="absolute right-0 top-full z-30 mt-1.5 w-60 overflow-hidden rounded-xl border border-zinc-200 bg-white p-1 shadow-lg dark:border-zinc-800 dark:bg-[#141419]"
+              >
+                <div className="max-h-60 space-y-0.5 overflow-y-auto">
+                  {projects.map((p) => (
+                    <button
+                      key={p.path}
+                      type="button"
+                      role="menuitem"
+                      data-active={p.active ? 'true' : undefined}
+                      onClick={() => {
+                        setProjectMenuOpen(false);
+                        void onSwitchWorkspace(p.path);
+                      }}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors',
+                        p.active
+                          ? 'bg-blue-500/12 font-semibold text-blue-500 dark:text-blue-300'
+                          : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/70'
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {p.active ? (
+                          <Check className="size-3 shrink-0 text-blue-500 dark:text-blue-300" />
+                        ) : (
+                          <span className="size-3 shrink-0" />
+                        )}
+                        <span className="truncate">{p.name}</span>
+                      </span>
+                      {p.running && <span className="size-2 shrink-0 rounded-full bg-amber-400 animate-pulse" />}
+                    </button>
+                  ))}
+                </div>
+                <div className="my-1 border-t border-zinc-200/80 dark:border-zinc-800" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setProjectMenuOpen(false);
+                    void chooseWorkspace();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+                >
+                  <FolderOpen className="size-3.5 shrink-0 text-zinc-400" />
+                  <span className="truncate">{tr('Open folder… (Ctrl+O)', 'เปิดโฟลเดอร์… (Ctrl+O)')}</span>
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             data-testid="new-conversation-btn"
@@ -319,89 +468,88 @@ export function WorkspaceSidebar({
         {/* Parallel Worktree Tasks (T3 Code-style multi-worktree switcher) */}
         {jobs.length > 0 && (
           <div data-testid="parallel-worktree-tasks">
-            <div className="mb-1.5 flex items-center justify-between px-1.5">
-              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
-                {tr('Parallel Worktrees', 'งานขนาน (Worktrees)')}
-              </span>
+            <div className="mb-1.5 flex items-center justify-between gap-1.5 px-1.5">
+              <button
+                type="button"
+                data-testid="worktrees-toggle"
+                aria-expanded={worktreesExpanded}
+                onClick={() => setWorktreesExpanded((v) => !v)}
+                className="inline-flex min-w-0 items-center gap-1 rounded-md py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+              >
+                {worktreesExpanded ? (
+                  <ChevronDown className="size-3 shrink-0" />
+                ) : (
+                  <ChevronRight className="size-3 shrink-0" />
+                )}
+                <span className="truncate">
+                  {tr('Parallel Worktrees', 'งานขนาน')} ({activeJobs.length})
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => onNewChat()}
-                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-sky-500 hover:bg-sky-500/10"
+                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-sky-500 hover:bg-sky-500/10"
               >
                 <Plus className="size-3" />
                 <span>{tr('Parallel', 'เพิ่มงานขนาน')}</span>
               </button>
             </div>
-            <div className="space-y-1">
-              {jobs.slice(0, 6).map((j) => {
-                const running = RUNNING_TASK_STATUSES.includes((j.status || '').toLowerCase());
-                const selected = j.id === activeJobId;
-                return (
-                  <button
-                    key={j.id}
-                    type="button"
-                    data-testid="worktree-task-item"
-                    onClick={() => onSelectJob?.(j)}
-                    className={cn(
-                      'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors',
-                      selected
-                        ? 'bg-sky-500/12 text-sky-600 dark:text-sky-300'
-                        : 'text-zinc-600 hover:bg-zinc-200/40 dark:text-zinc-300 dark:hover:bg-zinc-800/50'
-                    )}
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      {running ? (
-                        <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" />
-                      ) : (
-                        <span
-                          className={cn(
-                            'size-2 shrink-0 rounded-full',
-                            isReadyStatus(j.status) || j.status === 'succeeded'
-                              ? 'bg-emerald-400'
-                              : isPreviewStatus(j.status)
-                                ? 'bg-amber-400'
-                                : 'bg-rose-400'
-                          )}
-                        />
+            {worktreesExpanded && (
+              <div className="space-y-1">
+                {visibleWorktrees.map((j) => {
+                  const st = (j.status || '').trim().toLowerCase();
+                  const running = RUNNING_TASK_STATUSES.includes(st);
+                  const selected = j.id === activeJobId;
+                  return (
+                    <button
+                      key={j.id}
+                      type="button"
+                      data-testid="worktree-task-item"
+                      onClick={() => onSelectJob?.(j)}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors',
+                        selected
+                          ? 'bg-sky-500/12 text-sky-600 dark:text-sky-300'
+                          : 'text-zinc-600 hover:bg-zinc-200/40 dark:text-zinc-300 dark:hover:bg-zinc-800/50'
                       )}
-                      <span className="truncate font-medium">
-                        {j.instruction || j.id}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        {running ? (
+                          <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" />
+                        ) : (
+                          <span
+                            className={cn(
+                              'size-2 shrink-0 rounded-full',
+                              isReadyStatus(st) || st === 'succeeded'
+                                ? 'bg-emerald-400'
+                                : isPreviewStatus(st)
+                                  ? 'bg-amber-400'
+                                  : 'bg-rose-400'
+                            )}
+                          />
+                        )}
+                        <span className="truncate font-medium">
+                          {j.instruction || j.id}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                        {j.status}
                       </span>
-                    </div>
-                    <span className="shrink-0 font-mono text-[10px] text-zinc-400">
-                      {j.status}
-                    </span>
+                    </button>
+                  );
+                })}
+                {!showAllWorktrees && finishedJobs.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="worktrees-show-all"
+                    onClick={() => setShowAllWorktrees(true)}
+                    className="w-full rounded-lg px-2.5 py-1 text-left text-[11px] font-medium text-zinc-500 hover:bg-zinc-200/40 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800/50 dark:hover:text-zinc-200"
+                  >
+                    {tr(`Show all (${jobs.length})`, `ดูทั้งหมด (${jobs.length})`)}
                   </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Projects (Wails multi-workspace) */}
-        {projects.length > 0 && (
-          <div>
-            <p className="mb-1.5 px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
-              {tr('Repositories', 'โปรเจกต์ที่เปิดล่าสุด')}
-            </p>
-            <div className="space-y-1">
-              {projects.map((p) => (
-                <button
-                  key={p.path}
-                  type="button"
-                  onClick={() => void onSwitchWorkspace(p.path)}
-                  className={cn(
-                    'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors',
-                    p.active
-                      ? 'bg-blue-500/12 font-semibold text-blue-500 dark:text-blue-300'
-                      : 'text-zinc-600 hover:bg-zinc-200/40 dark:text-zinc-400 dark:hover:bg-zinc-800/50'
-                  )}
-                >
-                  <span className="truncate">{p.name}</span>
-                  {p.running && <span className="size-2 rounded-full bg-amber-400 animate-pulse" />}
-                </button>
-              ))}
-            </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -502,35 +650,38 @@ export function WorkspaceSidebar({
       {/* Sidebar Footer */}
       <div
         data-testid="sidebar-footer"
-        className="flex items-center justify-between gap-1.5 border-t border-zinc-200/80 px-2.5 py-2 dark:border-zinc-800/80"
+        className="flex items-center justify-between gap-1 border-t border-zinc-200/80 px-2 py-2 dark:border-zinc-800/80"
       >
-        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+        <div className="flex min-w-0 items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
           <CheckCircle2 className={cn('size-3.5 shrink-0', status?.daemon_running ? 'text-emerald-400' : 'text-amber-400')} />
           <span className="truncate">{status?.daemon_running ? 'apwd ready' : 'connecting'}</span>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             data-testid="sidebar-mcp-nav-btn"
             onClick={() => onSelectSection('mcp')}
-            title={tr('Gemini MCP', 'เชื่อม Gemini')}
-            aria-label={tr('Gemini MCP', 'เชื่อม Gemini')}
+            title={tr('Gemini MCP settings', 'ตั้งค่า Gemini MCP')}
+            aria-label={tr('Gemini MCP settings', 'ตั้งค่า Gemini MCP')}
             aria-pressed={section === 'mcp'}
             className={cn(
-              'relative grid size-7 shrink-0 place-items-center rounded-lg transition-colors',
+              'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-[11px] font-medium transition-colors',
               section === 'mcp'
                 ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-white dark:ring-zinc-700/70'
                 : 'text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800'
             )}
           >
-            <PlugZap className="size-3.5 text-sky-500" />
-            <span
-              data-testid="sidebar-mcp-status-dot"
-              className={cn(
-                'absolute top-0.5 right-0.5 size-2 rounded-full ring-1 ring-zinc-50 dark:ring-[#0d0d11]',
-                mcpRunning ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400/50'
-              )}
-            />
+            <span className="relative inline-flex shrink-0">
+              <PlugZap className="size-3.5 text-sky-500" />
+              <span
+                data-testid="sidebar-mcp-status-dot"
+                className={cn(
+                  'absolute -top-0.5 -right-0.5 size-2 rounded-full ring-1 ring-zinc-50 dark:ring-[#0d0d11]',
+                  mcpRunning ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400/50'
+                )}
+              />
+            </span>
+            <span>{tr('MCP', 'MCP')}</span>
           </button>
           <button
             type="button"
@@ -540,18 +691,19 @@ export function WorkspaceSidebar({
             aria-label={tr('Traffic & Token', 'ทราฟฟิก & Token')}
             aria-pressed={section === 'traffic'}
             className={cn(
-              'grid size-7 shrink-0 place-items-center rounded-lg transition-colors',
+              'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-[11px] font-medium transition-colors',
               section === 'traffic'
                 ? 'bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-white dark:ring-zinc-700/70'
                 : 'text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800'
             )}
           >
-            <BarChart3 className="size-3.5 text-emerald-500" />
+            <BarChart3 className="size-3.5 shrink-0 text-emerald-500" />
+            <span>{tr('Traffic', 'ทราฟฟิก')}</span>
           </button>
           <button
             type="button"
             onClick={onOpenSettings}
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <Settings className="size-3.5 shrink-0" />
             <span>{tr('Settings', 'ตั้งค่า')}</span>

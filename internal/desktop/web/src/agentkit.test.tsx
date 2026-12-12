@@ -2061,13 +2061,17 @@ describe("APW Desktop", () => {
 
       const footer = within(sidebar).getByTestId("sidebar-footer");
       const mcpBtn = within(footer).getByTestId("sidebar-mcp-nav-btn");
-      expect(mcpBtn).toHaveAttribute("title", "เชื่อม Gemini");
+      expect(mcpBtn).toHaveAttribute("title", "ตั้งค่า Gemini MCP");
+      expect(mcpBtn).toHaveAttribute("aria-label", "ตั้งค่า Gemini MCP");
+      expect(within(mcpBtn).getByText("MCP")).toBeInTheDocument();
       expect(within(mcpBtn).getByTestId("sidebar-mcp-status-dot")).toHaveClass("bg-emerald-400");
       fireEvent.click(mcpBtn);
       expect(onSelectSection).toHaveBeenCalledWith("mcp");
 
       const trafficBtn = within(footer).getByTestId("sidebar-traffic-nav-btn");
       expect(trafficBtn).toHaveAttribute("title", "ทราฟฟิก & Token");
+      expect(trafficBtn).toHaveAttribute("aria-label", "ทราฟฟิก & Token");
+      expect(within(trafficBtn).getByText("ทราฟฟิก")).toBeInTheDocument();
       fireEvent.click(trafficBtn);
       expect(onSelectSection).toHaveBeenCalledWith("traffic");
       expect(within(footer).getByText("ตั้งค่า")).toBeInTheDocument();
@@ -2099,13 +2103,226 @@ describe("APW Desktop", () => {
       );
 
       expect(screen.getByTestId("sidebar-new-agent-btn")).toHaveAttribute("title", "New Assistant");
-      expect(screen.getByTestId("sidebar-mcp-nav-btn")).toHaveAttribute("title", "Gemini MCP");
-      expect(screen.getByTestId("sidebar-mcp-nav-btn")).toHaveAttribute("aria-pressed", "true");
+      const enMcpBtn = screen.getByTestId("sidebar-mcp-nav-btn");
+      expect(enMcpBtn).toHaveAttribute("title", "Gemini MCP settings");
+      expect(enMcpBtn).toHaveAttribute("aria-label", "Gemini MCP settings");
+      expect(enMcpBtn).toHaveAttribute("aria-pressed", "true");
+      expect(within(enMcpBtn).getByText("MCP")).toBeInTheDocument();
       expect(screen.getByTestId("sidebar-mcp-status-dot")).toHaveClass("bg-zinc-400/50");
-      expect(screen.getByTestId("sidebar-traffic-nav-btn")).toHaveAttribute("title", "Traffic & Token");
-      expect(screen.getByTestId("sidebar-traffic-nav-btn")).toHaveAttribute("aria-pressed", "false");
+      const enTrafficBtn = screen.getByTestId("sidebar-traffic-nav-btn");
+      expect(enTrafficBtn).toHaveAttribute("title", "Traffic & Token");
+      expect(enTrafficBtn).toHaveAttribute("aria-label", "Traffic & Token");
+      expect(enTrafficBtn).toHaveAttribute("aria-pressed", "false");
+      expect(within(enTrafficBtn).getByText("Traffic")).toBeInTheDocument();
       expect(within(screen.getByTestId("sidebar-footer")).getByText("Settings")).toBeInTheDocument();
     } finally {
+      cleanup();
+    }
+  });
+
+  it("collapses parallel worktrees by default with only finished jobs, auto-expands when running or active, and reveals finished via show-all", () => {
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+    const baseProps = {
+      section: "workspace" as const,
+      status: null,
+      projects: [],
+      agents: [ceo],
+      hiredAgents: [],
+      leadAgent: ceo,
+      sessions: [],
+      activeSessionId: "",
+      activeAgentId: "ceo",
+      onSelectSection: vi.fn(),
+      onSelectSession: vi.fn(),
+      onDeleteSession: vi.fn(),
+      onNewChat: vi.fn(),
+      onStartTeamChat: vi.fn(),
+      onSelectAgent: vi.fn(),
+      onEditAgent: vi.fn(),
+      onSaveEphemeralAgent: vi.fn().mockResolvedValue(undefined),
+      onSwitchWorkspace: vi.fn().mockResolvedValue(undefined),
+      onOpenSettings: vi.fn(),
+    };
+
+    const finishedOk: TaskJob = { id: "job-done", instruction: "Done task", mode: "execute", status: "succeeded" };
+    const finishedFail: TaskJob = { id: "job-fail", instruction: "Failed task", mode: "execute", status: "failed" };
+    const runningJob: TaskJob = { id: "job-run", instruction: "Running task", mode: "execute", status: "patching" };
+    const readyJob: TaskJob = { id: "job-ready", instruction: "Ready task", mode: "execute", status: "ready_to_apply" };
+
+    try {
+      // 1. Only finished jobs -> collapsed by default
+      render(
+        <WorkspaceSidebar
+          {...baseProps}
+          lang="th"
+          jobs={[finishedOk, finishedFail]}
+        />
+      );
+      const section = screen.getByTestId("parallel-worktree-tasks");
+      const toggle = within(section).getByTestId("worktrees-toggle");
+      expect(toggle).toHaveTextContent("งานขนาน (0)");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(within(section).getByText("เพิ่มงานขนาน")).toBeInTheDocument();
+      expect(within(section).queryAllByTestId("worktree-task-item")).toHaveLength(0);
+      expect(within(section).queryByTestId("worktrees-show-all")).not.toBeInTheDocument();
+
+      // Expand manually -> shows show-all button, then reveals finished jobs
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      const showAllTh = within(section).getByTestId("worktrees-show-all");
+      expect(showAllTh).toHaveTextContent("ดูทั้งหมด (2)");
+      fireEvent.click(showAllTh);
+      expect(within(section).getAllByTestId("worktree-task-item")).toHaveLength(2);
+      cleanup();
+
+      // 2. Running job present -> auto-expanded showing active jobs, and show-all reveals finished jobs
+      render(
+        <WorkspaceSidebar
+          {...baseProps}
+          lang="en"
+          jobs={[runningJob, readyJob, finishedOk]}
+        />
+      );
+      const enSection = screen.getByTestId("parallel-worktree-tasks");
+      const enToggle = within(enSection).getByTestId("worktrees-toggle");
+      expect(enToggle).toHaveTextContent("Parallel Worktrees (2)");
+      expect(enToggle).toHaveAttribute("aria-expanded", "true");
+      expect(within(enSection).getAllByTestId("worktree-task-item")).toHaveLength(2);
+      expect(within(enSection).getByText("Running task")).toBeInTheDocument();
+      expect(within(enSection).getByText("Ready task")).toBeInTheDocument();
+      expect(within(enSection).queryByText("Done task")).not.toBeInTheDocument();
+
+      const showAllEn = within(enSection).getByTestId("worktrees-show-all");
+      expect(showAllEn).toHaveTextContent("Show all (3)");
+      fireEvent.click(showAllEn);
+      expect(within(enSection).getAllByTestId("worktree-task-item")).toHaveLength(3);
+      expect(within(enSection).getByText("Done task")).toBeInTheDocument();
+      cleanup();
+
+      // 3. ActiveJobId in list -> auto-expanded even without running job
+      render(
+        <WorkspaceSidebar
+          {...baseProps}
+          lang="en"
+          jobs={[finishedOk]}
+          activeJobId="job-done"
+        />
+      );
+      expect(screen.getByTestId("worktrees-toggle")).toHaveAttribute("aria-expanded", "true");
+      cleanup();
+
+      // 4. Caps visible worktree items at 10 when showing all
+      const manyFinished: TaskJob[] = Array.from({ length: 12 }, (_, idx) => ({
+        id: `job-${idx}`,
+        instruction: `Task ${idx}`,
+        mode: "execute",
+        status: "succeeded",
+      }));
+      render(
+        <WorkspaceSidebar
+          {...baseProps}
+          lang="en"
+          jobs={manyFinished}
+        />
+      );
+      fireEvent.click(screen.getByTestId("worktrees-toggle"));
+      fireEvent.click(screen.getByTestId("worktrees-show-all"));
+      expect(screen.getAllByTestId("worktree-task-item")).toHaveLength(10);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("removes recent-projects block from sidebar body and switches projects via header project-menu", () => {
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+    const onSwitchWorkspace = vi.fn().mockResolvedValue(undefined);
+    const chooseWorkspaceSpy = vi.fn().mockResolvedValue(undefined);
+    const prevGo = window.go;
+    window.go = {
+      main: {
+        App: {
+          ChooseWorkspace: chooseWorkspaceSpy,
+          OpenWorkspace: vi.fn().mockResolvedValue(undefined),
+          SetTheme: vi.fn().mockResolvedValue(undefined),
+        },
+      },
+    };
+
+    const baseProps = {
+      lang: "th" as const,
+      section: "workspace" as const,
+      status: null,
+      agents: [ceo],
+      hiredAgents: [],
+      leadAgent: ceo,
+      sessions: [],
+      activeSessionId: "",
+      activeAgentId: "ceo",
+      onSelectSection: vi.fn(),
+      onSelectSession: vi.fn(),
+      onDeleteSession: vi.fn(),
+      onNewChat: vi.fn(),
+      onStartTeamChat: vi.fn(),
+      onSelectAgent: vi.fn(),
+      onEditAgent: vi.fn(),
+      onSaveEphemeralAgent: vi.fn().mockResolvedValue(undefined),
+      onSwitchWorkspace,
+      onOpenSettings: vi.fn(),
+    };
+
+    try {
+      const { rerender } = render(
+        <WorkspaceSidebar
+          {...baseProps}
+          projects={[
+            { path: "D:/Alpha", name: "Alpha", active: true, sessions: [] },
+            { path: "D:/Beta", name: "Beta", active: false, running: true, sessions: [] },
+          ]}
+        />
+      );
+
+      const sidebar = screen.getByTestId("workspace-sidebar");
+      expect(within(sidebar).queryByText("โปรเจกต์ที่เปิดล่าสุด")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("Repositories")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("Beta")).not.toBeInTheDocument();
+
+      const folderBtn = within(sidebar).getByTestId("project-menu-trigger");
+      fireEvent.click(folderBtn);
+      const menu = within(sidebar).getByTestId("project-menu");
+      expect(within(menu).getByText("Alpha").closest("button")).toHaveAttribute("data-active", "true");
+      expect(within(menu).getByText("Beta")).toBeInTheDocument();
+      expect(within(menu).getByText("เปิดโฟลเดอร์… (Ctrl+O)")).toBeInTheDocument();
+
+      // Escape closes the menu
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
+
+      // Outside click closes the menu
+      fireEvent.click(folderBtn);
+      expect(within(sidebar).getByTestId("project-menu")).toBeInTheDocument();
+      fireEvent.mouseDown(document.body);
+      expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
+
+      // Clicking a project switches workspace and closes the menu
+      fireEvent.click(folderBtn);
+      fireEvent.click(within(within(sidebar).getByTestId("project-menu")).getByText("Beta"));
+      expect(onSwitchWorkspace).toHaveBeenCalledWith("D:/Beta");
+      expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
+
+      // Clicking "Open folder… (Ctrl+O)" triggers chooseWorkspace
+      fireEvent.click(folderBtn);
+      fireEvent.click(within(within(sidebar).getByTestId("project-menu")).getByText("เปิดโฟลเดอร์… (Ctrl+O)"));
+      expect(chooseWorkspaceSpy).toHaveBeenCalledTimes(1);
+      expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
+
+      // Empty projects calls chooseWorkspace directly without opening a menu
+      rerender(<WorkspaceSidebar {...baseProps} lang="en" projects={[]} />);
+      fireEvent.click(within(sidebar).getByTestId("project-menu-trigger"));
+      expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
+      expect(chooseWorkspaceSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      window.go = prevGo;
       cleanup();
     }
   });

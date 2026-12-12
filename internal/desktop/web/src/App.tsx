@@ -1489,12 +1489,24 @@ export default function App() {
         onSetLeadAgent={async (id) => {
           const res = await postAPI<AgentsPayload>('/api/agents', { action: 'set_lead', id });
           if (res.ok && res.data) {
-            setAgents(res.data.agents || []);
-            setLeadAgentId(res.data.lead_agent_id || id);
+            const nextAgents = res.data.agents || [];
+            const nextLeadId = res.data.lead_agent_id || id;
+            setAgents(nextAgents);
+            setLeadAgentId(nextLeadId);
+            const modelsRes = await getAPI<ModelsPayload>('/api/models');
+            if (modelsRes.ok && modelsRes.data && 'providers' in modelsRes.data) {
+              setModels(modelsRes.data);
+            } else {
+              setModels((prev) => (prev ? { ...prev, lead_agent_id: nextLeadId } : prev));
+            }
           }
         }}
         onBootstrapCEO={async () => {
           await handleBootstrapCEO();
+          const modelsRes = await getAPI<ModelsPayload>('/api/models');
+          if (modelsRes.ok && modelsRes.data && 'providers' in modelsRes.data) {
+            setModels(modelsRes.data);
+          }
         }}
         onRefreshProviders={async () => {
           const res = await getAPI<ProvidersPayload>('/api/providers?refresh=1');

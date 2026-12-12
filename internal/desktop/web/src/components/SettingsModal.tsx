@@ -7,6 +7,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   Trash2,
@@ -77,7 +78,60 @@ export function SettingsModal({
     ? tr(`APW version ${versionBadge}`, `เวอร์ชัน APW ${versionBadge}`)
     : '';
   const [tab, setTab] = React.useState<SettingsTabId>(initialTab);
-  const [leadProvider, setLeadProvider] = React.useState(models?.lead_provider || models?.architect || '');
+  const [showAllAgents, setShowAllAgents] = React.useState(false);
+
+  const isCeoCandidate = React.useCallback(
+    (ag: AgentProfile) => {
+      const tier = (ag.tier || '').trim().toLowerCase();
+      return (
+        Boolean(ag.is_lead) ||
+        tier === 'ceo' ||
+        tier === 'lead' ||
+        (Boolean(models?.lead_agent_id) && ag.id === models?.lead_agent_id)
+      );
+    },
+    [models?.lead_agent_id]
+  );
+
+  const ceoCandidates = React.useMemo(
+    () => agents.filter(isCeoCandidate),
+    [agents, isCeoCandidate]
+  );
+  const otherAgents = React.useMemo(
+    () => agents.filter((ag) => !isCeoCandidate(ag)),
+    [agents, isCeoCandidate]
+  );
+
+  // Mirror backend EffectiveLeadAgent: explicit lead_agent_id first, then first lead/ceo/lead-tier agent.
+  const effectiveLeadAgent = React.useMemo<AgentProfile | undefined>(() => {
+    const wantId = (models?.lead_agent_id || '').trim();
+    if (wantId) {
+      const byId = agents.find((ag) => ag.id === wantId);
+      if (byId) return byId;
+    }
+    return agents.find((ag) => {
+      const tier = (ag.tier || '').trim().toLowerCase();
+      return Boolean(ag.is_lead) || tier === 'ceo' || tier === 'lead';
+    });
+  }, [agents, models?.lead_agent_id]);
+
+  const configuredProviderKeys = React.useMemo(
+    () => new Set((models?.providers || []).map((p) => p.key)),
+    [models?.providers]
+  );
+
+  const leadAgentProvider = (effectiveLeadAgent?.provider || '').trim();
+  const hasLeadAgentProvider = Boolean(leadAgentProvider);
+  const leadAgentProviderConfigured =
+    Boolean(models) && hasLeadAgentProvider && configuredProviderKeys.has(leadAgentProvider);
+  const leadProviderMismatch =
+    Boolean(models) && hasLeadAgentProvider && !leadAgentProviderConfigured;
+  const effectiveFallbackProvider = (models?.lead_provider || models?.architect || '').trim();
+  const resolvedLeadProvider = leadAgentProviderConfigured
+    ? leadAgentProvider
+    : (models?.lead_provider || models?.architect || '');
+
+  const [leadProvider, setLeadProvider] = React.useState(resolvedLeadProvider);
   const [approval, setApproval] = React.useState(models?.approval || 'ask');
   const [sandboxMode, setSandboxMode] = React.useState(models?.sandbox_mode || 'off');
   const [savingMsg, setSavingMsg] = React.useState('');
@@ -138,17 +192,51 @@ export function SettingsModal({
 
   React.useEffect(() => {
     setTab(initialTab);
+    if (!open) {
+      setShowAllAgents(false);
+    }
   }, [initialTab, open]);
 
   React.useEffect(() => {
     if (models) {
-      setLeadProvider(models.lead_provider || models.architect || '');
+      setLeadProvider(resolvedLeadProvider);
       setApproval(models.approval || 'ask');
       setSandboxMode(models.sandbox_mode || 'off');
     }
-  }, [models]);
+  }, [models, resolvedLeadProvider]);
 
   if (!open) return null;
+
+  const renderAgentCard = (ag: AgentProfile) => {
+    const isLead = effectiveLeadAgent
+      ? ag.id === effectiveLeadAgent.id
+      : Boolean(ag.is_lead) || (Boolean(models?.lead_agent_id) && ag.id === models?.lead_agent_id);
+    return (
+      <button
+        key={ag.id}
+        type="button"
+        data-testid={`ceo-agent-card-${ag.id}`}
+        onClick={() => void onSetLeadAgent(ag.id)}
+        className={cn(
+          'flex items-center gap-3 rounded-xl border p-2.5 text-left transition-colors',
+          isLead
+            ? 'border-amber-500/50 bg-amber-500/10'
+            : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900'
+        )}
+      >
+        <AgentAvatar avatar={profileToAvatarConfig(ag)} size="sm" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-xs font-semibold text-zinc-900 dark:text-white">{ag.name}</span>
+            {isLead && <Crown className="size-3.5 shrink-0 text-amber-400" />}
+          </div>
+          <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+            {ag.provider || tr('Default model', 'โมเดลหลัก')}
+          </p>
+        </div>
+      </button>
+    );
+  };
 
   const tabs: Array<{ id: SettingsTabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'ceo', label: tr('CEO & Team Routing', 'หัวหน้าทีม CEO & โหมด'), icon: Crown },
@@ -159,11 +247,14 @@ export function SettingsModal({
 
   const handleSaveCeoRouting = async () => {
     setSavingMsg('');
-    const res = await onSaveModels({
-      lead_provider: leadProvider,
+    const patch: { lead_provider?: string; approval: string; sandbox_mode: string } = {
       approval,
       sandbox_mode: sandboxMode,
-    });
+    };
+    if (!leadAgentProviderConfigured) {
+      patch.lead_provider = leadProvider;
+    }
+    const res = await onSaveModels(patch);
     setSavingMsg(res.ok ? tr('Saved CEO orchestrator policy.', 'บันทึกการตั้งค่า CEO แล้ว') : res.message);
   };
 
@@ -272,52 +363,70 @@ export function SettingsModal({
                   <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
                     {tr('Active CEO / Lead Agent', 'เลือก Agent ที่เป็นหัวหน้าทีม (CEO)')}
                   </p>
-                  {agents.length === 0 ? (
+                  {ceoCandidates.length === 0 ? (
                     <p className="text-xs text-zinc-500">
                       {tr('No custom agents yet — system uses built-in CEO Orchestrator.', 'ยังไม่มีรายการ Agent — ระบบใช้ CEO Orchestrator อัตโนมัติ')}
                     </p>
                   ) : (
                     <div className="grid gap-2 sm:grid-cols-2">
-                      {agents.map((ag) => {
-                        const isLead = ag.is_lead || ag.id === models?.lead_agent_id;
-                        return (
-                          <button
-                            key={ag.id}
-                            type="button"
-                            onClick={() => void onSetLeadAgent(ag.id)}
-                            className={cn(
-                              'flex items-center gap-3 rounded-xl border p-2.5 text-left transition-colors',
-                              isLead
-                                ? 'border-amber-500/50 bg-amber-500/10'
-                                : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900'
-                            )}
-                          >
-                            <AgentAvatar avatar={profileToAvatarConfig(ag)} size="sm" />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-xs font-semibold text-zinc-900 dark:text-white">{ag.name}</span>
-                                {isLead && <Crown className="size-3.5 shrink-0 text-amber-400" />}
-                              </div>
-                              <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                                {ag.provider || tr('Default model', 'โมเดลหลัก')}
-                              </p>
-                            </div>
-                          </button>
-                        );
-                      })}
+                      {ceoCandidates.map(renderAgentCard)}
+                    </div>
+                  )}
+                  {otherAgents.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <button
+                        type="button"
+                        data-testid="ceo-show-all-agents"
+                        aria-expanded={showAllAgents}
+                        onClick={() => setShowAllAgents((v) => !v)}
+                        className="text-[11px] font-medium text-sky-500 hover:text-sky-400"
+                      >
+                        {showAllAgents
+                          ? tr('Hide other agents', 'ซ่อน agent อื่น')
+                          : tr('Pick from other agents…', 'เลือกจาก agent อื่น…')}
+                      </button>
+                      {showAllAgents && (
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {otherAgents.map(renderAgentCard)}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
 
+                {leadProviderMismatch && (
+                  <div
+                    data-testid="ceo-provider-mismatch"
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-700 dark:text-amber-300"
+                  >
+                    <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />
+                    <span>
+                      {tr(
+                        `This agent's model "${leadAgentProvider}" is not a configured provider, so the CEO actually runs on "${effectiveFallbackProvider || 'default'}".`,
+                        `โมเดลของ agent นี้ "${leadAgentProvider}" ไม่อยู่ในรายการ provider ระบบเลยใช้ "${effectiveFallbackProvider || 'ค่าเริ่มต้น'}" แทน`
+                      )}
+                    </span>
+                  </div>
+                )}
+
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                    <label
+                      htmlFor="ceo-primary-model-select"
+                      className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                    >
                       {tr('Primary CEO Model', 'โมเดลหลักของ CEO')}
                     </label>
                     <select
+                      id="ceo-primary-model-select"
                       value={leadProvider}
+                      disabled={leadAgentProviderConfigured}
                       onChange={(e) => setLeadProvider(e.target.value)}
-                      className="mt-1.5 h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      className={cn(
+                        'mt-1.5 h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100',
+                        leadAgentProviderConfigured && 'cursor-not-allowed opacity-60'
+                      )}
                     >
                       {(models?.providers || []).map((p) => (
                         <option key={p.key} value={p.key}>
@@ -325,13 +434,28 @@ export function SettingsModal({
                         </option>
                       ))}
                     </select>
+                    {leadAgentProviderConfigured && effectiveLeadAgent && (
+                      <p
+                        data-testid="ceo-provider-from-agent"
+                        className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400"
+                      >
+                        {tr(
+                          `Set by lead agent "${effectiveLeadAgent.name}". Change that agent's model to switch.`,
+                          `ตั้งตามโมเดลของ agent หัวหน้าทีม "${effectiveLeadAgent.name}" — เปลี่ยนที่ตัว agent ถ้าจะสลับ`
+                        )}
+                      </p>
+                    )}
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                    <label
+                      htmlFor="ceo-approval-mode-select"
+                      className="block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                    >
                       {tr('Task Approval Mode', 'โหมดการอนุมัติและApply')}
                     </label>
                     <select
+                      id="ceo-approval-mode-select"
                       value={approval}
                       onChange={(e) => setApproval(e.target.value)}
                       className="mt-1.5 h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
