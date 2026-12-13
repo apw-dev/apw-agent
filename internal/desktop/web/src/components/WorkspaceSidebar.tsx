@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Settings,
+  Settings2,
   Trash2,
   UserPlus,
   Users,
@@ -361,6 +362,21 @@ export function WorkspaceSidebar({
               >
                 <Users className="size-3" />
                 <span>{tr('Team Mode', 'โหมดทีม')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-manage-agents-btn"
+                onClick={() => onSelectSection('agents')}
+                title={tr('Manage agents', 'จัดการ Agent')}
+                aria-label={tr('Manage agents', 'จัดการ Agent')}
+                className={cn(
+                  'grid size-6 shrink-0 place-items-center rounded-md transition-colors',
+                  section === 'agents'
+                    ? 'bg-zinc-200 text-zinc-950 dark:bg-zinc-800 dark:text-white'
+                    : 'text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100'
+                )}
+              >
+                <Settings2 className="size-3.5" />
               </button>
               <button
                 type="button"

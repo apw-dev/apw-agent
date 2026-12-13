@@ -37,6 +37,7 @@ export function SettingsModal({
   onSetLeadAgent,
   onUseBuiltinCEO,
   onBootstrapCEO,
+  onManageAgents,
   onRefreshProviders,
   onClearAutoProviders,
   onSaveProvider,
@@ -60,6 +61,7 @@ export function SettingsModal({
   onSetLeadAgent: (id: string) => Promise<void>;
   onUseBuiltinCEO?: () => Promise<void>;
   onBootstrapCEO: () => Promise<void>;
+  onManageAgents?: () => void;
   onRefreshProviders: () => Promise<void>;
   onClearAutoProviders?: () => Promise<void>;
   onSaveProvider: (payload: { key: string; type: string; endpoint?: string; model: string; api_key?: string }) => Promise<{ ok: boolean; message: string }>;
@@ -336,9 +338,22 @@ export function SettingsModal({
 
                 {/* Pick Lead CEO from Agent Roster */}
                 <div className="space-y-2">
-                  <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
-                    {tr('Active CEO / Lead Agent', 'เลือก Agent ที่เป็นหัวหน้าทีม (CEO)')}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                      {tr('Active CEO / Lead Agent', 'เลือก Agent ที่เป็นหัวหน้าทีม (CEO)')}
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="settings-manage-agents-link"
+                      onClick={() => {
+                        onClose();
+                        onManageAgents?.();
+                      }}
+                      className="text-xs font-medium text-sky-500 hover:text-sky-400 hover:underline"
+                    >
+                      {tr('Manage agents…', 'จัดการ Agent…')}
+                    </button>
+                  </div>
                   <div className="grid gap-2 sm:grid-cols-2">
                     <button
                       type="button"

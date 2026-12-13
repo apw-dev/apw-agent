@@ -2,17 +2,19 @@ import { describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App";
 import { AgentAvatar, EXPRESSION_OPTIONS, profileToAvatarConfig } from "./components/AgentAvatar";
+import { AgentManagerView } from "./components/AgentManagerView";
 import { AgentWorkspaceView } from "./components/AgentWorkspaceView";
 import { MarkdownContent } from "./components/MarkdownMessage";
 import { McpServerView } from "./components/McpServerView";
 import { NewAgentView } from "./components/NewAgentView";
 import { ReviewPanel } from "./components/ReviewPanel";
 import { MCP_TURN_WINDOW_MS, McpConversationTurnCard, McpGroupedTurnCard, groupMcpCallsIntoTurns } from "./components/RichAgentTraceCard";
+import { TeamActivityPanel } from "./components/TeamActivityPanel";
 import { WorkflowGraphView } from "./components/WorkflowGraphView";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import { deriveAgentActivity, jobStatusToActivity, type AgentActivity } from "./lib/agentActivity";
 import { parseUnifiedDiff } from "./lib/diff";
-import type { AgentProfile, MCPThread, SessionSummary, TaskJob } from "./lib/api";
+import type { AgentProfile, AgentTemplate, MCPThread, SessionSummary, TaskEvent, TaskJob } from "./lib/api";
 
 describe("APW Desktop", () => {
   it("renders frameless 3D clay avatars without box frames", () => {
@@ -2628,6 +2630,671 @@ describe("APW Desktop", () => {
       confirmSpy.mockRestore();
       cleanup();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders AgentManagerView agents & templates tabs with edit, duplicate, set CEO, delete confirm, and template CRUD", async () => {
+    let storeTemplates: AgentTemplate[] = [
+      {
+        id: "tpl-sec",
+        name: "Security Reviewer",
+        role: "AppSec Audit",
+        tier: "lead",
+        capabilities: ["audit", "review"],
+        provider: "openai-gpt",
+        system_prompt: "Check auth boundaries.",
+        avatar: "diamond",
+        expression: "sparkle",
+        color: "#A855F7",
+      },
+    ];
+    const templatePosts: Array<Record<string, any>> = [];
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/agent-templates" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ templates: storeTemplates }), { status: 200 });
+      }
+      if (url === "/api/agent-templates" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body || "{}"));
+        templatePosts.push(body);
+        if (body.action === "save") {
+          const t = body.template;
+          const id = t.id || "new-tpl";
+          const saved = { ...t, id };
+          const idx = storeTemplates.findIndex((item) => item.id === id);
+          storeTemplates =
+            idx >= 0
+              ? storeTemplates.map((item, i) => (i === idx ? saved : item))
+              : [...storeTemplates, saved];
+          return new Response(JSON.stringify({ templates: storeTemplates, template: saved }), { status: 200 });
+        }
+        if (body.action === "delete") {
+          storeTemplates = storeTemplates.filter((item) => item.id !== body.id);
+          return new Response(JSON.stringify({ templates: storeTemplates }), { status: 200 });
+        }
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const onNewAgent = vi.fn();
+    const onEditAgent = vi.fn();
+    const onDuplicateAgent = vi.fn();
+    const onSetLeadAgent = vi.fn().mockResolvedValue(undefined);
+    const onUseBuiltinCEO = vi.fn().mockResolvedValue(undefined);
+    const onDeleteAgent = vi.fn().mockResolvedValue({ ok: true, message: "" });
+    const onUseTemplate = vi.fn();
+
+    const agents: AgentProfile[] = [
+      { id: "ceo", name: "Chief Architect", role: "Lead Planner", tier: "ceo", is_lead: true, provider: "openai-gpt" },
+      { id: "qa", name: "QA Specialist", role: "Test Engineer", tier: "specialist", provider: "fast-local" },
+    ];
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const { rerender } = render(
+        <AgentManagerView
+          lang="en"
+          agents={agents}
+          leadAgentId="ceo"
+          providers={[
+            { key: "openai-gpt", type: "openai", model: "gpt-4.1" },
+            { key: "fast-local", type: "local", model: "qwen" },
+          ]}
+          defaultProvider="openai-gpt"
+          onNewAgent={onNewAgent}
+          onEditAgent={onEditAgent}
+          onDuplicateAgent={onDuplicateAgent}
+          onSetLeadAgent={onSetLeadAgent}
+          onUseBuiltinCEO={onUseBuiltinCEO}
+          onDeleteAgent={onDeleteAgent}
+          onUseTemplate={onUseTemplate}
+        />
+      );
+
+      // Built-in CEO row + 2 custom rows render
+      const builtinRow = screen.getByTestId("agent-manager-builtin-row");
+      expect(builtinRow).toHaveTextContent("CEO Orchestrator");
+      expect(within(builtinRow).queryByTestId("agent-manager-builtin-ceo-badge")).not.toBeInTheDocument();
+      fireEvent.click(within(builtinRow).getByTestId("agent-manager-use-builtin-ceo"));
+      await waitFor(() => {
+        expect(onUseBuiltinCEO).toHaveBeenCalledTimes(1);
+        expect(within(builtinRow).getByTestId("agent-manager-use-builtin-ceo")).toBeEnabled();
+      });
+
+      const rows = screen.getAllByTestId("agent-manager-row");
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toHaveTextContent("Chief Architect");
+      expect(within(rows[0]).getByTestId("agent-manager-lead-crown")).toBeInTheDocument();
+      expect(within(rows[0]).queryByTestId("agent-manager-set-ceo")).not.toBeInTheDocument();
+
+      expect(rows[1]).toHaveTextContent("QA Specialist");
+      expect(within(rows[1]).getByText("Specialist")).toBeInTheDocument();
+      expect(within(rows[1]).getByText("fast-local (qwen)")).toBeInTheDocument();
+      expect(within(rows[1]).queryByTestId("agent-manager-lead-crown")).not.toBeInTheDocument();
+
+      // Edit, Duplicate, Set CEO
+      fireEvent.click(within(rows[1]).getByTestId("agent-manager-edit"));
+      expect(onEditAgent).toHaveBeenCalledWith(agents[1]);
+
+      fireEvent.click(within(rows[1]).getByTestId("agent-manager-duplicate"));
+      expect(onDuplicateAgent).toHaveBeenCalledWith(agents[1]);
+
+      fireEvent.click(within(rows[1]).getByTestId("agent-manager-set-ceo"));
+      await waitFor(() => {
+        expect(onSetLeadAgent).toHaveBeenCalledWith("qa");
+        expect(within(rows[1]).getByTestId("agent-manager-delete")).toBeEnabled();
+      });
+
+      // Top-right New agent button
+      fireEvent.click(screen.getByTestId("agent-manager-new-btn"));
+      expect(onNewAgent).toHaveBeenCalledTimes(1);
+
+      // Delete: cancel confirm does nothing; accept calls onDeleteAgent
+      confirmSpy.mockReturnValueOnce(false);
+      fireEvent.click(within(rows[1]).getByTestId("agent-manager-delete"));
+      expect(confirmSpy).toHaveBeenCalledWith('Delete "QA Specialist"? This cannot be undone.');
+      expect(onDeleteAgent).not.toHaveBeenCalled();
+
+      confirmSpy.mockReturnValueOnce(true);
+      fireEvent.click(within(rows[1]).getByTestId("agent-manager-delete"));
+      await waitFor(() => {
+        expect(onDeleteAgent).toHaveBeenCalledWith("qa");
+        expect(within(rows[1]).getByTestId("agent-manager-delete")).toBeEnabled();
+      });
+
+      // Templates tab: list, use, inline edit, new template, delete
+      fireEvent.click(screen.getByTestId("agent-manager-tab-templates"));
+      const tplManager = screen.getByTestId("template-manager");
+      const tplRows = await within(tplManager).findAllByTestId("template-manager-row");
+      expect(tplRows).toHaveLength(1);
+      expect(tplRows[0]).toHaveTextContent("Security Reviewer");
+
+      // Use template
+      fireEvent.click(within(tplRows[0]).getByTestId("template-manager-use"));
+      expect(onUseTemplate).toHaveBeenCalledWith(storeTemplates[0]);
+
+      // Inline edit template
+      fireEvent.click(within(tplRows[0]).getByTestId("template-manager-edit"));
+      fireEvent.change(screen.getByTestId("template-editor-name"), { target: { value: "Security Lead" } });
+      fireEvent.change(screen.getByTestId("template-editor-role"), { target: { value: "AppSec Lead" } });
+      fireEvent.change(screen.getByTestId("template-editor-tier"), { target: { value: "ceo" } });
+      fireEvent.change(screen.getByTestId("template-editor-capabilities"), { target: { value: "audit, verify" } });
+      fireEvent.change(screen.getByTestId("template-editor-provider"), { target: { value: "fast-local" } });
+      fireEvent.change(screen.getByTestId("template-editor-system-prompt"), { target: { value: "Verify all routes." } });
+      fireEvent.click(screen.getByTestId("template-editor-save"));
+
+      await waitFor(() => {
+        expect(templatePosts).toHaveLength(1);
+        expect(screen.getByTestId("template-manager")).toHaveTextContent("Security Lead");
+      });
+      expect(templatePosts[0]).toEqual({
+        action: "save",
+        template: {
+          id: "tpl-sec",
+          name: "Security Lead",
+          role: "AppSec Lead",
+          tier: "ceo",
+          capabilities: ["audit", "verify"],
+          provider: "fast-local",
+          system_prompt: "Verify all routes.",
+          avatar: "diamond",
+          expression: "sparkle",
+          color: "#A855F7",
+        },
+      });
+
+      // New template inline editor
+      fireEvent.click(screen.getByTestId("template-manager-new"));
+      expect(screen.getByTestId("template-editor-name")).toHaveValue("");
+      fireEvent.change(screen.getByTestId("template-editor-name"), { target: { value: "Docs Writer" } });
+      fireEvent.click(screen.getByTestId("template-editor-save"));
+      await waitFor(() => {
+        expect(templatePosts).toHaveLength(2);
+        expect(screen.getAllByTestId("template-manager-row")).toHaveLength(2);
+      });
+
+      // Delete template: cancel then confirm
+      confirmSpy.mockReturnValueOnce(false);
+      fireEvent.click(screen.getAllByTestId("template-manager-delete")[0]);
+      expect(templatePosts).toHaveLength(2);
+
+      confirmSpy.mockReturnValueOnce(true);
+      fireEvent.click(screen.getAllByTestId("template-manager-delete")[0]);
+      await waitFor(() => {
+        expect(templatePosts).toHaveLength(3);
+        expect(screen.getAllByTestId("template-manager-row")).toHaveLength(1);
+      });
+      expect(templatePosts[2]).toEqual({ action: "delete", id: "tpl-sec" });
+
+      // Empty agents state & built-in CEO badge
+      fireEvent.click(screen.getByTestId("agent-manager-tab-agents"));
+      rerender(
+        <AgentManagerView
+          lang="en"
+          agents={[]}
+          leadAgentId=""
+          providers={[]}
+          onNewAgent={onNewAgent}
+          onEditAgent={onEditAgent}
+          onDuplicateAgent={onDuplicateAgent}
+          onSetLeadAgent={onSetLeadAgent}
+          onUseBuiltinCEO={onUseBuiltinCEO}
+          onDeleteAgent={onDeleteAgent}
+          onUseTemplate={onUseTemplate}
+        />
+      );
+      expect(screen.getByTestId("agent-manager-builtin-ceo-badge")).toBeInTheDocument();
+      expect(screen.getByTestId("agent-manager-empty")).toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("supports initialDraft prefill without edit mode and delete-agent-btn only in NewAgentView edit mode", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const onSave = vi.fn().mockResolvedValue({ ok: true, message: "" });
+    const onDelete = vi.fn().mockResolvedValue({ ok: true, message: "" });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/agent-templates") {
+        return new Response(JSON.stringify({ templates: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const { rerender } = render(
+        <NewAgentView
+          lang="en"
+          editingAgent={null}
+          initialDraft={{
+            name: "QA Specialist (copy)",
+            role: "Regression Tester",
+            tier: "specialist",
+            capabilities: ["test", "audit"],
+            provider: "fast-local",
+            system_prompt: "Check edge cases.",
+            avatar: "diamond",
+            expression: "wink",
+            color: "#A855F7",
+          }}
+          providers={[
+            { key: "openai-gpt", type: "openai", model: "gpt-4.1" },
+            { key: "fast-local", type: "local", model: "qwen" },
+          ]}
+          defaultProvider="openai-gpt"
+          hasCEO={true}
+          onSave={onSave}
+          onDelete={onDelete}
+          onBootstrapCEO={vi.fn().mockResolvedValue({ ok: true, message: "" })}
+          onCancel={vi.fn()}
+        />
+      );
+
+      // Prefilled as new agent (no delete button, Create button shown, id omitted on save)
+      expect(screen.queryByTestId("delete-agent-btn")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Agent Name")).toHaveValue("QA Specialist (copy)");
+      expect(screen.getByLabelText("Specialty / Title")).toHaveValue("Regression Tester");
+      expect(screen.getByLabelText("Role Tier")).toHaveValue("specialist");
+      expect(screen.getByLabelText("Model / Provider")).toHaveValue("fast-local");
+      expect(screen.getByLabelText("Capabilities (comma separated)")).toHaveValue("test, audit");
+      expect(screen.getByLabelText("System Prompt & Instructions")).toHaveValue("Check edge cases.");
+
+      fireEvent.click(screen.getByRole("button", { name: /Create & Add to Team/i }));
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledTimes(1);
+      });
+      expect(onSave.mock.calls[0][0].id).toBeUndefined();
+      expect(onSave.mock.calls[0][0].name).toBe("QA Specialist (copy)");
+
+      // Edit mode shows delete-agent-btn; cancel confirm does nothing; confirm calls onDelete
+      const editTarget: AgentProfile = {
+        id: "qa",
+        name: "QA Specialist",
+        role: "Test Engineer",
+        tier: "specialist",
+        provider: "fast-local",
+      };
+      rerender(
+        <NewAgentView
+          lang="en"
+          editingAgent={editTarget}
+          initialDraft={null}
+          providers={[
+            { key: "openai-gpt", type: "openai", model: "gpt-4.1" },
+            { key: "fast-local", type: "local", model: "qwen" },
+          ]}
+          defaultProvider="openai-gpt"
+          hasCEO={true}
+          onSave={onSave}
+          onDelete={onDelete}
+          onBootstrapCEO={vi.fn().mockResolvedValue({ ok: true, message: "" })}
+          onCancel={vi.fn()}
+        />
+      );
+
+      const deleteBtn = screen.getByTestId("delete-agent-btn");
+      expect(deleteBtn).toHaveTextContent("Delete agent");
+
+      confirmSpy.mockReturnValueOnce(false);
+      fireEvent.click(deleteBtn);
+      expect(confirmSpy).toHaveBeenCalledWith('Delete "QA Specialist"? This cannot be undone.');
+      expect(onDelete).not.toHaveBeenCalled();
+
+      confirmSpy.mockReturnValueOnce(true);
+      fireEvent.click(deleteBtn);
+      await waitFor(() => {
+        expect(onDelete).toHaveBeenCalledWith("qa");
+        expect(deleteBtn).toBeEnabled();
+      });
+
+      // Failure from onDelete displays inline error
+      onDelete.mockResolvedValueOnce({ ok: false, message: "Cannot remove active agent" });
+      confirmSpy.mockReturnValueOnce(true);
+      fireEvent.click(deleteBtn);
+      await waitFor(() => {
+        expect(screen.getByTestId("agent-form-error")).toHaveTextContent("Cannot remove active agent");
+      });
+    } finally {
+      confirmSpy.mockRestore();
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("opens agents section via sidebar-manage-agents-btn with no agent delete buttons in sidebar, and wires Duplicate/Delete end-to-end in App", async () => {
+    const onSelectSection = vi.fn();
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+    const qa: AgentProfile = { id: "qa", name: "QA Specialist", tier: "specialist", role: "Testing" };
+
+    try {
+      render(
+        <WorkspaceSidebar
+          lang="en"
+          section="workspace"
+          status={null}
+          projects={[]}
+          agents={[ceo, qa]}
+          hiredAgents={[]}
+          leadAgent={ceo}
+          sessions={[]}
+          activeSessionId=""
+          activeAgentId="ceo"
+          onSelectSection={onSelectSection}
+          onSelectSession={vi.fn()}
+          onDeleteSession={vi.fn()}
+          onNewChat={vi.fn()}
+          onStartTeamChat={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onEditAgent={vi.fn()}
+          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
+          onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
+          onOpenSettings={vi.fn()}
+        />
+      );
+
+      const sidebar = screen.getByTestId("workspace-sidebar");
+      const manageBtn = within(sidebar).getByTestId("sidebar-manage-agents-btn");
+      expect(manageBtn).toHaveAttribute("title", "Manage agents");
+      expect(within(sidebar).queryByTestId("agent-manager-delete")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("delete-agent-btn")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
+
+      fireEvent.click(manageBtn);
+      expect(onSelectSection).toHaveBeenCalledWith("agents");
+    } finally {
+      cleanup();
+    }
+
+    // End-to-end App: sidebar-manage-agents-btn -> AgentManagerView -> Duplicate -> Save -> Delete lead falls back to built-in CEO
+    let currentAgents: AgentProfile[] = [
+      { id: "lead-1", name: "Custom CEO", tier: "ceo", is_lead: true, provider: "fast" },
+      { id: "builder", name: "Core Builder", tier: "specialist", role: "Coder", provider: "fast" },
+    ];
+    let currentLeadId = "lead-1";
+    const postedAgents: Array<Record<string, any>> = [];
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(
+          JSON.stringify({
+            lead_agent_id: currentLeadId,
+            lead_provider: "fast",
+            architect: "fast",
+            reflex: "fast",
+            approval: "ask",
+            sandbox_mode: "off",
+            providers: [{ key: "fast", type: "mock", model: "Fast Mock" }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/agents") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body || "{}"));
+        postedAgents.push(body);
+        if (body.action === "save") {
+          const id = body.id || "core-builder-copy";
+          const saved: AgentProfile = { ...body, id };
+          const idx = currentAgents.findIndex((a) => a.id === id);
+          currentAgents = idx >= 0 ? currentAgents.map((a, i) => (i === idx ? saved : a)) : [...currentAgents, saved];
+          return new Response(JSON.stringify({ agents: currentAgents, agent: saved, lead_agent_id: currentLeadId }), { status: 200 });
+        }
+        if (body.action === "delete") {
+          currentAgents = currentAgents.filter((a) => a.id !== body.id);
+          if (currentLeadId === body.id) {
+            currentLeadId = "";
+          }
+          return new Response(JSON.stringify({ agents: currentAgents, lead_agent_id: currentLeadId }), { status: 200 });
+        }
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: currentAgents, lead_agent_id: currentLeadId }), { status: 200 });
+      }
+      if (url.endsWith("/api/agent-templates")) {
+        return new Response(JSON.stringify({ templates: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.endsWith("/v1/tasks")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      const manageBtn = await screen.findByTestId("sidebar-manage-agents-btn");
+      fireEvent.click(manageBtn);
+
+      const manager = await screen.findByTestId("agent-manager");
+      expect(within(manager).getAllByTestId("agent-manager-row")).toHaveLength(2);
+
+      // Duplicate Core Builder -> opens NewAgentView with "(copy)" and no id
+      const builderRow = within(manager).getAllByTestId("agent-manager-row")[1];
+      fireEvent.click(within(builderRow).getByTestId("agent-manager-duplicate"));
+      await waitFor(() => {
+        expect(screen.getByLabelText(/Agent Name|ชื่อ Agent/)).toHaveValue("Core Builder (copy)");
+      });
+      expect(screen.queryByTestId("delete-agent-btn")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Create & Add to Team|สร้างและเพิ่มเข้าทีม/ }));
+      await waitFor(() => {
+        expect(screen.getByTestId("agent-manager")).toBeInTheDocument();
+        expect(screen.getAllByTestId("agent-manager-row")).toHaveLength(3);
+      });
+      expect(postedAgents[0].id).toBeUndefined();
+
+      // Edit lead-1 and delete from edit form -> falls back to built-in CEO & returns to agents manager
+      const leadRow = screen.getAllByTestId("agent-manager-row")[0];
+      fireEvent.click(within(leadRow).getByTestId("agent-manager-edit"));
+      const delBtn = await screen.findByTestId("delete-agent-btn");
+      fireEvent.click(delBtn);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("agent-manager")).toBeInTheDocument();
+        expect(screen.getByTestId("agent-manager-builtin-ceo-badge")).toBeInTheDocument();
+        expect(screen.getAllByTestId("agent-manager-row")).toHaveLength(2);
+      });
+      expect(postedAgents[1]).toEqual({ action: "delete", id: "lead-1" });
+    } finally {
+      confirmSpy.mockRestore();
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders TeamActivityPanel counts, badges, status, ordering, collapsible default, and ephemeral Save, and renders nothing without team events", async () => {
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true, tier: "ceo" };
+    const sec: AgentProfile = { id: "sec", name: "Security Auditor", tier: "specialist" };
+    const hired: AgentProfile = {
+      id: "sql-opt",
+      name: "SQL Optimizer",
+      role: "Query tuning",
+      tier: "specialist",
+      ephemeral: true,
+      auto_hired: true,
+    };
+    const onSaveEphemeralAgent = vi.fn().mockResolvedValue(undefined);
+
+    try {
+      // 1. No team events -> renders nothing
+      const { rerender } = render(
+        <TeamActivityPanel
+          lang="th"
+          isRunning={true}
+          events={[
+            { seq: 1, stage: "analyzing", message: "Scanning files" },
+            { seq: 2, stage: "orchestrator_focus", message: "Planning" },
+          ]}
+          agents={[ceo, sec]}
+          leadAgent={ceo}
+        />
+      );
+      expect(screen.queryByTestId("team-activity-panel")).not.toBeInTheDocument();
+
+      // 2. Running job with full team events -> expanded by default, CEO first, teammates then hired
+      const sampleEvents: TaskEvent[] = [
+        {
+          seq: 1,
+          stage: "agent_hired",
+          message: "Auto-hired ephemeral specialist @SQL Optimizer",
+          data: { actor: "SQL Optimizer", agent_id: "sql-opt", hired_agent: hired },
+        },
+        {
+          seq: 2,
+          stage: "agent_consult_start",
+          message: "CEO Orchestrator is consulting @Security Auditor: Check auth",
+          data: { actor: "Security Auditor", agent_id: "sec" },
+        },
+        {
+          seq: 3,
+          stage: "agent_message",
+          message: "Auth middleware looks safe.",
+          data: { actor: "Security Auditor", agent_id: "sec" },
+        },
+        {
+          seq: 4,
+          stage: "worker_start",
+          message: "[WORKER · start] SQL Optimizer (coder) — Optimize query",
+          data: { actor: "SQL Optimizer", agent_id: "sql-opt" },
+        },
+        {
+          seq: 5,
+          stage: "verifying",
+          message: "Verifying isolated changes",
+          data: {},
+        },
+      ];
+
+      rerender(
+        <TeamActivityPanel
+          lang="th"
+          jobId="job-1"
+          isRunning={true}
+          events={sampleEvents}
+          agents={[ceo, sec]}
+          hiredAgents={[hired]}
+          leadAgent={ceo}
+          onSaveEphemeralAgent={onSaveEphemeralAgent}
+        />
+      );
+
+      const panel = screen.getByTestId("team-activity-panel");
+      expect(within(panel).getByText("ทีมทำอะไรอยู่")).toBeInTheDocument();
+      expect(within(panel).getByTestId("team-activity-counts")).toHaveTextContent("จ้าง 1 · ปรึกษา 1 · ทำงานย่อย 1");
+      expect(within(panel).getByTestId("team-activity-toggle")).toHaveAttribute("aria-expanded", "true");
+
+      const rows = within(panel).getAllByTestId("team-activity-row");
+      expect(rows).toHaveLength(3);
+      // Order: CEO -> Security Auditor -> SQL Optimizer (hired)
+      expect(rows[0]).toHaveTextContent("CEO Orchestrator");
+      expect(within(rows[0]).getByTestId("team-activity-badge")).toHaveTextContent("ตรวจ");
+      expect(within(rows[0]).getByTestId("team-activity-status")).toHaveAttribute("data-status", "running");
+
+      expect(rows[1]).toHaveTextContent("Security Auditor");
+      expect(within(rows[1]).getByTestId("team-activity-badge")).toHaveTextContent("ปรึกษา");
+      expect(within(rows[1]).getByTestId("team-activity-status")).toHaveAttribute("data-status", "done");
+
+      expect(rows[2]).toHaveTextContent("SQL Optimizer");
+      expect(within(rows[2]).getByTestId("team-activity-badge")).toHaveTextContent("ทำงานย่อย");
+      expect(within(rows[2]).getByTestId("team-activity-status")).toHaveAttribute("data-status", "running");
+
+      // Save ephemeral agent action
+      fireEvent.click(within(rows[2]).getByTestId("team-activity-save-agent"));
+      await waitFor(() => {
+        expect(onSaveEphemeralAgent).toHaveBeenCalledWith(expect.objectContaining({ id: "sql-opt" }));
+      });
+
+      // 3. Job finished -> auto-collapses; expanding shows done/failed statuses + English counts
+      const finishedEvents: TaskEvent[] = [
+        ...sampleEvents,
+        {
+          seq: 6,
+          stage: "worker_done",
+          message: "[WORKER · failed] SQL Optimizer (coder) — syntax error",
+          data: { actor: "SQL Optimizer", agent_id: "sql-opt", passed: false },
+        },
+        {
+          seq: 7,
+          stage: "verified",
+          message: "Verification and acceptance checks complete",
+          data: { passed: true },
+        },
+      ];
+      rerender(
+        <TeamActivityPanel
+          lang="en"
+          jobId="job-1"
+          jobStatus="ready_to_apply"
+          isRunning={false}
+          events={finishedEvents}
+          agents={[ceo, sec]}
+          hiredAgents={[hired]}
+          leadAgent={ceo}
+          onSaveEphemeralAgent={onSaveEphemeralAgent}
+        />
+      );
+
+      expect(screen.getByText("Team activity")).toBeInTheDocument();
+      expect(screen.getByTestId("team-activity-counts")).toHaveTextContent("hired 1 · consulted 1 · workers 1");
+      expect(screen.getByTestId("team-activity-toggle")).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByTestId("team-activity-rows")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("team-activity-toggle"));
+      const finishedRows = screen.getAllByTestId("team-activity-row");
+      expect(within(finishedRows[0]).getByTestId("team-activity-status")).toHaveAttribute("data-status", "done");
+      expect(within(finishedRows[2]).getByTestId("team-activity-status")).toHaveAttribute("data-status", "failed");
+      cleanup();
+
+      // 4. AgentWorkspaceView only shows TeamActivityPanel when team mode is on
+      const wsProps = {
+        lang: "en" as const,
+        status: null,
+        activeSession: null,
+        turns: [],
+        job: { id: "job-ws", instruction: "Build feature", mode: "execute", status: "patching" },
+        events: sampleEvents,
+        agents: [ceo, sec],
+        hiredAgents: [hired],
+        leadAgent: ceo,
+        activeAgent: ceo,
+        runMode: "execute" as const,
+        isTeamMode: true,
+        onChangeRunMode: vi.fn(),
+        onToggleTeamMode: vi.fn(),
+        onSelectAgent: vi.fn(),
+        onSendMessage: vi.fn().mockResolvedValue(undefined),
+        onCancelJob: vi.fn().mockResolvedValue(undefined),
+        onApplyJob: vi.fn().mockResolvedValue(undefined),
+        onTrustWorkspace: vi.fn().mockResolvedValue(undefined),
+        onSaveEphemeralAgent,
+        onOpenFile: vi.fn(),
+        onOpenSection: vi.fn(),
+        onOpenInspector: vi.fn(),
+      };
+      const ws = render(<AgentWorkspaceView {...wsProps} />);
+      expect(screen.getByTestId("team-activity-panel")).toBeInTheDocument();
+
+      ws.rerender(<AgentWorkspaceView {...wsProps} isTeamMode={false} />);
+      expect(screen.queryByTestId("team-activity-panel")).not.toBeInTheDocument();
+    } finally {
+      cleanup();
     }
   });
 });

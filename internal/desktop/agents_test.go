@@ -356,3 +356,60 @@ func TestAgentsClearLeadResetsLeadIDAndFlagsWithoutChangingRoles(t *testing.T) {
 		t.Fatalf("expected 400 mentioning clear_lead, got %d: %s", recBad.Code, recBad.Body.String())
 	}
 }
+
+func TestAgentsDeleteClearsLeadAgentID(t *testing.T) {
+	srv, h := newAgentsTestServer(t)
+
+	// Create a specialist and promote it as lead
+	rec := doAuthedJSON(t, h, srv.Token, http.MethodPost, "/api/agents", `{"id":"director","name":"Tech Director","tier":"specialist","provider":"fast"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save director = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doAuthedJSON(t, h, srv.Token, http.MethodPost, "/api/agents", `{"id":"helper","name":"Helper","tier":"specialist","provider":"m"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save helper = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doAuthedJSON(t, h, srv.Token, http.MethodPost, "/api/agents", `{"action":"set_lead","id":"director"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set_lead = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	cfgBefore, _, err := daemon.LoadConfig(srv.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgBefore.LeadAgentID != "director" {
+		t.Fatalf("expected cfg.LeadAgentID=director before delete, got %q", cfgBefore.LeadAgentID)
+	}
+
+	// Delete the current lead agent
+	rec = doAuthedJSON(t, h, srv.Token, http.MethodPost, "/api/agents", `{"action":"delete","id":"director"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete director = %d: %s", rec.Code, rec.Body.String())
+	}
+	var delRes struct {
+		LeadAgentID string                `json:"lead_agent_id"`
+		Agents      []config.AgentProfile `json:"agents"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &delRes); err != nil {
+		t.Fatal(err)
+	}
+	if delRes.LeadAgentID != "" {
+		t.Fatalf("expected lead_agent_id=\"\" after deleting lead, got %q", delRes.LeadAgentID)
+	}
+	if len(delRes.Agents) != 1 || delRes.Agents[0].ID != "helper" {
+		t.Fatalf("expected only helper remaining, got %+v", delRes.Agents)
+	}
+
+	// Verify cfg.LeadAgentID is cleared on disk
+	cfgAfter, _, err := daemon.LoadConfig(srv.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgAfter.LeadAgentID != "" {
+		t.Fatalf("expected cfg.LeadAgentID=\"\" persisted on disk after delete, got %q", cfgAfter.LeadAgentID)
+	}
+	if lead, ok := cfgAfter.EffectiveLeadAgent(); ok {
+		t.Fatalf("expected no EffectiveLeadAgent after deleting lead, got (%+v, true)", lead)
+	}
+}

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Bookmark, Crown, PlugZap, Plus, Sparkles, UserPlus } from 'lucide-react';
+import { Bookmark, Crown, PlugZap, Plus, Sparkles, Trash2, UserPlus } from 'lucide-react';
 import { Button, cn } from '../framework/primitives';
 import {
   deleteAgentTemplate,
@@ -30,56 +30,137 @@ export interface SaveAgentPayload {
 export function NewAgentView({
   lang,
   editingAgent,
+  initialDraft,
   providers,
   defaultProvider,
   hasCEO,
   onSave,
   onSaveAndOpenMCP,
+  onDelete,
   onBootstrapCEO,
   onCancel,
 }: {
   lang: LangMode;
   editingAgent?: AgentProfile | null;
+  initialDraft?: Partial<AgentProfile> | null;
   providers: ProviderOption[];
   defaultProvider: string;
   hasCEO: boolean;
   onSave: (payload: SaveAgentPayload) => Promise<{ ok: boolean; message: string }>;
   onSaveAndOpenMCP?: (payload: SaveAgentPayload) => Promise<{ ok: boolean; message: string }>;
+  onDelete?: (id: string) => Promise<{ ok: boolean; message: string } | void> | void;
   onBootstrapCEO: () => Promise<{ ok: boolean; message: string }>;
   onCancel: () => void;
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
 
-  const [name, setName] = React.useState(editingAgent?.name || '');
-  const [role, setRole] = React.useState(editingAgent?.role || '');
-  const [tier, setTier] = React.useState<'ceo' | 'lead' | 'specialist'>(
-    (editingAgent?.tier as 'ceo' | 'lead' | 'specialist') || (editingAgent?.is_lead ? 'ceo' : !hasCEO ? 'ceo' : 'specialist')
-  );
+  const draftSource = editingAgent ? null : (initialDraft ?? null);
+  const activeSource = editingAgent ?? draftSource;
+
+  const resolveInitialTier = (src: Partial<AgentProfile> | null): 'ceo' | 'lead' | 'specialist' => {
+    const raw = (src?.tier || '').trim().toLowerCase();
+    if (raw === 'ceo' || raw === 'lead' || raw === 'specialist') return raw;
+    if (src?.is_lead) return 'ceo';
+    return !hasCEO ? 'ceo' : 'specialist';
+  };
+
+  const resolveInitialProvider = (src: Partial<AgentProfile> | null, isDraft: boolean): { value: string; note: string } => {
+    const raw = src?.provider;
+    const trimmed = (raw || '').trim();
+    if (!isDraft) {
+      return { value: trimmed || defaultProvider || '', note: '' };
+    }
+    if (raw === undefined) {
+      return { value: defaultProvider || '', note: '' };
+    }
+    if (!trimmed) {
+      return { value: '', note: '' };
+    }
+    if (providers.some((p) => p.key === trimmed)) {
+      return { value: trimmed, note: '' };
+    }
+    return {
+      value: defaultProvider || '',
+      note: tr(
+        `Template provider "${trimmed}" is not configured here — using default instead.`,
+        `ไม่พบโมเดล "${trimmed}" ในคลังงานนี้ — ใช้โมเดลเริ่มต้นแทน`
+      ),
+    };
+  };
+
+  const resolveInitialAvatar = (src: Partial<AgentProfile> | null, resolvedTier: 'ceo' | 'lead' | 'specialist'): AgentAvatarConfig => {
+    if (src) {
+      return profileToAvatarConfig({
+        ...src,
+        name: src.name || 'Agent',
+        tier: resolvedTier,
+        is_lead: src.is_lead ?? (resolvedTier === 'ceo' || resolvedTier === 'lead'),
+      });
+    }
+    return {
+      name: !hasCEO ? 'CEO Orchestrator' : 'Specialist Agent',
+      shape: !hasCEO ? 'dolphin' : 'cube',
+      expression: !hasCEO ? 'pill' : 'happy',
+      color: !hasCEO ? '#5EB2F7' : '#38BDF8',
+      style: 'frameless',
+    };
+  };
+
+  const initialTier = resolveInitialTier(activeSource);
+  const initialProv = resolveInitialProvider(activeSource, Boolean(draftSource));
+
+  const [name, setName] = React.useState(activeSource?.name || '');
+  const [role, setRole] = React.useState(activeSource?.role || '');
+  const [tier, setTier] = React.useState<'ceo' | 'lead' | 'specialist'>(initialTier);
   const [canAutoHire, setCanAutoHire] = React.useState(
-    editingAgent?.can_auto_hire ?? (!hasCEO || Boolean(editingAgent?.is_lead))
+    activeSource?.can_auto_hire ?? (initialTier === 'ceo' || initialTier === 'lead' || !hasCEO || Boolean(activeSource?.is_lead))
   );
-  const [provider, setProvider] = React.useState(editingAgent?.provider || defaultProvider || '');
-  const [systemPrompt, setSystemPrompt] = React.useState(editingAgent?.system_prompt || '');
+  const [provider, setProvider] = React.useState(initialProv.value);
+  const [systemPrompt, setSystemPrompt] = React.useState(activeSource?.system_prompt || '');
   const [capabilitiesText, setCapabilitiesText] = React.useState(
-    (editingAgent?.capabilities || (tier === 'ceo' ? ['plan', 'coordinate', 'hire', 'verify', 'review'] : ['code', 'test'])).join(', ')
+    (activeSource?.capabilities ?? (initialTier === 'ceo' ? ['plan', 'coordinate', 'hire', 'verify', 'review'] : ['code', 'test'])).join(', ')
   );
   const [avatarCfg, setAvatarCfg] = React.useState<AgentAvatarConfig>(() =>
-    editingAgent
-      ? profileToAvatarConfig(editingAgent)
-      : {
-          name: !hasCEO ? 'CEO Orchestrator' : 'Specialist Agent',
-          shape: !hasCEO ? 'dolphin' : 'cube',
-          expression: !hasCEO ? 'pill' : 'happy',
-          color: !hasCEO ? '#5EB2F7' : '#38BDF8',
-          style: 'frameless',
-        }
+    resolveInitialAvatar(activeSource, initialTier)
   );
   const [saving, setSaving] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
   const [errMsg, setErrMsg] = React.useState('');
   const [templates, setTemplates] = React.useState<AgentTemplate[]>([]);
   const [savingTemplate, setSavingTemplate] = React.useState(false);
   const [templateStatus, setTemplateStatus] = React.useState<{ ok: boolean; message: string } | null>(null);
-  const [templateNote, setTemplateNote] = React.useState('');
+  const [templateNote, setTemplateNote] = React.useState(initialProv.note);
+
+  const sourceKey = editingAgent
+    ? `edit:${editingAgent.id}`
+    : draftSource
+      ? `draft:${JSON.stringify(draftSource)}`
+      : 'new';
+  const prevSourceKeyRef = React.useRef(sourceKey);
+
+  React.useEffect(() => {
+    if (prevSourceKeyRef.current === sourceKey) return;
+    prevSourceKeyRef.current = sourceKey;
+    const nextDraft = editingAgent ? null : (initialDraft ?? null);
+    const nextSrc = editingAgent ?? nextDraft;
+    const nextTier = resolveInitialTier(nextSrc);
+    const nextProv = resolveInitialProvider(nextSrc, Boolean(nextDraft));
+    setName(nextSrc?.name || '');
+    setRole(nextSrc?.role || '');
+    setTier(nextTier);
+    setCanAutoHire(
+      nextSrc?.can_auto_hire ?? (nextTier === 'ceo' || nextTier === 'lead' || !hasCEO || Boolean(nextSrc?.is_lead))
+    );
+    setProvider(nextProv.value);
+    setSystemPrompt(nextSrc?.system_prompt || '');
+    setCapabilitiesText(
+      (nextSrc?.capabilities ?? (nextTier === 'ceo' ? ['plan', 'coordinate', 'hire', 'verify', 'review'] : ['code', 'test'])).join(', ')
+    );
+    setAvatarCfg(resolveInitialAvatar(nextSrc, nextTier));
+    setErrMsg('');
+    setTemplateStatus(null);
+    setTemplateNote(nextProv.note);
+  }, [sourceKey]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -304,6 +385,28 @@ export function NewAgentView({
     }
   };
 
+  const handleDelete = async () => {
+    if (!editingAgent || deleting) return;
+    const label = name.trim() || editingAgent.name;
+    const confirmed = window.confirm(
+      tr(`Delete "${label}"? This cannot be undone.`, `ลบ "${label}"? ย้อนกลับไม่ได้`)
+    );
+    if (!confirmed) return;
+    if (!onDelete) return;
+    setDeleting(true);
+    setErrMsg('');
+    try {
+      const res = await onDelete(editingAgent.id);
+      if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+        setErrMsg(res.message || tr('Could not delete agent.', 'ไม่สามารถลบ Agent ได้'));
+      }
+    } catch (err: unknown) {
+      setErrMsg(err instanceof Error ? err.message : tr('Could not delete agent.', 'ไม่สามารถลบ Agent ได้'));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
       <div className="mx-auto max-w-4xl space-y-6">
@@ -520,7 +623,11 @@ export function NewAgentView({
             </div>
 
             {errMsg && (
-              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
+              <div
+                data-testid="agent-form-error"
+                role="alert"
+                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500"
+              >
                 {errMsg}
               </div>
             )}
@@ -539,40 +646,56 @@ export function NewAgentView({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={onCancel}>
-                {tr('Cancel', 'ยกเลิก')}
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                data-testid="save-as-template-btn"
-                disabled={saving || savingTemplate}
-                onClick={() => void handleSaveAsTemplate()}
-              >
-                <Bookmark className="size-4 text-emerald-500" />
-                <span>
-                  {savingTemplate
-                    ? tr('Saving template...', 'กำลังบันทึกแม่แบบ...')
-                    : tr('Save as template', 'บันทึกเป็นแม่แบบ')}
-                </span>
-              </Button>
-              {onSaveAndOpenMCP && (
-                <Button type="button" variant="secondary" disabled={saving} onClick={() => void handleSubmitAndOpenMCP()}>
-                  <PlugZap className="size-4 text-sky-400" />
-                  <span>{tr('Save & Copy MCP URL', 'บันทึก & เปิดหน้า Copy MCP URL')}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div>
+                {editingAgent && (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    data-testid="delete-agent-btn"
+                    disabled={saving || deleting}
+                    onClick={() => void handleDelete()}
+                  >
+                    <Trash2 className="size-4" />
+                    <span>{deleting ? tr('Deleting...', 'กำลังลบ...') : tr('Delete agent', 'ลบ Agent')}</span>
+                  </Button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button variant="ghost" disabled={saving || deleting} onClick={onCancel}>
+                  {tr('Cancel', 'ยกเลิก')}
                 </Button>
-              )}
-              <Button type="submit" variant="primary" disabled={saving}>
-                <Plus className="size-4" />
-                <span>
-                  {saving
-                    ? tr('Saving...', 'กำลังบันทึก...')
-                    : editingAgent
-                      ? tr('Save Agent Changes', 'บันทึกการแก้ไข')
-                      : tr('Create & Add to Team', 'สร้างและเพิ่มเข้าทีม')}
-                </span>
-              </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  data-testid="save-as-template-btn"
+                  disabled={saving || deleting || savingTemplate}
+                  onClick={() => void handleSaveAsTemplate()}
+                >
+                  <Bookmark className="size-4 text-emerald-500" />
+                  <span>
+                    {savingTemplate
+                      ? tr('Saving template...', 'กำลังบันทึกแม่แบบ...')
+                      : tr('Save as template', 'บันทึกเป็นแม่แบบ')}
+                  </span>
+                </Button>
+                {onSaveAndOpenMCP && (
+                  <Button type="button" variant="secondary" disabled={saving || deleting} onClick={() => void handleSubmitAndOpenMCP()}>
+                    <PlugZap className="size-4 text-sky-400" />
+                    <span>{tr('Save & Copy MCP URL', 'บันทึก & เปิดหน้า Copy MCP URL')}</span>
+                  </Button>
+                )}
+                <Button type="submit" variant="primary" disabled={saving || deleting}>
+                  <Plus className="size-4" />
+                  <span>
+                    {saving
+                      ? tr('Saving...', 'กำลังบันทึก...')
+                      : editingAgent
+                        ? tr('Save Agent Changes', 'บันทึกการแก้ไข')
+                        : tr('Create & Add to Team', 'สร้างและเพิ่มเข้าทีม')}
+                  </span>
+                </Button>
+              </div>
             </div>
           </div>
 

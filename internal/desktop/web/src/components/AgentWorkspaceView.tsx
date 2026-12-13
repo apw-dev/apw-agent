@@ -27,6 +27,7 @@ import { deriveAgentActivity, formatAgentActivityLabel, RUNNING_TASK_STATUSES, t
 import type { LangMode, RunMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 import { MarkdownContent } from './MarkdownMessage';
+import { TeamActivityPanel } from './TeamActivityPanel';
 import {
   ChainOfThoughtStepper,
   CommitBadgeCard,
@@ -483,6 +484,20 @@ export function AgentWorkspaceView({
     const visibleFeed = showAllFeed ? liveInsights.teamFeed : liveInsights.teamFeed.slice(-10);
     return (
       <div className="space-y-3">
+        {isTeamMode && (
+          <TeamActivityPanel
+            lang={lang}
+            jobId={job.id}
+            jobStatus={job.status}
+            jobPassed={job.report?.passed}
+            isRunning={isRunning}
+            events={events}
+            agents={agents}
+            hiredAgents={hiredAgents}
+            leadAgent={leadAgent}
+            onSaveEphemeralAgent={onSaveEphemeralAgent}
+          />
+        )}
         {(isRunning || liveInsights.checklist.length > 0 || liveInsights.teamFeed.length > 0) && (
           <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 overflow-hidden dark:border-white/[0.08] dark:bg-[#13141a]">
             <button

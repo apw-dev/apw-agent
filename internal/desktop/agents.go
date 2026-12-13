@@ -137,7 +137,12 @@ func (s *Server) handleManageAgents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "config_error", err.Error())
 			return
 		}
-		if removeWorkspaceAgentID(cfg, id) {
+		cfgChanged := removeWorkspaceAgentID(cfg, id)
+		if strings.TrimSpace(cfg.LeadAgentID) == id {
+			cfg.LeadAgentID = ""
+			cfgChanged = true
+		}
+		if cfgChanged {
 			if err := cfg.Save(cfgFile); err != nil {
 				writeError(w, http.StatusInternalServerError, "config_error", err.Error())
 				return

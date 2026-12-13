@@ -568,4 +568,63 @@ describe("SettingsModal CEO tab", () => {
       cleanup();
     }
   });
+
+  it("renders settings-manage-agents-link in CEO tab, closes Settings, and opens agents section", async () => {
+    const onClose = vi.fn();
+    const onManageAgents = vi.fn();
+    try {
+      const { rerender } = renderSettingsModal({ lang: "en", onClose, onManageAgents });
+      const link = screen.getByTestId("settings-manage-agents-link");
+      expect(link).toHaveTextContent("Manage agents…");
+      fireEvent.click(link);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onManageAgents).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <SettingsModal
+          open={true}
+          initialTab="ceo"
+          lang="th"
+          theme="dark"
+          status={null}
+          models={null}
+          providers={null}
+          agents={[]}
+          onClose={onClose}
+          onSetTheme={vi.fn()}
+          onSetLang={vi.fn()}
+          onSaveModels={vi.fn().mockResolvedValue({ ok: true, message: "" })}
+          onSetLeadAgent={vi.fn().mockResolvedValue(undefined)}
+          onBootstrapCEO={vi.fn().mockResolvedValue(undefined)}
+          onManageAgents={onManageAgents}
+          onRefreshProviders={vi.fn().mockResolvedValue(undefined)}
+          onSaveProvider={vi.fn().mockResolvedValue({ ok: true, message: "" })}
+          onDeleteProvider={vi.fn().mockResolvedValue({ ok: true, message: "" })}
+          onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+          onInitInstructions={vi.fn().mockResolvedValue(undefined)}
+        />
+      );
+      expect(screen.getByTestId("settings-manage-agents-link")).toHaveTextContent("จัดการ Agent…");
+    } finally {
+      cleanup();
+    }
+
+    vi.stubGlobal("fetch", mockDesktopApi({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }));
+    try {
+      render(<App />);
+      const settingsBtn = await screen.findByRole("button", { name: /^(ตั้งค่า|Settings)$/i });
+      fireEvent.click(settingsBtn);
+
+      const link = await screen.findByTestId("settings-manage-agents-link");
+      fireEvent.click(link);
+
+      await waitFor(() => {
+        expect(screen.queryByText(/ตั้งค่า APW|APW Settings/)).not.toBeInTheDocument();
+        expect(screen.getByTestId("agent-manager")).toBeInTheDocument();
+      });
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
 });

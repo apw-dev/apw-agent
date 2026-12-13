@@ -38,6 +38,7 @@ import {
   type ProjectFolderView,
 } from './lib/shell';
 import type { LangMode, RunMode, ThemeMode, WorkspaceSection } from './types/workspace';
+import { AgentManagerView } from './components/AgentManagerView';
 import { AgentWorkspaceView } from './components/AgentWorkspaceView';
 import { McpServerView } from './components/McpServerView';
 import { NewAgentView, type SaveAgentPayload } from './components/NewAgentView';
@@ -367,6 +368,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [settingsTab, setSettingsTab] = React.useState<SettingsTabId>('ceo');
   const [editingAgent, setEditingAgent] = React.useState<AgentProfile | null>(null);
+  const [agentDraft, setAgentDraft] = React.useState<Partial<AgentProfile> | null>(null);
+  const [returnSection, setReturnSection] = React.useState<'workspace' | 'agents'>('workspace');
 
   // Command Search Modal (/api/search?q=)
   const [searchOpen, setSearchOpen] = React.useState(false);
@@ -973,6 +976,7 @@ export default function App() {
     setAgents(res.data?.agents || []);
     setLeadAgentId(res.data?.lead_agent_id || '');
     setEditingAgent(null);
+    setAgentDraft(null);
     if (openMCPAfter) {
       const savedId = res.data?.agent?.id || payload.id || '';
       if (savedId) setHighlightMcpAgentId(savedId);
@@ -985,7 +989,30 @@ export default function App() {
       }
       setSection('mcp');
     } else {
-      setSection('workspace');
+      setSection(returnSection);
+    }
+    return { ok: true, message: '' };
+  };
+
+  const handleDeleteAgent = async (id: string): Promise<{ ok: boolean; message: string }> => {
+    const res = await postAPI<AgentsPayload>('/api/agents', { action: 'delete', id });
+    if (!res.ok) {
+      return { ok: false, message: res.message || 'Failed to delete agent' };
+    }
+    const nextLeadId = res.data?.lead_agent_id || '';
+    await syncLeadAgentState(res, '');
+    if (!res.data) {
+      setAgents((prev) => prev.filter((a) => a.id !== id));
+    }
+    if (activeAgentId === id) {
+      setActiveAgentId(nextLeadId || 'ceo');
+    }
+    if (editingAgent?.id === id) {
+      setEditingAgent(null);
+      setAgentDraft(null);
+    }
+    if (section === 'new-agent') {
+      setSection(returnSection);
     }
     return { ok: true, message: '' };
   };
@@ -1162,7 +1189,11 @@ export default function App() {
               activeSessionId={activeSessionId}
               activeAgentId={activeAgent.id}
               onSelectSection={(s) => {
-                if (s === 'new-agent') setEditingAgent(null);
+                if (s === 'new-agent') {
+                  setEditingAgent(null);
+                  setAgentDraft(null);
+                  setReturnSection(section === 'agents' ? 'agents' : 'workspace');
+                }
                 setSection(s);
               }}
               onSelectSession={(id) => {
@@ -1190,6 +1221,8 @@ export default function App() {
               }}
               onEditAgent={(ag) => {
                 setEditingAgent(ag);
+                setAgentDraft(null);
+                setReturnSection(section === 'agents' ? 'agents' : 'workspace');
                 setSection('new-agent');
               }}
               onOpenAgentMCP={(ag) => {
@@ -1323,19 +1356,80 @@ export default function App() {
             />
           )}
 
+          {section === 'agents' && (
+            <AgentManagerView
+              lang={lang}
+              agents={agents}
+              leadAgentId={leadAgentId}
+              providers={models?.providers || []}
+              defaultProvider={models?.lead_provider || models?.architect || ''}
+              onNewAgent={() => {
+                setEditingAgent(null);
+                setAgentDraft(null);
+                setReturnSection('agents');
+                setSection('new-agent');
+              }}
+              onEditAgent={(ag) => {
+                setEditingAgent(ag);
+                setAgentDraft(null);
+                setReturnSection('agents');
+                setSection('new-agent');
+              }}
+              onDuplicateAgent={(ag) => {
+                setEditingAgent(null);
+                setAgentDraft({
+                  ...ag,
+                  id: undefined,
+                  name: `${ag.name} (copy)`,
+                  is_lead: false,
+                });
+                setReturnSection('agents');
+                setSection('new-agent');
+              }}
+              onSetLeadAgent={async (id) => {
+                const res = await postAPI<AgentsPayload>('/api/agents', { action: 'set_lead', id });
+                await syncLeadAgentState(res, id);
+              }}
+              onUseBuiltinCEO={async () => {
+                const res = await clearLeadAgent();
+                await syncLeadAgentState(res, '');
+              }}
+              onDeleteAgent={handleDeleteAgent}
+              onUseTemplate={(tpl) => {
+                setEditingAgent(null);
+                setAgentDraft({
+                  name: tpl.name,
+                  role: tpl.role,
+                  tier: tpl.tier,
+                  capabilities: tpl.capabilities,
+                  provider: tpl.provider,
+                  system_prompt: tpl.system_prompt,
+                  avatar: tpl.avatar,
+                  expression: tpl.expression,
+                  color: tpl.color,
+                });
+                setReturnSection('agents');
+                setSection('new-agent');
+              }}
+            />
+          )}
+
           {section === 'new-agent' && (
             <NewAgentView
               lang={lang}
               editingAgent={editingAgent}
+              initialDraft={agentDraft}
               providers={models?.providers || []}
               defaultProvider={models?.lead_provider || models?.architect || ''}
               hasCEO={agents.some((a) => a.is_lead || a.tier === 'ceo')}
               onSave={(p) => handleSaveAgent(p, false)}
               onSaveAndOpenMCP={(p) => handleSaveAgent(p, true)}
+              onDelete={handleDeleteAgent}
               onBootstrapCEO={handleBootstrapCEO}
               onCancel={() => {
                 setEditingAgent(null);
-                setSection('workspace');
+                setAgentDraft(null);
+                setSection(returnSection);
               }}
             />
           )}
@@ -1370,6 +1464,8 @@ export default function App() {
               }}
               onOpenNewAgent={() => {
                 setEditingAgent(null);
+                setAgentDraft(null);
+                setReturnSection('workspace');
                 setSection('new-agent');
               }}
               onOpenAgentChat={(agentId) => {
@@ -1517,6 +1613,7 @@ export default function App() {
             setModels(modelsRes.data);
           }
         }}
+        onManageAgents={() => setSection('agents')}
         onRefreshProviders={async () => {
           const res = await getAPI<ProvidersPayload>('/api/providers?refresh=1');
           if (res.ok && res.data) setProviders(res.data);
