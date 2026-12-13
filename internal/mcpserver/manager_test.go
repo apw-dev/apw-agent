@@ -1072,4 +1072,220 @@ func TestMCPFinishTurnExecutionLoggingStatusAndCap(t *testing.T) {
 	}
 }
 
+func postMCPWithHeaders(t *testing.T, handler http.Handler, path, token string, headers map[string]string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestMCPClientInfoAssociationSanitizationAndPersistence(t *testing.T) {
+	mgr, _, _, tok := setupTestManager(t, true)
+	h := mgr.Handler()
+
+	// 1. Initialize with Gemini CLI clientInfo, then call finish_turn with Mcp-Session-Id
+	initRec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 300, "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-03-26",
+			"clientInfo": map[string]any{
+				"name":    "Gemini CLI",
+				"version": "1.2.3",
+			},
+		},
+	})
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on initialize, got %d: %s", initRec.Code, initRec.Body.String())
+	}
+	geminiSID := initRec.Header().Get("Mcp-Session-Id")
+	if geminiSID == "" {
+		t.Fatal("expected Mcp-Session-Id on initialize")
+	}
+
+	readRec := postMCPWithHeaders(t, h, "/mcp/builder", tok, map[string]string{"Mcp-Session-Id": geminiSID}, map[string]any{
+		"jsonrpc": "2.0", "id": 301, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "read_file",
+			"arguments": map[string]any{"path": "src/hello.go"},
+		},
+	})
+	if readRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on read_file, got %d", readRec.Code)
+	}
+
+	finishRec := postMCPWithHeaders(t, h, "/mcp/builder", tok, map[string]string{"Mcp-Session-Id": geminiSID}, map[string]any{
+		"jsonrpc": "2.0", "id": 302, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "Completed check via Gemini CLI"},
+		},
+	})
+	if finishRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on finish_turn, got %d", finishRec.Code)
+	}
+
+	recent := mgr.Status().RecentCalls
+	if len(recent) < 2 {
+		t.Fatalf("expected at least 2 calls, got %d", len(recent))
+	}
+	if recent[0].Tool != "finish_turn" || recent[0].ClientName != "Gemini CLI" || recent[0].ClientVersion != "1.2.3" {
+		t.Fatalf("expected finish_turn client_name='Gemini CLI' version='1.2.3', got %+v", recent[0])
+	}
+	if recent[1].Tool != "read_file" || recent[1].ClientName != "Gemini CLI" {
+		t.Fatalf("expected read_file client_name='Gemini CLI', got %+v", recent[1])
+	}
+
+	// 2. Calling without Mcp-Session-Id falls back to caller connection key
+	noHeaderRec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 303, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "Fallback without session header"},
+		},
+	})
+	if noHeaderRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on fallback finish_turn, got %d", noHeaderRec.Code)
+	}
+	if got := mgr.Status().RecentCalls[0].ClientName; got != "Gemini CLI" {
+		t.Fatalf("expected fallback client_name='Gemini CLI', got %q", got)
+	}
+
+	// 3. Second concurrent session with a different clientInfo stays isolated via Mcp-Session-Id
+	initClaude := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 304, "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-03-26",
+			"clientInfo":      map[string]any{"name": "claude-code"},
+		},
+	})
+	claudeSID := initClaude.Header().Get("Mcp-Session-Id")
+	if claudeSID == "" || claudeSID == geminiSID {
+		t.Fatalf("expected distinct Mcp-Session-Id for second client, got %q", claudeSID)
+	}
+
+	postMCPWithHeaders(t, h, "/mcp/builder", tok, map[string]string{"Mcp-Session-Id": claudeSID}, map[string]any{
+		"jsonrpc": "2.0", "id": 305, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "Claude session summary"},
+		},
+	})
+	if got := mgr.Status().RecentCalls[0].ClientName; got != "claude-code" {
+		t.Fatalf("expected claude session client_name='claude-code', got %q", got)
+	}
+
+	// Session 1 still resolves Gemini CLI when sending its own Mcp-Session-Id
+	postMCPWithHeaders(t, h, "/mcp/builder", tok, map[string]string{"Mcp-Session-Id": geminiSID}, map[string]any{
+		"jsonrpc": "2.0", "id": 306, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "Gemini session still preserved"},
+		},
+	})
+	if got := mgr.Status().RecentCalls[0].ClientName; got != "Gemini CLI" {
+		t.Fatalf("expected first session to retain 'Gemini CLI', got %q", got)
+	}
+
+	// 4. Persisted history preserves client_name across Manager reload
+	reloaded := NewManager(mgr.configPath)
+	reloadedCalls := reloaded.Status().RecentCalls
+	if len(reloadedCalls) == 0 || reloadedCalls[0].ClientName != "Gemini CLI" {
+		t.Fatalf("expected persisted client_name='Gemini CLI' after reload, got %+v", reloadedCalls)
+	}
+
+	// 5. No clientInfo -> client_name is empty and omitted from JSON
+	mgrNoInfo, _, _, tokNoInfo := setupTestManager(t, false)
+	hNoInfo := mgrNoInfo.Handler()
+	initEmpty := postMCP(t, hNoInfo, "/mcp/builder", tokNoInfo, map[string]any{
+		"jsonrpc": "2.0", "id": 400, "method": "initialize",
+		"params": map[string]any{"protocolVersion": "2025-03-26"},
+	})
+	emptySID := initEmpty.Header().Get("Mcp-Session-Id")
+	postMCPWithHeaders(t, hNoInfo, "/mcp/builder", tokNoInfo, map[string]string{"Mcp-Session-Id": emptySID}, map[string]any{
+		"jsonrpc": "2.0", "id": 401, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "Anonymous client report"},
+		},
+	})
+	noInfoCall := mgrNoInfo.Status().RecentCalls[0]
+	if noInfoCall.ClientName != "" {
+		t.Fatalf("expected empty client_name when clientInfo omitted, got %q", noInfoCall.ClientName)
+	}
+	encodedNoInfo, err := json.Marshal(noInfoCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encodedNoInfo), `"client_name"`) {
+		t.Fatalf("expected empty client_name to be omitted from JSON, got %s", string(encodedNoInfo))
+	}
+
+	// 6. Very long clientInfo.name and control characters are sanitized (trimmed, printable only, max 64 runes)
+	dirtyName := "  \x00\x1bMy\tDirty\nClient_" + strings.Repeat("ก", 80) + "  "
+	initDirty := postMCP(t, hNoInfo, "/mcp/builder", tokNoInfo, map[string]any{
+		"jsonrpc": "2.0", "id": 402, "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-03-26",
+			"clientInfo":      map[string]any{"name": dirtyName},
+		},
+	})
+	dirtySID := initDirty.Header().Get("Mcp-Session-Id")
+	postMCPWithHeaders(t, hNoInfo, "/mcp/builder", tokNoInfo, map[string]string{"Mcp-Session-Id": dirtySID}, map[string]any{
+		"jsonrpc": "2.0", "id": 403, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "Sanitized client name check"},
+		},
+	})
+	sanitized := mgrNoInfo.Status().RecentCalls[0].ClientName
+	if sanitized == "" {
+		t.Fatal("expected sanitized non-empty client_name")
+	}
+	if !utf8.ValidString(sanitized) {
+		t.Fatalf("expected valid UTF-8 sanitized client_name, got %q", sanitized)
+	}
+	if runeCount := len([]rune(sanitized)); runeCount != 64 {
+		t.Fatalf("expected sanitized client_name capped at 64 runes, got %d (%q)", runeCount, sanitized)
+	}
+	if strings.ContainsAny(sanitized, "\x00\x1b\t\n\r") {
+		t.Fatalf("expected control chars stripped from client_name, got %q", sanitized)
+	}
+	if strings.HasPrefix(sanitized, " ") || strings.HasSuffix(sanitized, " ") {
+		t.Fatalf("expected client_name trimmed, got %q", sanitized)
+	}
+
+	// 7. Control/whitespace-only clientInfo.name sanitizes to empty
+	initBlank := postMCP(t, hNoInfo, "/mcp/builder", tokNoInfo, map[string]any{
+		"jsonrpc": "2.0", "id": 404, "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-03-26",
+			"clientInfo":      map[string]any{"name": " \n\t\x00\x7f "},
+		},
+	})
+	blankSID := initBlank.Header().Get("Mcp-Session-Id")
+	postMCPWithHeaders(t, hNoInfo, "/mcp/builder", tokNoInfo, map[string]string{"Mcp-Session-Id": blankSID}, map[string]any{
+		"jsonrpc": "2.0", "id": 405, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "Blank client name check"},
+		},
+	})
+	if got := mgrNoInfo.Status().RecentCalls[0].ClientName; got != "" {
+		t.Fatalf("expected empty client_name for control/whitespace-only input, got %q", got)
+	}
+}
+
+
 

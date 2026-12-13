@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { AgentWorkspaceView } from './AgentWorkspaceView';
 import type { AgentProfile, MCPCallLog, MCPThread, StatusPayload } from '../lib/api';
 
@@ -304,5 +304,111 @@ describe('AgentWorkspaceView chat clarity', () => {
     fireEvent.click(openBtn);
     expect(onSelectMcpThread).toHaveBeenCalledTimes(1);
     expect(onSelectMcpThread).toHaveBeenCalledWith(liveThread);
+  });
+
+  it('scopes build evidence strictly to the same MCP turn and maps client labels per turn', () => {
+    const mcpThread: MCPThread = {
+      id: 'mcpt_multi_1',
+      agent_id: 'builder',
+      agent_name: 'Core Builder',
+      title: 'Two MCP rounds',
+      started_at: '2026-12-13T09:00:00Z',
+      last_at: '2026-12-13T09:03:00Z',
+      call_count: 4,
+    };
+
+    // RecentCalls are newest-first, reversed chronologically inside AgentWorkspaceView.
+    const mcpCalls: MCPCallLog[] = [
+      {
+        id: 't2_finish',
+        timestamp: '2026-12-13T09:03:00Z',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        client_name: 'claude-code',
+        thread_id: 'mcpt_multi_1',
+        tool: 'finish_turn',
+        kind: 'finish',
+        status: 'done',
+        success: true,
+        duration_ms: 5,
+        output: 'Round 2 read-only report',
+      },
+      {
+        id: 't2_read',
+        timestamp: '2026-12-13T09:02:00Z',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        client_name: 'claude-code',
+        thread_id: 'mcpt_multi_1',
+        tool: 'read_file',
+        kind: 'read',
+        status: 'done',
+        success: true,
+        duration_ms: 8,
+        file_path: 'src/App.tsx',
+      },
+      {
+        id: 't1_finish',
+        timestamp: '2026-12-13T09:01:00Z',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        client_name: 'Gemini CLI',
+        thread_id: 'mcpt_multi_1',
+        tool: 'finish_turn',
+        kind: 'finish',
+        status: 'done',
+        success: true,
+        duration_ms: 5,
+        output: 'Round 1 build report',
+      },
+      {
+        id: 't1_build',
+        timestamp: '2026-12-13T09:00:00Z',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        client_name: 'Gemini CLI',
+        thread_id: 'mcpt_multi_1',
+        tool: 'run_command',
+        kind: 'command',
+        status: 'done',
+        success: true,
+        duration_ms: 900,
+        prompt_text: 'Run `npm run build`',
+        args_preview: '{"command":"npm run build"}',
+        output: 'build passed',
+      },
+    ];
+
+    render(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        activeSession={null}
+        turns={[]}
+        historySelection={{ kind: 'mcp', id: 'mcpt_multi_1' }}
+        selectedMcpThreadId="mcpt_multi_1"
+        mcpCalls={mcpCalls}
+        mcpThreads={[mcpThread]}
+        mcpCurrentThreads={{ builder: 'mcpt_multi_1' }}
+      />
+    );
+
+    const turnCards = screen.getAllByTestId('mcp-grouped-turn');
+    expect(turnCards).toHaveLength(2);
+
+    const turn1 = turnCards[0];
+    expect(within(turn1).getByTestId('mcp-finish-client-label')).toHaveTextContent('สรุปจาก Gemini');
+    const evidenceBadge = within(turn1).getByTestId('finish-evidence-badge');
+    expect(evidenceBadge).toHaveTextContent('✓ มีหลักฐาน: npm run build');
+    expect(within(turn1).queryByTestId('finish-unverified-badge')).toBeNull();
+
+    // Evidence from Turn 1 does not carry over into Turn 2
+    const turn2 = turnCards[1];
+    expect(within(turn2).getByTestId('mcp-finish-client-label')).toHaveTextContent('สรุปจาก Claude');
+    expect(within(turn2).getByTestId('finish-unverified-badge')).toHaveTextContent('รายงานของ agent · APW ยังไม่ได้ตรวจ');
+    expect(within(turn2).queryByTestId('finish-evidence-badge')).toBeNull();
+
+    fireEvent.click(evidenceBadge);
+    expect(within(turn1).getByTestId('mcp-turn-summary-toggle')).toHaveAttribute('aria-expanded', 'true');
+    expect(within(turn1).getByTestId('mcp-trace-row')).toHaveTextContent('Ran npm run build');
   });
 });

@@ -672,6 +672,8 @@ export interface MCPCallLog {
   timestamp: string;
   agent_id: string;
   agent_name: string;
+  client_name?: string;
+  client_version?: string;
   thread_id?: string;
   tool: string;
   kind?: string;

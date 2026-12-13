@@ -861,6 +861,7 @@ describe("APW Desktop", () => {
           timestamp: "2026-12-08T14:00:00Z",
           agent_id: "ui",
           agent_name: "UI",
+          client_name: "Gemini CLI",
           tool: "read_file",
           status: "done",
           success: true,
@@ -872,6 +873,7 @@ describe("APW Desktop", () => {
           timestamp: "2026-12-08T14:00:05Z",
           agent_id: "ui",
           agent_name: "UI",
+          client_name: "Gemini CLI",
           tool: "finish_turn",
           kind: "finish",
           status: "done",
@@ -886,6 +888,7 @@ describe("APW Desktop", () => {
           timestamp: "2026-12-08T14:00:10Z",
           agent_id: "ui",
           agent_name: "UI",
+          client_name: "Gemini CLI",
           tool: "search_code",
           status: "done",
           success: true,
@@ -955,7 +958,7 @@ describe("APW Desktop", () => {
         />
       );
       expect(screen.getByTestId("mcp-turn-status")).toHaveTextContent("Partial");
-      expect(within(screen.getByTestId("mcp-finish-summary")).getByText("Gemini summary")).toBeInTheDocument();
+      expect(within(screen.getByTestId("mcp-finish-summary")).getByText("Summary from Gemini")).toBeInTheDocument();
 
       rerender(
         <McpGroupedTurnCard
@@ -978,6 +981,30 @@ describe("APW Desktop", () => {
         />
       );
       expect(screen.getByTestId("mcp-turn-status")).toHaveTextContent("Failed");
+
+      // Without client_name metadata, finish summary label falls back to the agent display name.
+      rerender(
+        <McpGroupedTurnCard
+          lang="en"
+          group={{
+            ...groups[0],
+            calls: [
+              { ...calls[0], client_name: undefined },
+              {
+                ...calls[1],
+                client_name: undefined,
+                success: false,
+                args_preview: JSON.stringify({ status: "failed", summary: "Tests failed" }),
+                output: "Tests failed",
+              },
+            ],
+          }}
+          agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+          allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+          isLatest={true}
+        />
+      );
+      expect(within(screen.getByTestId("mcp-finish-summary")).getByText("Summary from UI")).toBeInTheDocument();
     } finally {
       cleanup();
       vi.useRealTimers();

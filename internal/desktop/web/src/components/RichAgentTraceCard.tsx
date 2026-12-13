@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../framework/primitives';
 import type { AgentProfile, MCPCallLog, MCPCommitSnapshot, MCPTraceStep } from '../lib/api';
+import { evaluateFinishEvidence, resolveFinishClientName, type FinishEvidence } from '../lib/finishEvidence';
 import { formatClock } from '../lib/time';
 import type { LangMode } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
@@ -998,6 +999,29 @@ function formatTraceRowLabel(call: MCPCallLog, isRunning = false): string {
   }
 }
 
+/** Render Markdown inline backticks from backend prompt_text as inline code spans instead of literal backticks. */
+function renderInlineCodeInLabel(text: string): React.ReactNode {
+  if (!text.includes('`')) {
+    return text;
+  }
+  return text
+    .split(/(`[^`]+`)/g)
+    .filter((part) => part.length > 0)
+    .map((part, index) => {
+      if (part.length >= 2 && part.startsWith('`') && part.endsWith('`')) {
+        return (
+          <code
+            key={index}
+            className="rounded bg-zinc-200/70 px-1 text-zinc-800 dark:bg-zinc-800/80 dark:text-sky-300"
+          >
+            {part.slice(1, -1)}
+          </code>
+        );
+      }
+      return part;
+    });
+}
+
 export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   lang,
   group,
@@ -1030,6 +1054,8 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   const [copiedSummary, setCopiedSummary] = React.useState(false);
   const [localClosedCallId, setLocalClosedCallId] = React.useState<string | null>(null);
   const [nowMs, setNowMs] = React.useState(() => Date.now());
+  const traceRowRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
+  const [pendingScrollCallId, setPendingScrollCallId] = React.useState<string | null>(null);
 
   const toggleRow = (id: string) => setExpandedRows((prev) => ({ ...prev, [id]: !prev[id] }));
 
@@ -1037,6 +1063,31 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   const hasFinishTurn = isMcpFinishCall(lastCall) && lastCall?.status !== 'running';
   const finishCall = hasFinishTurn ? lastCall : undefined;
   const finishStatus = React.useMemo(() => getFinishTurnStatus(finishCall), [finishCall]);
+  const finishClient = React.useMemo(
+    () => resolveFinishClientName(finishCall?.client_name, agent.name, lang),
+    [finishCall?.client_name, agent.name, lang]
+  );
+  const finishEvidence = React.useMemo<FinishEvidence>(
+    () => (finishCall ? evaluateFinishEvidence(group.calls) : { status: 'none' }),
+    [finishCall, group.calls]
+  );
+
+  const revealEvidenceCall = React.useCallback((callId: string) => {
+    if (!callId) return;
+    setDetailsExpanded(true);
+    setShowAllRows(true);
+    setExpandedRows((prev) => ({ ...prev, [callId]: true }));
+    setPendingScrollCallId(callId);
+  }, []);
+
+  React.useEffect(() => {
+    if (!pendingScrollCallId || !detailsExpanded) return;
+    const el = traceRowRefs.current[pendingScrollCallId];
+    if (el) {
+      el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      setPendingScrollCallId(null);
+    }
+  }, [pendingScrollCallId, detailsExpanded, showAllRows]);
 
   const traceCalls = React.useMemo(
     () => group.calls.filter((c) => !isMcpFinishCall(c) || c.status === 'running'),
@@ -1370,7 +1421,19 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
           ? Math.max(0, Math.round((nowMs - (Date.parse(call.timestamp || '') || nowMs)) / 1000))
           : 0;
         return (
-          <div key={call.id} className="space-y-1">
+          <div
+            key={call.id}
+            ref={(node) => {
+              if (node) {
+                traceRowRefs.current[call.id] = node;
+              } else {
+                delete traceRowRefs.current[call.id];
+              }
+            }}
+            data-testid="mcp-trace-row"
+            data-call-id={call.id}
+            className="space-y-1"
+          >
             <button
               type="button"
               aria-expanded={isOpen}
@@ -1410,7 +1473,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
                         : 'text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-200'
                 )}
               >
-                {formatTraceRowLabel(call, isRowRunning)}
+                {renderInlineCodeInLabel(formatTraceRowLabel(call, isRowRunning))}
               </span>
 
               {hasDelta && (
@@ -1604,9 +1667,51 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
                   : 'border-zinc-200/70 bg-zinc-50/60 dark:border-zinc-800/70 dark:bg-zinc-900/40'
               )}
             >
-              <div className="flex items-center gap-1.5 text-[0.8125rem] font-medium text-zinc-500 dark:text-zinc-400">
-                <Sparkles className="size-3.5 text-sky-500 dark:text-sky-400" />
-                <span>{tr('Gemini summary', 'สรุปจาก Gemini')}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] font-medium text-zinc-500 dark:text-zinc-400">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Sparkles className="size-3.5 shrink-0 text-sky-500 dark:text-sky-400" />
+                  <span data-testid="mcp-finish-client-label" className="truncate">
+                    {tr(`Summary from ${finishClient}`, `สรุปจาก ${finishClient}`)}
+                  </span>
+                </div>
+                {finishEvidence.status === 'passed' ? (
+                  <button
+                    type="button"
+                    data-testid="finish-evidence-badge"
+                    title={finishEvidence.command}
+                    onClick={() => revealEvidenceCall(finishEvidence.call.id)}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 transition-colors hover:bg-emerald-500/15 dark:text-emerald-300"
+                  >
+                    <span className="truncate">
+                      {tr(
+                        `✓ Evidence: ${finishEvidence.displayCommand}`,
+                        `✓ มีหลักฐาน: ${finishEvidence.displayCommand}`
+                      )}
+                    </span>
+                  </button>
+                ) : finishEvidence.status === 'failed' ? (
+                  <button
+                    type="button"
+                    data-testid="finish-evidence-failed"
+                    title={finishEvidence.command}
+                    onClick={() => revealEvidenceCall(finishEvidence.call.id)}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-700 transition-colors hover:bg-rose-500/15 dark:text-rose-300"
+                  >
+                    <span className="truncate">
+                      {tr(
+                        `✗ ${finishEvidence.displayCommand} failed in this round`,
+                        `✗ ${finishEvidence.displayCommand} ล้มเหลวในรอบนี้`
+                      )}
+                    </span>
+                  </button>
+                ) : (
+                  <span
+                    data-testid="finish-unverified-badge"
+                    className="inline-flex items-center rounded-full bg-zinc-200/70 px-2 py-0.5 text-[11px] font-normal text-zinc-500 dark:bg-zinc-800/70 dark:text-zinc-400"
+                  >
+                    {tr('Agent report · not checked by APW', 'รายงานของ agent · APW ยังไม่ได้ตรวจ')}
+                  </span>
+                )}
               </div>
               {finishSummaryText && (
                 <div className="text-[0.96875rem] leading-[1.6] text-zinc-800 dark:text-zinc-200">

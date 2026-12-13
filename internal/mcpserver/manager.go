@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/apiwat/apw-agent/internal/config"
 	"github.com/apiwat/apw-agent/internal/daemon"
@@ -36,7 +37,9 @@ const (
 	maxRecentCallLogs  = 100
 	maxSnapshotThreads = 200
 	maxSessions        = 256
-	sessionTTL        = 6 * time.Hour
+	maxCallerClients   = 256
+	maxClientInfoRunes = 64
+	sessionTTL         = 6 * time.Hour
 	rateLimitBurst    = 60.0
 	rateLimitPerSec   = 2.5
 	maxRateBuckets    = 512
@@ -46,9 +49,22 @@ const (
 	sseKeepaliveEvery = 20 * time.Second
 )
 
+type mcpClientInfo struct {
+	Name    string
+	Version string
+}
+
 type mcpSession struct {
-	AgentID  string
-	LastSeen time.Time
+	AgentID       string
+	ClientName    string
+	ClientVersion string
+	LastSeen      time.Time
+}
+
+type callerClientEntry struct {
+	ClientName    string
+	ClientVersion string
+	LastSeen      time.Time
 }
 
 type rateBucket struct {
@@ -79,6 +95,8 @@ type CallLog struct {
 	Timestamp       string          `json:"timestamp"`
 	AgentID         string          `json:"agent_id"`
 	AgentName       string          `json:"agent_name"`
+	ClientName      string          `json:"client_name,omitempty"`
+	ClientVersion   string          `json:"client_version,omitempty"`
 	ThreadID        string          `json:"thread_id,omitempty"`
 	Tool            string          `json:"tool"`
 	Kind           string          `json:"kind,omitempty"`
@@ -220,6 +238,7 @@ type Manager struct {
 	listener      net.Listener
 	port          int
 	sessions      map[string]mcpSession
+	callerClients map[string]callerClientEntry
 	rateBuckets   map[string]*rateBucket
 	calls         []CallLog
 	threads       []MCPThread
@@ -239,6 +258,7 @@ func NewManager(configPath string) *Manager {
 		configPath:    configPath,
 		cfg:           cfg,
 		sessions:      make(map[string]mcpSession),
+		callerClients: make(map[string]callerClientEntry),
 		rateBuckets:   make(map[string]*rateBucket),
 		currentThread: make(map[string]string),
 		subscribers:   make(map[chan struct{}]struct{}),
@@ -428,6 +448,7 @@ func (m *Manager) Stop() {
 	m.listener = nil
 	m.port = 0
 	m.sessions = make(map[string]mcpSession)
+	m.callerClients = make(map[string]callerClientEntry)
 	m.mu.Unlock()
 
 	if srv != nil {
@@ -974,7 +995,55 @@ func (m *Manager) allowRate(r *http.Request) bool {
 	return true
 }
 
-func (m *Manager) registerSessionLocked(sid, agentID string) {
+type clientInfoContextKey struct{}
+
+func withMCPClientInfo(ctx context.Context, info mcpClientInfo) context.Context {
+	if info.Name == "" && info.Version == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, clientInfoContextKey{}, info)
+}
+
+func mcpClientInfoFromContext(ctx context.Context) mcpClientInfo {
+	if ctx == nil {
+		return mcpClientInfo{}
+	}
+	info, _ := ctx.Value(clientInfoContextKey{}).(mcpClientInfo)
+	return info
+}
+
+func sanitizeClientLabel(raw string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	valid := strings.ToValidUTF8(raw, "")
+	var b strings.Builder
+	b.Grow(len(valid))
+	for _, r := range valid {
+		if unicode.IsPrint(r) && !unicode.IsControl(r) {
+			b.WriteRune(r)
+		}
+	}
+	cleaned := strings.TrimSpace(b.String())
+	runes := []rune(cleaned)
+	if len(runes) > maxRunes {
+		cleaned = strings.TrimSpace(string(runes[:maxRunes]))
+	}
+	return cleaned
+}
+
+func callerClientKey(agentID string, r *http.Request) string {
+	id := strings.ToLower(strings.TrimSpace(agentID))
+	if r == nil {
+		return id
+	}
+	return id + "|" + clientIPForRateLimit(r)
+}
+
+func (m *Manager) registerSessionLocked(sid, agentID string, client mcpClientInfo) {
+	if m.sessions == nil {
+		m.sessions = make(map[string]mcpSession)
+	}
 	now := time.Now()
 	for id, sess := range m.sessions {
 		if now.Sub(sess.LastSeen) > sessionTTL {
@@ -994,7 +1063,76 @@ func (m *Manager) registerSessionLocked(sid, agentID string) {
 			delete(m.sessions, oldestID)
 		}
 	}
-	m.sessions[sid] = mcpSession{AgentID: agentID, LastSeen: now}
+	m.sessions[sid] = mcpSession{
+		AgentID:       agentID,
+		ClientName:    client.Name,
+		ClientVersion: client.Version,
+		LastSeen:      now,
+	}
+}
+
+func (m *Manager) setCallerClientLocked(callerKey string, client mcpClientInfo) {
+	if callerKey == "" {
+		return
+	}
+	if m.callerClients == nil {
+		m.callerClients = make(map[string]callerClientEntry)
+	}
+	if client.Name == "" {
+		delete(m.callerClients, callerKey)
+		return
+	}
+	now := time.Now()
+	for k, entry := range m.callerClients {
+		if now.Sub(entry.LastSeen) > sessionTTL {
+			delete(m.callerClients, k)
+		}
+	}
+	if _, exists := m.callerClients[callerKey]; !exists && len(m.callerClients) >= maxCallerClients {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, entry := range m.callerClients {
+			if oldestKey == "" || entry.LastSeen.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = entry.LastSeen
+			}
+		}
+		if oldestKey != "" {
+			delete(m.callerClients, oldestKey)
+		}
+	}
+	m.callerClients[callerKey] = callerClientEntry{
+		ClientName:    client.Name,
+		ClientVersion: client.Version,
+		LastSeen:      now,
+	}
+}
+
+func (m *Manager) resolveCallerClient(sessionID, callerKey string) mcpClientInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		if sess, ok := m.sessions[sid]; ok {
+			if now.Sub(sess.LastSeen) <= sessionTTL {
+				sess.LastSeen = now
+				m.sessions[sid] = sess
+				return mcpClientInfo{Name: sess.ClientName, Version: sess.ClientVersion}
+			}
+			delete(m.sessions, sid)
+		}
+	}
+	if callerKey != "" {
+		if entry, ok := m.callerClients[callerKey]; ok {
+			if now.Sub(entry.LastSeen) <= sessionTTL {
+				entry.LastSeen = now
+				m.callerClients[callerKey] = entry
+				return mcpClientInfo{Name: entry.ClientName, Version: entry.ClientVersion}
+			}
+			delete(m.callerClients, callerKey)
+		}
+	}
+	return mcpClientInfo{}
 }
 
 func (m *Manager) handleMCP(w http.ResponseWriter, r *http.Request) {
@@ -1032,8 +1170,14 @@ func (m *Manager) handleMCP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodDelete:
 		if sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id")); sid != "" {
+			callerKey := callerClientKey(ag.ID, r)
 			m.mu.Lock()
-			delete(m.sessions, sid)
+			if sess, ok := m.sessions[sid]; ok {
+				if cur, hasCaller := m.callerClients[callerKey]; hasCaller && cur.ClientName == sess.ClientName {
+					delete(m.callerClients, callerKey)
+				}
+				delete(m.sessions, sid)
+			}
 			m.mu.Unlock()
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -1082,6 +1226,9 @@ func (m *Manager) handleMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		reqSessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+		callerKey := callerClientKey(ag.ID, r)
+
 		if trimmed[0] == '[' {
 			var batch []rpcRequest
 			if err := json.Unmarshal(trimmed, &batch); err != nil {
@@ -1090,9 +1237,11 @@ func (m *Manager) handleMCP(w http.ResponseWriter, r *http.Request) {
 			}
 			iconURL := m.resolvePublicIconURL(r)
 			var responses []rpcResponse
+			activeSessionID := reqSessionID
 			for _, req := range batch {
-				if resp, hasResp, sessionID := m.dispatchRPC(r.Context(), ag, iconURL, req); hasResp {
+				if resp, hasResp, sessionID := m.dispatchRPC(r.Context(), ag, iconURL, activeSessionID, callerKey, req); hasResp {
 					if sessionID != "" {
+						activeSessionID = sessionID
 						w.Header().Set("Mcp-Session-Id", sessionID)
 					}
 					responses = append(responses, resp)
@@ -1112,7 +1261,7 @@ func (m *Manager) handleMCP(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, nil, rpcParseError, "invalid JSON: "+err.Error())
 			return
 		}
-		resp, hasResp, sessionID := m.dispatchRPC(r.Context(), ag, m.resolvePublicIconURL(r), req)
+		resp, hasResp, sessionID := m.dispatchRPC(r.Context(), ag, m.resolvePublicIconURL(r), reqSessionID, callerKey, req)
 		if sessionID != "" {
 			w.Header().Set("Mcp-Session-Id", sessionID)
 		}
@@ -1136,7 +1285,7 @@ func newSessionID() string {
 	return "mcp-" + hex.EncodeToString(raw[:])
 }
 
-func (m *Manager) dispatchRPC(ctx context.Context, ag config.AgentProfile, iconURL string, req rpcRequest) (rpcResponse, bool, string) {
+func (m *Manager) dispatchRPC(ctx context.Context, ag config.AgentProfile, iconURL, sessionID, callerKey string, req rpcRequest) (rpcResponse, bool, string) {
 	isNotification := req.ID == nil || strings.HasPrefix(req.Method, "notifications/")
 	if req.JSONRPC != "" && req.JSONRPC != "2.0" {
 		if isNotification {
@@ -1159,9 +1308,19 @@ func (m *Manager) dispatchRPC(ctx context.Context, ag config.AgentProfile, iconU
 	case "initialize":
 		var params struct {
 			ProtocolVersion string `json:"protocolVersion"`
+			ClientInfo      struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"clientInfo"`
 		}
 		if len(req.Params) > 0 {
 			_ = json.Unmarshal(req.Params, &params)
+		}
+		clientInfo := mcpClientInfo{
+			Name: sanitizeClientLabel(params.ClientInfo.Name, maxClientInfoRunes),
+		}
+		if clientInfo.Name != "" {
+			clientInfo.Version = sanitizeClientLabel(params.ClientInfo.Version, maxClientInfoRunes)
 		}
 		proto := defaultProtocolVersion
 		if supportedProtocolVersions[params.ProtocolVersion] {
@@ -1169,7 +1328,8 @@ func (m *Manager) dispatchRPC(ctx context.Context, ag config.AgentProfile, iconU
 		}
 		sid := newSessionID()
 		m.mu.Lock()
-		m.registerSessionLocked(sid, ag.ID)
+		m.registerSessionLocked(sid, ag.ID, clientInfo)
+		m.setCallerClientLocked(callerKey, clientInfo)
 		m.mu.Unlock()
 
 		if strings.TrimSpace(iconURL) == "" {
@@ -1230,21 +1390,23 @@ func (m *Manager) dispatchRPC(ctx context.Context, ag config.AgentProfile, iconU
 		}
 		started := time.Now()
 		target := m.getTarget()
+		clientInfo := m.resolveCallerClient(sessionID, callerKey)
+		callCtx := withMCPClientInfo(ctx, clientInfo)
 
 		switch params.Name {
 		case "list_team_agents":
 			result := m.toolListTeamAgents()
-			entry := buildRichCallLog(ctx, target, ag, params.Name, params.Arguments, "", result, time.Since(started))
+			entry := buildRichCallLog(callCtx, target, ag, params.Name, params.Arguments, "", result, time.Since(started))
 			m.recordCallEntry(entry)
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}, true, ""
 
 		case "delegate_as_agent":
-			result := m.toolDelegateAsAgent(ctx, target, ag, params.Arguments, started)
+			result := m.toolDelegateAsAgent(callCtx, target, ag, params.Arguments, started)
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}, true, ""
 
 		case "finish_turn":
-			result := executeTool(ctx, target, ag, params.Name, params.Arguments)
-			entry := buildRichCallLog(ctx, target, ag, params.Name, params.Arguments, "", result, time.Since(started))
+			result := executeTool(callCtx, target, ag, params.Name, params.Arguments)
+			entry := buildRichCallLog(callCtx, target, ag, params.Name, params.Arguments, "", result, time.Since(started))
 			m.recordCallEntry(entry)
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}, true, ""
 		}
@@ -1262,12 +1424,12 @@ func (m *Manager) dispatchRPC(ctx context.Context, ag config.AgentProfile, iconU
 		}
 
 		beforeContent := snapshotFileBeforeWrite(target, params.Name, params.Arguments)
-		callID := m.beginCall(execAgent, params.Name, params.Arguments)
-		execCtx := withOutputCallback(ctx, func(chunk string) {
+		callID := m.beginCallWithClient(execAgent, params.Name, params.Arguments, clientInfo)
+		execCtx := withOutputCallback(callCtx, func(chunk string) {
 			m.appendCallOutput(callID, chunk)
 		})
 		result := executeTool(execCtx, target, execAgent, params.Name, params.Arguments)
-		entry := buildRichCallLog(ctx, target, execAgent, params.Name, params.Arguments, beforeContent, result, time.Since(started))
+		entry := buildRichCallLog(callCtx, target, execAgent, params.Name, params.Arguments, beforeContent, result, time.Since(started))
 		m.finishCall(callID, entry)
 		return rpcResponse{
 			JSONRPC: "2.0",
@@ -1480,7 +1642,7 @@ func (m *Manager) toolDelegateAsAgent(ctx context.Context, target Target, caller
 	}
 
 	beforeContent := snapshotFileBeforeWrite(target, innerTool, args.Arguments)
-	callID := m.beginCall(targetAgent, innerTool, args.Arguments)
+	callID := m.beginCallWithClient(targetAgent, innerTool, args.Arguments, mcpClientInfoFromContext(ctx))
 	execCtx := withOutputCallback(ctx, func(chunk string) {
 		m.appendCallOutput(callID, chunk)
 	})
@@ -1969,6 +2131,10 @@ func (m *Manager) saveHistory() {
 }
 
 func (m *Manager) beginCall(ag config.AgentProfile, toolName string, rawArgs json.RawMessage) string {
+	return m.beginCallWithClient(ag, toolName, rawArgs, mcpClientInfo{})
+}
+
+func (m *Manager) beginCallWithClient(ag config.AgentProfile, toolName string, rawArgs json.RawMessage, client mcpClientInfo) string {
 	id := newSessionID()
 	var args map[string]any
 	if len(bytes.TrimSpace(rawArgs)) > 0 {
@@ -2009,11 +2175,13 @@ func (m *Manager) beginCall(ag config.AgentProfile, toolName string, rawArgs jso
 		}
 	}
 	entry := CallLog{
-		ID:          id,
-		Timestamp:   time.Now().UTC().Format(time.RFC3339),
-		AgentID:     ag.ID,
-		AgentName:   ag.Name,
-		Tool:        toolName,
+		ID:            id,
+		Timestamp:     time.Now().UTC().Format(time.RFC3339),
+		AgentID:       ag.ID,
+		AgentName:     ag.Name,
+		ClientName:    client.Name,
+		ClientVersion: client.Version,
+		Tool:          toolName,
 		Status:      "running",
 		Success:     true,
 		FilePath:    filePath,
@@ -2503,11 +2671,14 @@ func buildRichCallLog(ctx context.Context, target Target, ag config.AgentProfile
 
 	inBytes := len(rawArgs)
 	outBytes := len(rawOut)
+	client := mcpClientInfoFromContext(ctx)
 	return CallLog{
 		ID:              newSessionID(),
 		Timestamp:       time.Now().UTC().Format(time.RFC3339),
 		AgentID:         ag.ID,
 		AgentName:       ag.Name,
+		ClientName:      client.Name,
+		ClientVersion:   client.Version,
 		Tool:            toolName,
 		Kind:            kind,
 		Status:          statusOverride,
