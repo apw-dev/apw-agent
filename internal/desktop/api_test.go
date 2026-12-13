@@ -28,12 +28,15 @@ import (
 	"github.com/apiwat/apw-agent/internal/workspace"
 )
 
-// stubBackend is an app.API that records submissions and applies.
+// stubBackend is an app.API that records submissions, applies, and cancellations.
 type stubBackend struct {
 	mu        sync.Mutex
 	jobs      map[string]*store.Job
 	submitted []app.Request
 	applied   []string
+	cancelled []string
+	getErr    error
+	cancelErr error
 }
 
 func (b *stubBackend) Plan(context.Context, string, string) (*architect.ExecutionPlan, error) {
@@ -48,6 +51,9 @@ func (b *stubBackend) Submit(_ context.Context, _ string, r app.Request) (*store
 func (b *stubBackend) Get(_ context.Context, id, owner string) (*store.Job, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.getErr != nil {
+		return nil, b.getErr
+	}
 	if j, ok := b.jobs[id]; ok && owner == "local" {
 		c := *j
 		return &c, nil
@@ -58,7 +64,19 @@ func (b *stubBackend) List(context.Context, string) ([]store.Job, error) { retur
 func (b *stubBackend) Events(context.Context, string, string, int64) ([]store.Event, error) {
 	return nil, nil
 }
-func (b *stubBackend) Cancel(context.Context, string, string) error { return nil }
+func (b *stubBackend) Cancel(_ context.Context, id, owner string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.cancelErr != nil {
+		return b.cancelErr
+	}
+	b.cancelled = append(b.cancelled, id)
+	if j, ok := b.jobs[id]; ok && owner == "local" {
+		j.Status = core.StatusCancelled
+		j.CancelRequested = true
+	}
+	return nil
+}
 func (b *stubBackend) Resume(context.Context, string, string) (*store.Job, error) {
 	return nil, errors.New("unused")
 }
@@ -75,6 +93,11 @@ func (b *stubBackend) appliedIDs() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.applied...)
+}
+func (b *stubBackend) cancelledIDs() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.cancelled...)
 }
 func (b *stubBackend) submissions() []app.Request {
 	b.mu.Lock()
@@ -1033,4 +1056,80 @@ func TestGraphAndAutonomyEndpoints(t *testing.T) {
 	if len(skills) != 1 {
 		t.Fatalf("expected 1 procedural skill in /api/autonomy, got %v", skills)
 	}
+}
+
+func TestDiscard_AllowedBlockedNotFoundAndTransportError(t *testing.T) {
+	e := newEnv(t, true, "")
+	allowed := []core.TaskStatus{
+		core.StatusReady,
+		core.StatusPreview,
+		core.StatusFailed,
+		core.StatusInterrupted,
+	}
+	for _, st := range allowed {
+		id := "task-allow-" + string(st)
+		e.backend.jobs[id] = &store.Job{
+			Task:  core.Task{ID: id, Status: st},
+			Owner: "local",
+		}
+		status, body := e.do("POST", "/api/tasks/"+id+"/discard", `{}`)
+		if status != http.StatusOK {
+			t.Fatalf("discard %s: status = %d, want 200 (%s)", st, status, body)
+		}
+		got := asMap(t, body)
+		if got["status"] != string(core.StatusCancelled) {
+			t.Fatalf("discard %s: status field = %v, want %q", st, got["status"], core.StatusCancelled)
+		}
+		if req, _ := got["cancel_requested"].(bool); !req {
+			t.Fatalf("discard %s: cancel_requested = %v, want true", st, got["cancel_requested"])
+		}
+	}
+	if got := e.backend.cancelledIDs(); len(got) != len(allowed) {
+		t.Fatalf("cancelled = %v, want %d calls", got, len(allowed))
+	}
+
+	blocked := []core.TaskStatus{
+		core.StatusQueued,
+		core.StatusAnalyzing,
+		core.StatusPlanning,
+		core.StatusPatching,
+		core.StatusVerifying,
+		core.StatusApplying,
+		core.StatusSucceeded,
+		core.StatusCancelled,
+		core.StatusProviderUnavailable,
+	}
+	for _, st := range blocked {
+		id := "task-block-" + string(st)
+		e.backend.jobs[id] = &store.Job{
+			Task:  core.Task{ID: id, Status: st},
+			Owner: "local",
+		}
+		status, body := e.do("POST", "/api/tasks/"+id+"/discard", `{}`)
+		wantError(t, status, body, http.StatusConflict, "not_discardable")
+	}
+
+	status, body := e.do("POST", "/api/tasks/task-missing/discard", `{}`)
+	wantError(t, status, body, http.StatusNotFound, "not_found")
+	if got := e.backend.cancelledIDs(); len(got) != len(allowed) {
+		t.Fatalf("blocked/missing discards reached backend: %v", got)
+	}
+
+	transportErr := &url.Error{Op: "Get", URL: "http://127.0.0.1:1", Err: errors.New("connection refused")}
+	e.backend.mu.Lock()
+	e.backend.jobs["task-net"] = &store.Job{
+		Task:  core.Task{ID: "task-net", Status: core.StatusReady},
+		Owner: "local",
+	}
+	e.backend.getErr = transportErr
+	e.backend.mu.Unlock()
+	status, body = e.do("POST", "/api/tasks/task-net/discard", `{}`)
+	wantError(t, status, body, http.StatusServiceUnavailable, "backend_unavailable")
+
+	e.backend.mu.Lock()
+	e.backend.getErr = nil
+	e.backend.cancelErr = transportErr
+	e.backend.mu.Unlock()
+	status, body = e.do("POST", "/api/tasks/task-net/discard", `{}`)
+	wantError(t, status, body, http.StatusServiceUnavailable, "backend_unavailable")
 }

@@ -13,10 +13,11 @@ import {
   ShieldCheck,
   Square,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { Button, CodeBlock, cn } from '../framework/primitives';
-import { isReadyStatus, type ApprovalsPayload, type StatusPayload, type TaskJob, type TerminalStatePayload } from '../lib/api';
+import { isCancelledStatus, isDiscardableStatus, isReadyStatus, type ApprovalsPayload, type StatusPayload, type TaskJob, type TerminalStatePayload } from '../lib/api';
 import { parseUnifiedDiff } from '../lib/diff';
 import type { LangMode } from '../types/workspace';
 
@@ -34,6 +35,8 @@ export function ReviewPanel({
   applying = false,
   applyError = '',
   onClearApplyError,
+  onDiscardJob,
+  discarding = false,
   onVerifyProject,
   onTrustWorkspace,
   onDecideApproval,
@@ -58,6 +61,8 @@ export function ReviewPanel({
   applying?: boolean;
   applyError?: string;
   onClearApplyError?: () => void;
+  onDiscardJob?: (taskId: string) => Promise<void>;
+  discarding?: boolean;
   onVerifyProject: () => Promise<void>;
   onTrustWorkspace: () => Promise<void>;
   onDecideApproval: (id: string, decision: 'once' | 'always' | 'deny') => Promise<void>;
@@ -72,9 +77,11 @@ export function ReviewPanel({
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
   const [tab, setTab] = React.useState<'diff' | 'files'>('diff');
 
+  const isCancelledJob = Boolean(job && isCancelledStatus(job.status));
+
   const diffFiles = React.useMemo(
-    () => parseUnifiedDiff(job?.report?.diff || '', job?.report?.modified_files || []),
-    [job?.report?.diff, job?.report?.modified_files]
+    () => (isCancelledJob ? [] : parseUnifiedDiff(job?.report?.diff || '', job?.report?.modified_files || [])),
+    [isCancelledJob, job?.report?.diff, job?.report?.modified_files]
   );
   const changedDiffFiles = React.useMemo(
     () => diffFiles.filter((df) => !df.unchanged),
@@ -89,8 +96,23 @@ export function ReviewPanel({
     if (selectedFilePath) setTab('files');
   }, [selectedFilePath]);
 
-  const canApply = Boolean(job && isReadyStatus(job.status) && !job.report?.applied && (job.report?.modified_files?.length || 0) > 0);
+  const normalizedStatus = (job?.status || '').trim().toLowerCase();
+  const isApplyingStatus = normalizedStatus === 'applying';
+  const canApply = Boolean(
+    job &&
+      !isCancelledJob &&
+      (isReadyStatus(normalizedStatus) ||
+        ((isApplyingStatus || applying) &&
+          normalizedStatus !== 'succeeded' &&
+          normalizedStatus !== 'applied' &&
+          normalizedStatus !== 'failed' &&
+          normalizedStatus !== 'interrupted')) &&
+      !job.report?.applied &&
+      (job.report?.modified_files?.length || 0) > 0
+  );
+  const canDiscard = Boolean(job && isDiscardableStatus(job.status) && !job.report?.applied);
   const pendingApprovals = approvals?.pending || [];
+  const applyBusy = applying || isApplyingStatus;
 
   return (
     <aside data-testid="review-panel" className="flex h-full flex-col border-l border-zinc-200 bg-white dark:border-zinc-800/90 dark:bg-[#0d0d11]">
@@ -322,7 +344,19 @@ export function ReviewPanel({
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-semibold text-zinc-800 dark:text-zinc-200">Diff</span>
               </div>
-              {diffFiles.length === 0 ? (
+              {isCancelledJob ? (
+                <div data-testid="review-discarded-empty" className="space-y-1 py-6 text-center">
+                  <p className="text-[12px] font-medium text-zinc-600 dark:text-zinc-300">
+                    {tr('This task was discarded.', 'งานนี้ถูกทิ้งแล้ว')}
+                  </p>
+                  <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                    {tr(
+                      'Select another parallel task or start a new run to review changes.',
+                      'เลือกงานขนานอื่นหรือสั่งงานใหม่เพื่อดู Diff'
+                    )}
+                  </p>
+                </div>
+              ) : diffFiles.length === 0 ? (
                 <p className="py-6 text-center text-[12px] text-zinc-500 dark:text-zinc-400">
                   {tr('No changes in worktree yet.', 'ยังไม่มีการแก้ไขไฟล์ใน worktree')}
                 </p>
@@ -414,8 +448,8 @@ export function ReviewPanel({
         )}
       </div>
 
-      {/* Explicit Apply Footer */}
-      {(applyError || (canApply && job)) && (
+      {/* Explicit Apply / Discard Footer */}
+      {(applyError || (job && (canApply || (canDiscard && onDiscardJob)))) && (
         <div className="border-t border-zinc-200 p-3 space-y-2 dark:border-zinc-800">
           {applyError && (
             <div
@@ -436,21 +470,46 @@ export function ReviewPanel({
               )}
             </div>
           )}
-          {canApply && job && (
-            <Button
-              variant="accent"
-              className="w-full"
-              data-testid="review-apply-btn"
-              disabled={applying}
-              onClick={() => void onApplyJob(job.id)}
-            >
-              {applying ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
-              <span>
-                {applying
-                  ? tr('Applying (awaiting approval)...', 'กำลัง Apply (รอการยืนยัน)...')
-                  : tr('Apply Verified Changes to Repo', 'นำโค้ดที่ Verify แล้วลง Repo จริง')}
-              </span>
-            </Button>
+          {job && (canApply || (canDiscard && onDiscardJob)) && (
+            <div className="flex items-center gap-2">
+              {canApply && (
+                <Button
+                  variant="accent"
+                  className="flex-1"
+                  data-testid="review-apply-btn"
+                  disabled={applyBusy || discarding}
+                  onClick={() => void onApplyJob(job.id)}
+                >
+                  {applyBusy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
+                  <span>
+                    {applyBusy
+                      ? tr('Applying (awaiting approval)...', 'กำลัง Apply (รอการยืนยัน)...')
+                      : tr('Apply Verified Changes to Repo', 'นำโค้ดที่ Verify แล้วลง Repo จริง')}
+                  </span>
+                </Button>
+              )}
+              {canDiscard && onDiscardJob && (
+                <Button
+                  variant="secondary"
+                  className={canApply ? 'shrink-0' : 'w-full'}
+                  data-testid="review-discard-btn"
+                  disabled={discarding || applyBusy}
+                  onClick={() => {
+                    const title = job.instruction || job.id;
+                    const ok = window.confirm(
+                      tr(
+                        `Discard "${title}"? Its changes will be deleted.`,
+                        `ทิ้งงาน "${title}"? การแก้ไขในงานนี้จะถูกลบ`
+                      )
+                    );
+                    if (ok) void onDiscardJob(job.id);
+                  }}
+                >
+                  {discarding ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+                  <span>{tr('Discard task', 'ทิ้งงานนี้')}</span>
+                </Button>
+              )}
+            </div>
           )}
         </div>
       )}

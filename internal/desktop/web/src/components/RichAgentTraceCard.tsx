@@ -402,7 +402,10 @@ export function CommitBadgeCard({
     >
       <div className="flex min-w-0 items-center gap-2">
         <GitCommitHorizontal className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
-        <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+        <span
+          title={commit.subjectTitle || undefined}
+          className="truncate font-medium text-zinc-900 dark:text-zinc-100"
+        >
           {commit.subject || tr('Workspace snapshot', 'สถานะ Git ปัจจุบัน')}
         </span>
       </div>

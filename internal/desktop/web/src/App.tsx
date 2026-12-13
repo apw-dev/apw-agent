@@ -4,7 +4,9 @@ import { ResizeHandle } from './framework/primitives';
 import {
   apiFetch,
   clearLeadAgent,
+  discardTask,
   getAPI,
+  isCancelledStatus,
   isReadyStatus,
   newMcpThread,
   postAPI,
@@ -232,6 +234,15 @@ function extractFilePaths(raw: Array<string | { path?: string }> | undefined): s
     .filter((p): p is string => Boolean(p));
 }
 
+function getReviewableDiffKey(job: TaskJob | null | undefined): string {
+  if (!job) return '';
+  const hasDiff =
+    Boolean(job.report?.diff?.trim()) ||
+    (job.report?.modified_files?.length ?? 0) > 0;
+  if (!hasDiff || job.report?.applied || isCancelledStatus(job.status)) return '';
+  return `${job.id}:${job.report?.diff?.length || 0}:${job.report?.modified_files?.length || 0}`;
+}
+
 export default function App() {
   const [lang, setLang] = React.useState<LangMode>(() => {
     try { return (localStorage.getItem('apw_lang') as LangMode) || 'th'; } catch { return 'th'; }
@@ -298,9 +309,15 @@ export default function App() {
   const activeSessionIdRef = React.useRef(activeSessionId);
   const activeSessionDetailRef = React.useRef<SessionDetailView | null>(activeSessionDetail);
   const allJobsRef = React.useRef<TaskJob[]>(allJobs);
+  const activeJobRef = React.useRef<TaskJob | null>(activeJob);
+  const activeJobIdRef = React.useRef<string>(activeJob?.id || '');
   const lastBoundSessionRef = React.useRef('');
   const [applyingJobId, setApplyingJobId] = React.useState<string | null>(null);
+  const [discardingJobId, setDiscardingJobId] = React.useState<string | null>(null);
   const [applyError, setApplyError] = React.useState<string>('');
+  const [streamFilter, setStreamFilter] = React.useState<'all' | 'chat' | 'mcp'>('all');
+  const [highlightedTaskId, setHighlightedTaskId] = React.useState<string>('');
+  const highlightTimerRef = React.useRef<number | null>(null);
   const dismissedDiffKeyRef = React.useRef('');
   const dismissedApprovalKeyRef = React.useRef('');
 
@@ -309,14 +326,7 @@ export default function App() {
     [approvals?.pending]
   );
 
-  const currentDiffKey = React.useMemo(() => {
-    if (!activeJob) return '';
-    const hasDiff =
-      Boolean(activeJob.report?.diff?.trim()) ||
-      (activeJob.report?.modified_files?.length ?? 0) > 0;
-    if (!hasDiff || activeJob.report?.applied) return '';
-    return `${activeJob.id}:${activeJob.report?.diff?.length || 0}:${activeJob.report?.modified_files?.length || 0}`;
-  }, [activeJob]);
+  const currentDiffKey = React.useMemo(() => getReviewableDiffKey(activeJob), [activeJob]);
 
   const currentDiffKeyRef = React.useRef(currentDiffKey);
   const currentPendingApprovalKeyRef = React.useRef(currentPendingApprovalKey);
@@ -368,16 +378,33 @@ export default function App() {
     }
   }, [currentPendingApprovalKey]);
 
-  React.useEffect(() => {
-    if (!currentDiffKey) return;
+  const maybeAutoOpenInspectorForDiffKey = React.useCallback((diffKey: string) => {
+    if (!diffKey) return;
     let savedPref: string | null = null;
     try {
       savedPref = localStorage.getItem('apw_inspector_open');
     } catch {}
-    if (savedPref !== 'false' && currentDiffKey !== dismissedDiffKeyRef.current) {
+    if (savedPref !== 'false' && diffKey !== dismissedDiffKeyRef.current) {
       setInspectorOpen(true);
     }
-  }, [currentDiffKey]);
+  }, []);
+
+  const applyActiveJobUpdate = React.useCallback(
+    (computeNext: (prev: TaskJob | null) => TaskJob | null) => {
+      const prev = activeJobRef.current;
+      const next = computeNext(prev);
+      if (next === prev) return;
+      activeJobRef.current = next;
+      activeJobIdRef.current = next?.id || '';
+      setActiveJob(next);
+      maybeAutoOpenInspectorForDiffKey(getReviewableDiffKey(next));
+    },
+    [maybeAutoOpenInspectorForDiffKey]
+  );
+
+  React.useEffect(() => {
+    maybeAutoOpenInspectorForDiffKey(currentDiffKey);
+  }, [currentDiffKey, maybeAutoOpenInspectorForDiffKey]);
 
   const updateActiveSessionId = React.useCallback((id: string) => {
     activeSessionIdRef.current = id;
@@ -408,6 +435,11 @@ export default function App() {
     allJobsRef.current = allJobs;
   }, [allJobs]);
 
+  React.useEffect(() => {
+    activeJobRef.current = activeJob;
+    activeJobIdRef.current = activeJob?.id || '';
+  }, [activeJob]);
+
   const fetchLatestApprovals = React.useCallback(async () => {
     const seq = ++approvalsSeqRef.current;
     const appRes = await getAPI<ApprovalsPayload>('/api/approvals');
@@ -424,6 +456,12 @@ export default function App() {
         }
         return incoming;
       });
+      if (incoming.pending.length > 0) {
+        const pendingKey = incoming.pending.map((a) => a.id).sort().join(',');
+        if (pendingKey !== dismissedApprovalKeyRef.current) {
+          setInspectorOpen(true);
+        }
+      }
       return incoming;
     }
     return null;
@@ -445,6 +483,10 @@ export default function App() {
     return () => {
       unmountedRef.current = true;
       clearApplyPollTimers();
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
     };
   }, [clearApplyPollTimers]);
 
@@ -549,7 +591,7 @@ export default function App() {
       setAllJobs((prev) => mergeJobList(prev, list));
       if (list.length > 0) {
         const resolvedSessionId = activeSessionIdRef.current || targetSessionId;
-        setActiveJob((prev) => {
+        applyActiveJobUpdate((prev) => {
           if (prev) {
             const found = list.find((j) => j.id === prev.id);
             if (!found) return prev;
@@ -573,7 +615,7 @@ export default function App() {
         });
       }
     }
-  }, [fetchLatestApprovals, updateActiveSessionId]);
+  }, [applyActiveJobUpdate, fetchLatestApprovals, updateActiveSessionId]);
 
   React.useEffect(() => {
     void loadAll();
@@ -596,7 +638,7 @@ export default function App() {
       if (cancelled) return;
       if (jRes.ok && jRes.data) {
         const incoming = jRes.data;
-        setActiveJob((prev) => {
+        applyActiveJobUpdate((prev) => {
           if (prev && prev.id !== jobId) return prev;
           const merged = prev ? mergeTaskJob(prev, incoming) : incoming;
           return isJobUnchanged(prev, merged) ? prev : merged;
@@ -651,7 +693,7 @@ export default function App() {
         jobsSnapshot.find((j) => j.session_id === activeSessionId) ||
         jobsSnapshot.find((j) => turnTaskIds.has(j.id)) ||
         null;
-      setActiveJob((prev) => {
+      applyActiveJobUpdate((prev) => {
         if (prev && (prev.session_id === activeSessionId || turnTaskIds.has(prev.id))) {
           return prev;
         }
@@ -661,7 +703,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, activeJob?.id, activeJob?.status]);
+  }, [activeSessionId, activeJob?.id, activeJob?.status, applyActiveJobUpdate]);
 
   React.useEffect(() => {
     const hasRunning = Boolean(terminalState?.sessions?.some((s) => s.status === 'running'));
@@ -972,7 +1014,7 @@ export default function App() {
     });
     if (res.ok && res.data?.id) {
       updateActiveSessionId(res.data.id);
-      setActiveJob(null);
+      applyActiveJobUpdate(() => null);
       setEvents([]);
       await loadAll();
     }
@@ -984,6 +1026,11 @@ export default function App() {
       await postAPI(`/v1/tasks/${activeJob.id}/steer`, { instruction: text });
       return;
     }
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    setHighlightedTaskId('');
 
     let sessId = activeSessionId;
     if (!sessId) {
@@ -1006,7 +1053,8 @@ export default function App() {
     });
     if (runRes.ok && runRes.data) {
       setEvents([]);
-      setActiveJob(runRes.data);
+      const launchedJob = runRes.data;
+      applyActiveJobUpdate(() => launchedJob);
       await loadAll();
     }
   };
@@ -1038,7 +1086,7 @@ export default function App() {
           setApplyError(res.message || res.error || `Failed to apply task (${res.status})`);
         } else if (res.data) {
           const appliedJob = res.data;
-          setActiveJob((prev) => (prev ? mergeTaskJob(prev, appliedJob) : appliedJob));
+          applyActiveJobUpdate((prev) => (prev ? mergeTaskJob(prev, appliedJob) : appliedJob));
         }
         await loadAll();
       } finally {
@@ -1050,7 +1098,45 @@ export default function App() {
         }
       }
     },
-    [clearApplyPollTimers, fetchLatestApprovals, loadAll]
+    [applyActiveJobUpdate, clearApplyPollTimers, fetchLatestApprovals, loadAll]
+  );
+
+  const handleDiscardJob = React.useCallback(
+    async (id: string): Promise<ApiResult<TaskJob>> => {
+      if (!id) {
+        return { ok: false, status: 400, error: 'invalid_task', message: 'Task id required' };
+      }
+      setDiscardingJobId(id);
+      setApplyError('');
+      try {
+        const res = await discardTask(id);
+        if (unmountedRef.current) return res;
+        if (!res.ok) {
+          setApplyError(res.message || res.error || `Failed to discard task (${res.status})`);
+        } else if (res.data) {
+          const discardedJob = res.data;
+          const wasActive = activeJobIdRef.current === id;
+          setAllJobs((prev) =>
+            prev.map((j) => (j.id === id ? mergeTaskJob(j, discardedJob) : j))
+          );
+          applyActiveJobUpdate((prev) => {
+            if (!prev || prev.id !== id) return prev;
+            const merged = mergeTaskJob(prev, discardedJob);
+            return isJobUnchanged(prev, merged) ? prev : merged;
+          });
+          if (wasActive) {
+            setInspectorOpen(false);
+          }
+        }
+        await loadAll();
+        return res;
+      } finally {
+        if (!unmountedRef.current) {
+          setDiscardingJobId(null);
+        }
+      }
+    },
+    [applyActiveJobUpdate, loadAll]
   );
 
   const handleSaveAgent = async (payload: SaveAgentPayload, openMCPAfter = false): Promise<{ ok: boolean; message: string }> => {
@@ -1296,7 +1382,7 @@ export default function App() {
                 updateActiveSessionId(id);
                 if (changed) {
                   const matched = allJobs.find((j) => j.session_id === id) || null;
-                  setActiveJob(matched);
+                  applyActiveJobUpdate(() => matched);
                   if (!matched) setEvents([]);
                 }
                 setSection('workspace');
@@ -1320,7 +1406,10 @@ export default function App() {
               activeJobId={activeJob?.id}
               onSelectJob={(j) => {
                 setApplyError('');
-                setActiveJob((prev) => {
+                setIsTeamMode(true);
+                setActiveAgentId(leadAgent.id);
+                setStreamFilter('all');
+                applyActiveJobUpdate((prev) => {
                   if (prev && prev.id === j.id) {
                     const merged = mergeTaskJob(prev, j);
                     return isJobUnchanged(prev, merged) ? prev : merged;
@@ -1329,7 +1418,20 @@ export default function App() {
                 });
                 if (j.session_id) updateActiveSessionId(j.session_id);
                 setSection('workspace');
+                setInspectorOpen(true);
+                setHighlightedTaskId(j.id);
+                if (highlightTimerRef.current !== null) {
+                  window.clearTimeout(highlightTimerRef.current);
+                }
+                highlightTimerRef.current = window.setTimeout(() => {
+                  highlightTimerRef.current = null;
+                  if (!unmountedRef.current) {
+                    setHighlightedTaskId('');
+                  }
+                }, 1500);
               }}
+              onDiscardJob={handleDiscardJob}
+              discardingJobId={discardingJobId}
               onSwitchWorkspace={async (dir) => {
                 await openWorkspaceDir(dir);
                 await loadAll();
@@ -1421,6 +1523,9 @@ export default function App() {
               selectedMcpThreadId={selectedMcpThreadId}
               mcpFocusSeq={mcpFocusSeq}
               onNewMcpThread={handleNewMcpThread}
+              streamFilter={streamFilter}
+              onChangeStreamFilter={setStreamFilter}
+              highlightedTaskId={highlightedTaskId}
             />
           )}
 
@@ -1577,7 +1682,7 @@ export default function App() {
           )}
         </main>
 
-        {inspectorOpen && (
+        {inspectorOpen && section === 'workspace' && (
           <ResizeHandle
             side="right"
             label="Resize right review panel"
@@ -1585,7 +1690,7 @@ export default function App() {
           />
         )}
 
-        {inspectorOpen && (
+        {inspectorOpen && section === 'workspace' && (
           <div style={{ width: inspectorWidth }} className="hidden lg:block shrink-0 h-full">
             <ReviewPanel
               lang={lang}
@@ -1604,9 +1709,16 @@ export default function App() {
               applying={Boolean(activeJob && applyingJobId === activeJob.id)}
               applyError={applyError}
               onClearApplyError={() => setApplyError('')}
+              onDiscardJob={async (id) => {
+                await handleDiscardJob(id);
+              }}
+              discarding={Boolean(activeJob && discardingJobId === activeJob.id)}
               onVerifyProject={async () => {
                 const res = await postAPI<TaskJob>('/api/verify', {});
-                if (res.ok && res.data) setActiveJob(res.data);
+                if (res.ok && res.data) {
+                  const verifiedJob = res.data;
+                  applyActiveJobUpdate(() => verifiedJob);
+                }
               }}
               onTrustWorkspace={async () => {
                 await postAPI('/api/trust', { trusted: true });

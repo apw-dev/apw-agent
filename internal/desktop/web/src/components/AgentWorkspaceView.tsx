@@ -25,7 +25,24 @@ import {
   X,
 } from 'lucide-react';
 import { Button, cn } from '../framework/primitives';
-import { fetchMcpThread, isPreviewStatus, isReadyStatus, newMcpThread, type AgentProfile, type MCPCallLog, type MCPThread, type SessionSummary, type StatusPayload, type TaskEvent, type TaskJob, type TerminalStatePayload, type TurnView } from '../lib/api';
+import {
+  fetchMcpThread,
+  friendlyTaskStatus,
+  isCancelledStatus,
+  isPreviewStatus,
+  isReadyStatus,
+  isRunningStatus,
+  newMcpThread,
+  type AgentProfile,
+  type MCPCallLog,
+  type MCPThread,
+  type SessionSummary,
+  type StatusPayload,
+  type TaskEvent,
+  type TaskJob,
+  type TerminalStatePayload,
+  type TurnView,
+} from '../lib/api';
 import { deriveAgentActivity, formatAgentActivityLabel, RUNNING_TASK_STATUSES, type AgentActivity } from '../lib/agentActivity';
 import type { LangMode, RunMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
@@ -40,6 +57,7 @@ import {
   ThinkingReasoningBlock,
   TimelineMarker,
   groupMcpCallsIntoTurns,
+  type McpTurnGroup,
 } from './RichAgentTraceCard';
 
 const MCP_CLOSED_CALLS_STORAGE_PREFIX = 'apw_mcp_closed_turns:';
@@ -54,6 +72,12 @@ function loadClosedMcpCallIds(threadKey: string): string[] {
   } catch {
     return [];
   }
+}
+
+function parseTimestampMs(raw?: string): number {
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
 }
 
 function saveClosedMcpCallIds(threadKey: string, ids: string[]): void {
@@ -105,6 +129,9 @@ export function AgentWorkspaceView({
   selectedMcpThreadId = '',
   mcpFocusSeq = 0,
   onNewMcpThread,
+  streamFilter: streamFilterProp,
+  onChangeStreamFilter,
+  highlightedTaskId = '',
 }: {
   lang: LangMode;
   status: StatusPayload | null;
@@ -145,6 +172,9 @@ export function AgentWorkspaceView({
   selectedMcpThreadId?: string;
   mcpFocusSeq?: number;
   onNewMcpThread?: (agentId: string) => Promise<MCPThread | null | void> | void;
+  streamFilter?: 'all' | 'chat' | 'mcp';
+  onChangeStreamFilter?: (f: 'all' | 'chat' | 'mcp') => void;
+  highlightedTaskId?: string;
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
   const [draft, setDraft] = React.useState('');
@@ -208,7 +238,18 @@ export function AgentWorkspaceView({
     };
   }, [agentPickerOpen]);
   const [showAllFeed, setShowAllFeed] = React.useState(false);
-  const [streamFilter, setStreamFilter] = React.useState<'all' | 'chat' | 'mcp'>('all');
+  const [localStreamFilter, setLocalStreamFilter] = React.useState<'all' | 'chat' | 'mcp'>('all');
+  const streamFilter = streamFilterProp ?? localStreamFilter;
+  const setStreamFilter = React.useCallback(
+    (next: 'all' | 'chat' | 'mcp') => {
+      if (onChangeStreamFilter) {
+        onChangeStreamFilter(next);
+      } else {
+        setLocalStreamFilter(next);
+      }
+    },
+    [onChangeStreamFilter]
+  );
   const [creatingMcpThread, setCreatingMcpThread] = React.useState(false);
   const [localCreatedThread, setLocalCreatedThread] = React.useState<MCPThread | null>(null);
   const [loadedMcpThread, setLoadedMcpThread] = React.useState<{
@@ -222,6 +263,7 @@ export function AgentWorkspaceView({
   const endRef = React.useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const pinnedToBottomRef = React.useRef(true);
+  const justSentRef = React.useRef(false);
   const [showScrollToBottom, setShowScrollToBottom] = React.useState(false);
 
   React.useEffect(() => {
@@ -229,7 +271,21 @@ export function AgentWorkspaceView({
       prevMcpFocusSeqRef.current = mcpFocusSeq;
       setStreamFilter('mcp');
     }
-  }, [mcpFocusSeq]);
+  }, [mcpFocusSeq, setStreamFilter]);
+
+  React.useEffect(() => {
+    if (!highlightedTaskId) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const cards = container.querySelectorAll<HTMLElement>('[data-testid="task-card"][data-task-id]');
+    for (const el of Array.from(cards)) {
+      if (el.getAttribute('data-task-id') === highlightedTaskId) {
+        pinnedToBottomRef.current = false;
+        el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        break;
+      }
+    }
+  }, [highlightedTaskId, job?.id, turns.length, streamFilter]);
 
   React.useEffect(() => {
     if (selectedMcpThreadId !== prevSelectedMcpThreadIdRef.current) {
@@ -546,9 +602,9 @@ export function AgentWorkspaceView({
 
   const latestMcp = filteredMcpCalls[filteredMcpCalls.length - 1];
   const latestStreamLen = events.length > 0 ? (events[events.length - 1]?.message?.length || 0) : 0;
-  const scrollSignature = `${turns.length}|${events.length}|${latestStreamLen}|${job?.status || ''}|${filteredMcpCalls.length}|${latestMcp?.id || ''}|${latestMcp?.status || ''}|${latestMcp?.output?.length || 0}`;
+  const scrollSignature = `${turns.length}|${events.length}|${latestStreamLen}|${job?.id || ''}|${job?.status || ''}|${streamFilter}|${filteredMcpCalls.length}|${latestMcp?.id || ''}|${latestMcp?.status || ''}|${latestMcp?.output?.length || 0}`;
 
-  const scrollToBottom = React.useCallback((smooth = false) => {
+  const scrollToBottom = React.useCallback((smooth = false, useSentinel = false) => {
     const el = scrollContainerRef.current;
     if (el) {
       if (smooth && typeof el.scrollTo === 'function') {
@@ -558,9 +614,12 @@ export function AgentWorkspaceView({
       }
       pinnedToBottomRef.current = true;
       setShowScrollToBottom(false);
+      if (useSentinel) {
+        endRef.current?.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto', block: 'end' });
+      }
       return;
     }
-    endRef.current?.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto' });
+    endRef.current?.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto', block: 'end' });
   }, []);
 
   const handleThreadScroll = React.useCallback(() => {
@@ -573,12 +632,14 @@ export function AgentWorkspaceView({
   }, []);
 
   React.useEffect(() => {
-    if (!pinnedToBottomRef.current) return;
+    if (!justSentRef.current && (!pinnedToBottomRef.current || highlightedTaskId)) return;
+    const sentNow = justSentRef.current;
     const raf = window.requestAnimationFrame(() => {
-      scrollToBottom(false);
+      scrollToBottom(false, sentNow);
+      if (sentNow) justSentRef.current = false;
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [scrollSignature, scrollToBottom]);
+  }, [scrollSignature, scrollToBottom, highlightedTaskId]);
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -588,9 +649,15 @@ export function AgentWorkspaceView({
     setDraft('');
     setAttachedFiles([]);
     setShowMentionMenu(false);
+    pinnedToBottomRef.current = true;
+    justSentRef.current = true;
+    setShowScrollToBottom(false);
     setSending(true);
     try {
       await onSendMessage(prefix + raw);
+      pinnedToBottomRef.current = true;
+      justSentRef.current = true;
+      window.requestAnimationFrame(() => scrollToBottom(false, true));
     } finally {
       setSending(false);
     }
@@ -637,8 +704,76 @@ export function AgentWorkspaceView({
     return leadAgent;
   };
 
+  type MergedStreamItem =
+    | { kind: 'turn'; key: string; sortMs: number; order: number; turn: TurnView; index: number }
+    | { kind: 'active-job'; key: string; sortMs: number; order: number; job: TaskJob }
+    | { kind: 'mcp'; key: string; sortMs: number; order: number; group: McpTurnGroup; mcpIdx: number };
+
+  const mergedStreamItems = React.useMemo<MergedStreamItem[]>(() => {
+    const items: MergedStreamItem[] = [];
+    let order = 0;
+
+    if (streamFilter !== 'chat') {
+      for (let i = 0; i < groupedMcpTurns.length; i += 1) {
+        const group = groupedMcpTurns[i];
+        const sortMs =
+          parseTimestampMs(group.startedAt) ||
+          parseTimestampMs(group.endedAt) ||
+          parseTimestampMs(group.calls[0]?.timestamp);
+        items.push({
+          kind: 'mcp',
+          key: `mcp-${group.id}`,
+          sortMs,
+          order: order++,
+          group,
+          mcpIdx: i,
+        });
+      }
+    }
+
+    if (streamFilter !== 'mcp') {
+      for (let i = 0; i < turns.length; i += 1) {
+        const t = turns[i];
+        const matchedJob =
+          job && t.task_id && job.id === t.task_id
+            ? job
+            : t.task_id
+              ? jobs.find((j) => j.id === t.task_id)
+              : undefined;
+        const sortMs =
+          parseTimestampMs(t.timestamp) ||
+          parseTimestampMs(matchedJob?.created_at) ||
+          parseTimestampMs(matchedJob?.updated_at);
+        items.push({
+          kind: 'turn',
+          key: `turn-${t.task_id || i}`,
+          sortMs,
+          order: order++,
+          turn: t,
+          index: i,
+        });
+      }
+      if (job && !turns.some((t) => t.task_id === job.id)) {
+        const sortMs =
+          parseTimestampMs(job.created_at) ||
+          parseTimestampMs(job.updated_at) ||
+          Number.MAX_SAFE_INTEGER;
+        items.push({
+          kind: 'active-job',
+          key: `job-${job.id}`,
+          sortMs,
+          order: order++,
+          job,
+        });
+      }
+    }
+
+    items.sort((a, b) => a.sortMs - b.sortMs || a.order - b.order);
+    return items;
+  }, [streamFilter, groupedMcpTurns, turns, job, jobs]);
+
   const renderJobDetails = () => {
-    if (!job) return null;
+    if (!job || isCancelledStatus(job.status)) return null;
     const visibleFeed = showAllFeed ? liveInsights.teamFeed : liveInsights.teamFeed.slice(-10);
     return (
       <div className="space-y-3">
@@ -671,8 +806,11 @@ export function AgentWorkspaceView({
                 ) : (
                   <CheckCircle2 className={cn('size-3.5 shrink-0', job.status === 'failed' ? 'text-rose-400' : 'text-emerald-500 dark:text-emerald-400')} />
                 )}
-                <span className="truncate font-medium text-zinc-700 dark:text-zinc-200">
-                  {liveInsights.focus || `${leadAgent.name} · ${job.status}`}
+                <span
+                  title={liveInsights.focus ? undefined : job.status}
+                  className="truncate font-medium text-zinc-700 dark:text-zinc-200"
+                >
+                  {liveInsights.focus || `${leadAgent.name} · ${friendlyTaskStatus(job.status, lang)}`}
                 </span>
               </div>
               <span className="flex items-center gap-1 shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
@@ -824,7 +962,10 @@ export function AgentWorkspaceView({
             commit={{
               branch: status?.workspace ? status.workspace.split(/[/\\]/).filter(Boolean).pop() : 'workspace',
               hash: job.id ? job.id.slice(0, 8) : undefined,
-              subject: job.report?.applied ? tr('Applied to workspace', 'Apply ลงโปรเจกต์แล้ว') : job.status,
+              subject: job.report?.applied
+                ? tr('Applied to workspace', 'Apply ลงโปรเจกต์แล้ว')
+                : friendlyTaskStatus(job.status, lang),
+              subjectTitle: job.report?.applied ? undefined : job.status,
               dirty: !job.report?.applied && (job.report?.modified_files?.length || 0) > 0,
             }}
             onOpenInspector={onOpenInspector}
@@ -841,9 +982,10 @@ export function AgentWorkspaceView({
   };
 
   const renderModifiedBar = () => {
-    const runCommands = job?.report?.run_commands || [];
-    const runningSessions = (terminalState?.sessions || []).filter((s) => s.status === 'running');
-    const hasModified = Boolean(job && (job.report?.modified_files?.length || 0) > 0);
+    const jobCancelled = isCancelledStatus(job?.status);
+    const runCommands = jobCancelled ? [] : (job?.report?.run_commands || []);
+    const runningSessions = jobCancelled ? [] : (terminalState?.sessions || []).filter((s) => s.status === 'running');
+    const hasModified = Boolean(job && !jobCancelled && (job.report?.modified_files?.length || 0) > 0);
     if (!hasModified && runCommands.length === 0 && runningSessions.length === 0 && !applyError) return null;
 
     return (
@@ -877,18 +1019,25 @@ export function AgentWorkspaceView({
               <Button size="sm" variant="secondary" data-testid="review-diff-btn" onClick={onOpenInspector}>
                 {tr('Review Diff', 'ดู Diff')}
               </Button>
-              {isReadyStatus(job.status) && !job.report?.applied && (
-                <Button
-                  size="sm"
-                  variant="accent"
-                  data-testid="apply-task-btn"
-                  disabled={applying}
-                  onClick={() => void onApplyJob(job.id)}
-                >
-                  {applying && <Loader2 className="size-3 animate-spin" />}
-                  <span>{applying ? tr('Applying...', 'กำลัง Apply...') : tr('Apply to Repo', 'Apply ลง Repo')}</span>
-                </Button>
-              )}
+              {(isReadyStatus(job.status) ||
+                job.status === 'applying' ||
+                (applying && !isCancelledStatus(job.status) && job.status !== 'succeeded')) &&
+                !job.report?.applied && (
+                  <Button
+                    size="sm"
+                    variant="accent"
+                    data-testid="apply-task-btn"
+                    disabled={applying || job.status === 'applying'}
+                    onClick={() => void onApplyJob(job.id)}
+                  >
+                    {(applying || job.status === 'applying') && <Loader2 className="size-3 animate-spin" />}
+                    <span>
+                      {applying || job.status === 'applying'
+                        ? tr('Applying...', 'กำลัง Apply...')
+                        : tr('Apply to Repo', 'Apply ลง Repo')}
+                    </span>
+                  </Button>
+                )}
             </div>
           </div>
         )}
@@ -1257,7 +1406,7 @@ export function AgentWorkspaceView({
             </button>
           </div>
 
-          {streamFilter !== 'mcp' && turns.length === 0 && !job && filteredMcpCalls.length === 0 && !activeMcpThread && (
+          {streamFilter !== 'mcp' && mergedStreamItems.length === 0 && !loadingMcpThread && (
             <div data-testid="workspace-empty-state" className="flex min-h-[38vh] items-center justify-center text-center">
               <p className="text-[13px] text-zinc-500 dark:text-zinc-400">
                 {tr('Type a message below to start working with your AI team.', 'พิมพ์คำสั่งด้านล่างเพื่อเริ่มทำงานกับทีมผู้ช่วย AI')}
@@ -1265,140 +1414,209 @@ export function AgentWorkspaceView({
             </div>
           )}
 
-          {/* Previous & Active Session Turns */}
-          {streamFilter !== 'mcp' && turns.map((t, idx) => {
-            const isActiveTurn = Boolean(job && t.task_id && job.id === t.task_id);
-            const turnRunning = isActiveTurn && isRunning;
-            const effectiveApplied = Boolean(t.applied || (isActiveTurn && job?.report?.applied));
-            const effectiveSuccess = Boolean(
-              t.success ||
-                (isActiveTurn && (isReadyStatus(job?.status) || job?.status === 'succeeded' || job?.report?.passed))
-            );
-            const effectiveSummary = t.summary || (isActiveTurn ? job?.report?.summary || '' : '');
-            const statusText = turnRunning
-              ? tr('Running...', 'กำลังทำงาน...')
-              : effectiveApplied
-                ? 'Applied'
-                : effectiveSuccess
-                  ? 'Verified'
-                  : isActiveTurn && isPreviewStatus(job?.status)
-                    ? 'Preview'
-                    : 'Ended';
-            const statusClass = turnRunning
-              ? 'text-sky-500 dark:text-sky-400'
-              : effectiveSuccess || effectiveApplied
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : isActiveTurn && isPreviewStatus(job?.status)
-                  ? 'text-amber-500 dark:text-amber-400'
-                  : 'text-rose-500 dark:text-rose-400';
-            return (
-              <div key={t.task_id || idx} data-testid="conversation-turn" className="space-y-4">
-                <div className="flex justify-end">
-                  <div className="max-w-[82%] rounded-2xl bg-zinc-100 px-4 py-2.5 text-[13px] leading-relaxed text-zinc-900 dark:bg-zinc-800/80 dark:text-zinc-100">
-                    {t.instruction}
-                  </div>
-                </div>
-                {(effectiveSummary || isActiveTurn) && (
-                  <div
-                    data-testid={t.task_id ? 'task-card' : undefined}
-                    data-task-id={t.task_id || undefined}
-                    className="flex items-start gap-3"
-                  >
-                    <AgentAvatar avatar={profileToAvatarConfig(headerAgent)} size="sm" className="mt-0.5" />
-                    <div className="min-w-0 flex-1 space-y-2.5">
-                      <div className="flex items-center gap-2 text-[12px] text-zinc-500">
-                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">{headerAgent.name}</span>
-                        <span>·</span>
-                        <span data-testid="task-status" className={statusClass}>{statusText}</span>
-                      </div>
-                      {isActiveTurn && renderJobDetails()}
-                      {effectiveSummary && (
-                        <MarkdownContent
-                          content={effectiveSummary}
-                          agents={allTeam}
-                          onOpenFile={onOpenFile}
-                          onSelectAgent={onSelectAgent}
-                        />
-                      )}
-                      {isActiveTurn && renderModifiedBar()}
+          {(() => {
+            const renderChatTurnEntry = ({
+              entryKey,
+              instruction,
+              turnId,
+              isActiveTurn,
+              turnJob,
+              turnApplied,
+              turnSuccess,
+              turnSummary,
+              requireCardContent,
+            }: {
+              entryKey: string;
+              instruction: string;
+              turnId: string;
+              isActiveTurn: boolean;
+              turnJob?: TaskJob;
+              turnApplied: boolean;
+              turnSuccess: boolean;
+              turnSummary: string;
+              requireCardContent: boolean;
+            }) => {
+              const rawStatus = turnJob?.status || (turnApplied ? 'succeeded' : '');
+              const turnCancelled = Boolean(turnJob && isCancelledStatus(turnJob.status));
+              const turnRunning = isActiveTurn
+                ? isRunning
+                : Boolean(turnJob && isRunningStatus(turnJob.status));
+              const effectiveApplied = !turnCancelled && Boolean(turnApplied || turnJob?.report?.applied);
+              const effectiveSuccess =
+                !turnCancelled &&
+                Boolean(
+                  turnSuccess ||
+                    (turnJob &&
+                      (isReadyStatus(turnJob.status) ||
+                        turnJob.status === 'succeeded' ||
+                        turnJob.report?.passed))
+                );
+              const effectiveSummary = turnCancelled ? '' : turnSummary || turnJob?.report?.summary || '';
+              const statusText = turnCancelled
+                ? tr('Discarded', 'ทิ้งแล้ว')
+                : turnRunning
+                  ? tr('Running...', 'กำลังทำงาน...')
+                  : effectiveApplied
+                    ? 'Applied'
+                    : effectiveSuccess
+                      ? 'Verified'
+                      : turnJob?.status
+                        ? friendlyTaskStatus(turnJob.status, lang)
+                        : 'Ended';
+              const statusClass = turnCancelled
+                ? 'text-zinc-500 dark:text-zinc-400'
+                : turnRunning
+                  ? 'text-sky-500 dark:text-sky-400'
+                  : effectiveSuccess || effectiveApplied
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : turnJob && isPreviewStatus(turnJob.status)
+                      ? 'text-amber-500 dark:text-amber-400'
+                      : 'text-rose-500 dark:text-rose-400';
+              const showCard = !requireCardContent || Boolean(effectiveSummary || isActiveTurn || turnCancelled);
+
+              return (
+                <div key={entryKey} data-testid="conversation-turn" className="space-y-4">
+                  <div className="flex justify-end">
+                    <div className="max-w-[82%] rounded-2xl bg-zinc-100 px-4 py-2.5 text-[13px] leading-relaxed text-zinc-900 dark:bg-zinc-800/80 dark:text-zinc-100">
+                      {instruction}
                     </div>
                   </div>
-                )}
-              </div>
-            );
-          })}
-
-          {/* Active / In-Flight Job Stream */}
-          {streamFilter !== 'mcp' && job && !turns.some((t) => t.task_id === job.id) && (
-            <div data-testid="conversation-turn" className="space-y-4">
-              <div className="flex justify-end">
-                <div className="max-w-[82%] rounded-2xl bg-zinc-100 px-4 py-2.5 text-[13px] leading-relaxed text-zinc-900 dark:bg-zinc-800/80 dark:text-zinc-100">
-                  {job.instruction}
-                </div>
-              </div>
-
-              <div data-testid="task-card" data-task-id={job.id} className="flex items-start gap-3">
-                <AgentAvatar avatar={profileToAvatarConfig(headerAgent)} size="sm" className="mt-0.5" />
-                <div className="min-w-0 flex-1 space-y-2.5">
-                  {renderJobDetails()}
-                  {job.report?.summary && (
-                    <MarkdownContent
-                      content={job.report.summary}
-                      agents={allTeam}
-                      onOpenFile={onOpenFile}
-                      onSelectAgent={onSelectAgent}
-                    />
+                  {showCard && (
+                    <div
+                      data-testid={turnId ? 'task-card' : undefined}
+                      data-task-id={turnId || undefined}
+                      className={cn(
+                        'flex items-start gap-3 transition-shadow',
+                        highlightedTaskId &&
+                          turnId === highlightedTaskId &&
+                          '-m-2 rounded-xl bg-sky-500/5 p-2 ring-2 ring-sky-500/70'
+                      )}
+                    >
+                      <AgentAvatar avatar={profileToAvatarConfig(headerAgent)} size="sm" className="mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-2.5">
+                        <div className="flex items-center gap-2 text-[12px] text-zinc-500">
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">{headerAgent.name}</span>
+                          <span>·</span>
+                          <span
+                            data-testid="task-status"
+                            title={rawStatus || undefined}
+                            className={statusClass}
+                          >
+                            {statusText}
+                          </span>
+                        </div>
+                        {turnCancelled ? (
+                          <p className="text-[12px] text-zinc-400 dark:text-zinc-500">
+                            {tr('Changes in this task were discarded.', 'ทิ้งการแก้ไขในงานนี้แล้ว')}
+                          </p>
+                        ) : (
+                          <>
+                            {isActiveTurn && renderJobDetails()}
+                            {effectiveSummary && (
+                              <MarkdownContent
+                                content={effectiveSummary}
+                                agents={allTeam}
+                                onOpenFile={onOpenFile}
+                                onSelectAgent={onSelectAgent}
+                              />
+                            )}
+                            {isActiveTurn && renderModifiedBar()}
+                          </>
+                        )}
+                      </div>
+                    </div>
                   )}
-                  {renderModifiedBar()}
                 </div>
-              </div>
-            </div>
-          )}
+              );
+            };
 
-          {/* External MCP Conversation History */}
-          {streamFilter !== 'chat' && (groupedMcpTurns.length > 0 || Boolean(activeMcpThread) || streamFilter === 'mcp') && (
-            <div className="space-y-5 pt-2" data-testid="mcp-chat-history-stream">
-              <TimelineMarker
-                label={
-                  activeMcpThread
-                    ? `MCP · ${activeMcpThread.title || tr('MCP chat', 'แชท MCP')}`
-                    : tr('External MCP Agent Activity', 'ประวัติการทำงานจาก MCP ภายนอก')
-                }
-                badge={`${groupedMcpTurns.length} ${tr('turns', 'รอบ')} · ${mcpLabelCount} ${tr('calls', 'คำสั่ง')}`}
-                tone="zinc"
-              />
-              {groupedMcpTurns.length === 0 ? (
-                <p
-                  data-testid="mcp-empty-state"
-                  className="py-10 text-center text-[13px] text-zinc-500 dark:text-zinc-400"
-                >
-                  {loadingMcpThread
-                    ? tr('Loading MCP thread…', 'กำลังโหลดแชท MCP…')
-                    : tr('Waiting for Gemini to call this agent…', 'รอ Gemini เรียกใช้ agent นี้…')}
-                </p>
-              ) : (
-                groupedMcpTurns.map((group, idx) => {
-                  const callAgent = findAgentMeta(group.agentId, group.agentName);
-                  const lastCallId = group.calls[group.calls.length - 1]?.id || '';
-                  return (
-                    <McpGroupedTurnCard
-                      key={group.id}
-                      lang={lang}
-                      group={group}
-                      agent={callAgent}
-                      allAgents={allTeam}
-                      isLatest={(!activeMcpThread || isCurrentMcpThread) && idx === groupedMcpTurns.length - 1}
-                      isManuallyClosed={Boolean(lastCallId && closedMcpCallIds.has(lastCallId))}
-                      onEndRound={handleEndMcpRound}
-                      onOpenFile={onOpenFile}
-                      onSelectAgent={onSelectAgent}
-                      onOpenInspector={onOpenInspector}
-                    />
-                  );
-                })
-              )}
-            </div>
-          )}
+            const renderMcpGroupItem = (group: McpTurnGroup, mcpIdx: number) => {
+              const callAgent = findAgentMeta(group.agentId, group.agentName);
+              const lastCallId = group.calls[group.calls.length - 1]?.id || '';
+              return (
+                <McpGroupedTurnCard
+                  key={group.id}
+                  lang={lang}
+                  group={group}
+                  agent={callAgent}
+                  allAgents={allTeam}
+                  isLatest={(!activeMcpThread || isCurrentMcpThread) && mcpIdx === groupedMcpTurns.length - 1}
+                  isManuallyClosed={Boolean(lastCallId && closedMcpCallIds.has(lastCallId))}
+                  onEndRound={handleEndMcpRound}
+                  onOpenFile={onOpenFile}
+                  onSelectAgent={onSelectAgent}
+                  onOpenInspector={onOpenInspector}
+                />
+              );
+            };
+
+            if (streamFilter === 'mcp') {
+              return (
+                <div className="space-y-5 pt-2" data-testid="mcp-chat-history-stream">
+                  <TimelineMarker
+                    label={
+                      activeMcpThread
+                        ? `MCP · ${activeMcpThread.title || tr('MCP chat', 'แชท MCP')}`
+                        : tr('External MCP Agent Activity', 'ประวัติการทำงานจาก MCP ภายนอก')
+                    }
+                    badge={`${groupedMcpTurns.length} ${tr('turns', 'รอบ')} · ${mcpLabelCount} ${tr('calls', 'คำสั่ง')}`}
+                    tone="zinc"
+                  />
+                  {groupedMcpTurns.length === 0 ? (
+                    <p
+                      data-testid="mcp-empty-state"
+                      className="py-10 text-center text-[13px] text-zinc-500 dark:text-zinc-400"
+                    >
+                      {loadingMcpThread
+                        ? tr('Loading MCP thread…', 'กำลังโหลดแชท MCP…')
+                        : tr('Waiting for Gemini to call this agent…', 'รอ Gemini เรียกใช้ agent นี้…')}
+                    </p>
+                  ) : (
+                    mergedStreamItems.map((item) =>
+                      item.kind === 'mcp' ? renderMcpGroupItem(item.group, item.mcpIdx) : null
+                    )
+                  )}
+                </div>
+              );
+            }
+
+            return mergedStreamItems.map((item) => {
+              if (item.kind === 'mcp') {
+                return renderMcpGroupItem(item.group, item.mcpIdx);
+              }
+              if (item.kind === 'turn') {
+                const t = item.turn;
+                const isActiveTurn = Boolean(job && t.task_id && job.id === t.task_id);
+                const matchedJob = isActiveTurn
+                  ? job || undefined
+                  : t.task_id
+                    ? jobs.find((j) => j.id === t.task_id)
+                    : undefined;
+                return renderChatTurnEntry({
+                  entryKey: item.key,
+                  instruction: t.instruction,
+                  turnId: t.task_id || '',
+                  isActiveTurn,
+                  turnJob: matchedJob,
+                  turnApplied: t.applied,
+                  turnSuccess: t.success,
+                  turnSummary: t.summary,
+                  requireCardContent: true,
+                });
+              }
+              return renderChatTurnEntry({
+                entryKey: item.key,
+                instruction: item.job.instruction,
+                turnId: item.job.id,
+                isActiveTurn: true,
+                turnJob: item.job,
+                turnApplied: Boolean(item.job.report?.applied),
+                turnSuccess: Boolean(item.job.report?.passed),
+                turnSummary: item.job.report?.summary || '',
+                requireCardContent: false,
+              });
+            });
+          })()}
 
           <div ref={endRef} />
         </div>

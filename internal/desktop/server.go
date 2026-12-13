@@ -119,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/run", s.handleRun)
 	mux.HandleFunc("POST /api/verify", s.handleVerify)
 	mux.HandleFunc("POST /api/tasks/{id}/apply", s.handleApply)
+	mux.HandleFunc("POST /api/tasks/{id}/discard", s.handleDiscard)
 	mux.Handle("/v1/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st, err := s.current(r.Context())
 		if err != nil {

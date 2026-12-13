@@ -3589,4 +3589,918 @@ describe("APW Desktop", () => {
       cleanup();
     }
   });
+
+  it("selecting a worktree job switches to team mode + lead + all filter, opens ReviewPanel without overwriting apw_inspector_open, and scrolls/highlights task card", async () => {
+    const diffText = "--- a/internal/store/autonomy.go\n+++ b/internal/store/autonomy.go\n@@ -1 +1 @@\n-oldLimit = 0\n+defaultLimit = 6\n";
+    const job1 = {
+      id: "task-1",
+      session_id: "conv-1",
+      instruction: "Fix governor limits",
+      mode: "execute",
+      status: "ready_to_apply",
+      updated_at: "2026-12-09T00:00:30Z",
+      report: {
+        passed: true,
+        applied: false,
+        summary: "Patched autonomy limits.",
+        modified_files: ["internal/store/autonomy.go"],
+        diff: diffText,
+      },
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(
+          JSON.stringify({
+            agents: [
+              { id: "ceo", name: "CEO Orchestrator", is_lead: true },
+              { id: "coder", name: "Go Coder", role: "Backend Coder" },
+            ],
+            lead_agent_id: "ceo",
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(
+          JSON.stringify([{ id: "conv-1", updated_at: "2026-12-09T00:00:30Z", turn_count: 1, first_instruction: "Fix governor limits", last_instruction: "Fix governor limits", kind: "group" }]),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            turns: [{ index: 1, task_id: "task-1", timestamp: "2026-12-09T00:00:30Z", instruction: "Fix governor limits", success: true, applied: false, summary: "Patched autonomy limits." }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/terminal")) {
+        return new Response(JSON.stringify({ sessions: [], scripts: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/mcp")) {
+        return new Response(
+          JSON.stringify({
+            running: false,
+            port: 0,
+            configured_port: 18790,
+            tunnel_running: false,
+            cloudflared_installed: false,
+            require_auth: true,
+            token: "",
+            auto_start: false,
+            agents: [],
+            tools: [],
+            recent_calls: [{ id: "mc-1", ts: "2026-12-09T00:00:10Z", agent_id: "ceo", agent_name: "CEO Orchestrator", tool: "read_file", status: "ok" }],
+            threads: [],
+            current_threads: {},
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "/v1/tasks") {
+        return new Response(JSON.stringify([job1]), { status: 200 });
+      }
+      if (url === "/v1/tasks/task-1") {
+        return new Response(JSON.stringify(job1), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/task-1/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrollIntoViewSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    vi.stubGlobal("fetch", fetchMock);
+    localStorage.setItem("apw_inspector_open", "false");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByTestId("workspace-agent-picker")).toBeInTheDocument();
+        expect(screen.getByTestId("sidebar-worktrees-row")).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId("review-panel")).not.toBeInTheDocument();
+
+      // Switch to non-lead agent (disables team mode), MCP-only filter, and traffic section.
+      fireEvent.click(screen.getByTestId("workspace-agent-picker"));
+      const coderOption = screen
+        .getAllByTestId("workspace-agent-option")
+        .find((el) => el.getAttribute("data-agent-id") === "coder");
+      expect(coderOption).toBeTruthy();
+      fireEvent.click(coderOption!);
+      expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("Go Coder");
+
+      fireEvent.click(screen.getByTestId("stream-filter-mcp"));
+      expect(screen.queryByTestId("task-card")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("sidebar-traffic-nav-btn"));
+      expect(screen.queryByTestId("workspace-agent-picker")).not.toBeInTheDocument();
+
+      // Click the worktree job from the sidebar popover.
+      fireEvent.click(screen.getByTestId("sidebar-worktrees-row"));
+      const popover = screen.getByTestId("parallel-worktree-tasks");
+      const item = within(popover).getAllByTestId("worktree-task-item")[0];
+      await act(async () => {
+        fireEvent.click(item);
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("parallel-worktree-tasks")).not.toBeInTheDocument();
+        expect(screen.getByTestId("review-panel")).toBeInTheDocument();
+      });
+
+      expect(localStorage.getItem("apw_inspector_open")).toBe("false");
+      expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("CEO Orchestrator");
+      expect(screen.getByTestId("stream-filter-all")).toHaveClass("bg-zinc-800");
+      expect(screen.getByTestId("diff-view")).toHaveTextContent("defaultLimit = 6");
+
+      const taskCard = document.querySelector('[data-testid="task-card"][data-task-id="task-1"]');
+      expect(taskCard).toBeInTheDocument();
+      expect(taskCard).toHaveClass("ring-2");
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+      // Highlight clears after ~1.5s.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1600);
+      });
+      expect(taskCard).not.toHaveClass("ring-2");
+    } finally {
+      vi.useRealTimers();
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      cleanup();
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+
+  it("worktrees popover shows explanation, friendly labels with raw tooltip, relative age, discard confirm, and >7d cleanup", async () => {
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+    const now = Date.now();
+    const hoursAgo = (h: number) => new Date(now - h * 60 * 60 * 1000).toISOString();
+    const daysAgo = (d: number) => new Date(now - d * 24 * 60 * 60 * 1000).toISOString();
+
+    const readyRecent: TaskJob = { id: "job-ready", instruction: "Recent ready", mode: "execute", status: "ready_to_apply", updated_at: hoursAgo(2) };
+    const previewOld: TaskJob = { id: "job-preview-old", instruction: "Old preview", mode: "preview", status: "preview_ready", updated_at: daysAgo(10) };
+    const runningNow: TaskJob = { id: "job-run", instruction: "Running task", mode: "execute", status: "patching", updated_at: hoursAgo(1) };
+    const failedOld: TaskJob = { id: "job-fail-old", instruction: "Old failed", mode: "execute", status: "failed", updated_at: daysAgo(9) };
+    const cancelledOld: TaskJob = { id: "job-cancel", instruction: "Old cancelled", mode: "execute", status: "cancelled", updated_at: daysAgo(12) };
+    const succeededOld: TaskJob = { id: "job-ok", instruction: "Old done", mode: "execute", status: "succeeded", updated_at: daysAgo(15) };
+
+    const onDiscardJob = vi.fn().mockResolvedValue({ ok: true, status: 200, message: "" });
+    const baseProps = {
+      lang: "th" as const,
+      section: "workspace" as const,
+      status: null,
+      projects: [],
+      leadAgent: ceo,
+      sessions: [],
+      activeSessionId: "",
+      onSelectSection: vi.fn(),
+      onSelectSession: vi.fn(),
+      onDeleteSession: vi.fn(),
+      onNewChat: vi.fn(),
+      onSwitchWorkspace: vi.fn().mockResolvedValue(undefined),
+      onOpenSettings: vi.fn(),
+      onSelectJob: vi.fn(),
+      onDiscardJob,
+    };
+
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      const { rerender } = render(
+        <WorkspaceSidebar
+          {...baseProps}
+          jobs={[readyRecent, previewOld, runningNow, failedOld, cancelledOld, succeededOld]}
+        />
+      );
+
+      fireEvent.click(screen.getByTestId("sidebar-worktrees-row"));
+      const popover = screen.getByTestId("parallel-worktree-tasks");
+      expect(within(popover).getByText("งานขนาน")).toBeInTheDocument();
+      expect(
+        within(popover).getByText("งานที่ทีมแก้ในสำเนาแยก ตรวจ diff แล้วกด Apply เพื่อเอาเข้าโปรเจกต์")
+      ).toBeInTheDocument();
+
+      fireEvent.click(within(popover).getByTestId("worktrees-show-all"));
+      expect(within(popover).getByTitle("ready_to_apply")).toHaveTextContent("รอ apply");
+      expect(within(popover).getByTitle("preview_ready")).toHaveTextContent("พรีวิว");
+      expect(within(popover).getByTitle("patching")).toHaveTextContent("กำลังทำ");
+      expect(within(popover).getByTitle("failed")).toHaveTextContent("ล้มเหลว");
+      expect(within(popover).getByTitle("cancelled")).toHaveTextContent("ยกเลิก");
+      expect(within(popover).getByTitle("succeeded")).toHaveTextContent("สำเร็จ");
+      expect(within(popover).getByText("2h")).toBeInTheDocument();
+      expect(within(popover).getByText("10d")).toBeInTheDocument();
+
+      // Only ready_to_apply, preview_ready, failed (3 jobs) expose per-row discard button.
+      const discardBtns = within(popover).getAllByTestId("worktree-discard-btn");
+      expect(discardBtns).toHaveLength(3);
+
+      // Cancelling confirmation does not call onDiscardJob.
+      confirmSpy.mockReturnValue(false);
+      fireEvent.click(discardBtns[0]);
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(onDiscardJob).not.toHaveBeenCalled();
+
+      // Confirming row discard calls onDiscardJob for that job.
+      confirmSpy.mockReturnValue(true);
+      await act(async () => {
+        fireEvent.click(discardBtns[0]);
+      });
+      expect(onDiscardJob).toHaveBeenCalledTimes(1);
+      expect(onDiscardJob).toHaveBeenCalledWith("job-ready");
+
+      onDiscardJob.mockClear();
+      confirmSpy.mockClear();
+
+      // >7d cleanup button targets only discardable jobs older than 7 days (previewOld & failedOld = 2).
+      const cleanupBtn = within(popover).getByTestId("worktrees-cleanup-old-btn");
+      expect(cleanupBtn).toHaveTextContent("ล้างงานที่ค้างเกิน 7 วัน");
+      expect(cleanupBtn).toHaveTextContent("2");
+
+      confirmSpy.mockReturnValue(false);
+      fireEvent.click(cleanupBtn);
+      expect(onDiscardJob).not.toHaveBeenCalled();
+
+      confirmSpy.mockReturnValue(true);
+      await act(async () => {
+        fireEvent.click(cleanupBtn);
+      });
+      expect(onDiscardJob).toHaveBeenCalledTimes(2);
+      expect(onDiscardJob.mock.calls.map((c) => c[0])).toEqual(["job-preview-old", "job-fail-old"]);
+      expect(within(popover).getByTestId("worktrees-cleanup-result")).toHaveTextContent("ทิ้งแล้ว 2 งาน");
+
+      // Without discardable >7d jobs, cleanup-old button is hidden.
+      rerender(<WorkspaceSidebar {...baseProps} jobs={[readyRecent, succeededOld]} />);
+      expect(screen.queryByTestId("worktrees-cleanup-old-btn")).not.toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      cleanup();
+    }
+  });
+
+  it("ReviewPanel renders secondary discard button for discardable tasks and calls POST /api/tasks/{id}/discard in App", async () => {
+    const diffText = "--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n-old\n+new\n";
+    const readyJob: TaskJob = {
+      id: "task-ready",
+      session_id: "conv-1",
+      instruction: "Update main",
+      mode: "execute",
+      status: "ready_to_apply",
+      report: { passed: true, applied: false, modified_files: ["main.go"], diff: diffText, summary: "Ready" },
+    };
+    const previewJob: TaskJob = {
+      id: "task-preview",
+      instruction: "Preview main",
+      mode: "preview",
+      status: "preview_ready",
+      report: { passed: true, applied: false, modified_files: ["main.go"], diff: diffText, summary: "Preview" },
+    };
+    const succeededJob: TaskJob = {
+      ...readyJob,
+      id: "task-done",
+      status: "succeeded",
+      report: { ...readyJob.report, applied: true },
+    };
+
+    const onDiscardUnit = vi.fn().mockResolvedValue(undefined);
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      const rpProps = {
+        lang: "th" as const,
+        status: null,
+        approvals: { pending: [], always_allowed: [] },
+        repoFiles: [],
+        selectedFilePath: "",
+        selectedFileContent: "",
+        onSelectFile: vi.fn().mockResolvedValue(undefined),
+        onRefreshFiles: vi.fn().mockResolvedValue(undefined),
+        onApplyJob: vi.fn().mockResolvedValue(undefined),
+        onDiscardJob: onDiscardUnit,
+        onVerifyProject: vi.fn().mockResolvedValue(undefined),
+        onTrustWorkspace: vi.fn().mockResolvedValue(undefined),
+        onDecideApproval: vi.fn().mockResolvedValue(undefined),
+        onClose: vi.fn(),
+      };
+      const { rerender } = render(<ReviewPanel {...rpProps} job={readyJob} />);
+      expect(screen.getByTestId("review-apply-btn")).toBeInTheDocument();
+      const discardBtn = screen.getByTestId("review-discard-btn");
+      expect(discardBtn).toHaveTextContent("ทิ้งงานนี้");
+
+      fireEvent.click(discardBtn);
+      expect(onDiscardUnit).not.toHaveBeenCalled();
+
+      confirmSpy.mockReturnValue(true);
+      await act(async () => {
+        fireEvent.click(discardBtn);
+      });
+      expect(onDiscardUnit).toHaveBeenCalledWith("task-ready");
+
+      rerender(<ReviewPanel {...rpProps} job={previewJob} />);
+      expect(screen.queryByTestId("review-apply-btn")).not.toBeInTheDocument();
+      expect(screen.getByTestId("review-discard-btn")).toBeInTheDocument();
+
+      rerender(<ReviewPanel {...rpProps} job={succeededJob} />);
+      expect(screen.queryByTestId("review-discard-btn")).not.toBeInTheDocument();
+
+      rerender(<ReviewPanel {...rpProps} job={{ ...previewJob, status: "cancelled" }} />);
+      expect(screen.getByTestId("review-discarded-empty")).toHaveTextContent("งานนี้ถูกทิ้งแล้ว");
+      expect(screen.queryByTestId("diff-view")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("review-discard-btn")).not.toBeInTheDocument();
+      cleanup();
+
+      // App end-to-end discard flow hits POST /api/tasks/{id}/discard, closes ReviewPanel, and clears stale task-card UI.
+      let discarded = false;
+      const previewCardJob: TaskJob = {
+        ...readyJob,
+        id: "task-preview",
+        mode: "preview",
+        status: "preview_ready",
+        report: {
+          passed: true,
+          applied: false,
+          modified_files: ["main.go"],
+          diff: diffText,
+          summary: "Preview ready: governor keeps configured limits.",
+        },
+      };
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method || "GET";
+        if (url.endsWith("/api/status")) {
+          return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+        }
+        if (url.endsWith("/api/models")) {
+          return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+        }
+        if (url.endsWith("/api/agents")) {
+          return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+        }
+        if (url.endsWith("/api/sessions")) {
+          return new Response(JSON.stringify([{ id: "conv-1", updated_at: "2026-12-09T00:00:30Z", turn_count: 1, first_instruction: "Update main", last_instruction: "Update main", kind: "group" }]), { status: 200 });
+        }
+        if (url.startsWith("/api/sessions/conv-1")) {
+          return new Response(JSON.stringify({ id: "conv-1", turns: [{ index: 1, task_id: "task-preview", timestamp: "2026-12-09T00:00:30Z", instruction: "Update main", success: true, applied: false, summary: "Preview ready: governor keeps configured limits." }] }), { status: 200 });
+        }
+        if (url.endsWith("/api/approvals")) {
+          return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+        }
+        if (url.endsWith("/api/files")) {
+          return new Response(JSON.stringify({ files: [] }), { status: 200 });
+        }
+        if (url === "/api/tasks/task-preview/discard" && method === "POST") {
+          discarded = true;
+          return new Response(JSON.stringify({ ...previewCardJob, status: "cancelled", cancel_requested: true }), { status: 200 });
+        }
+        if (url === "/v1/tasks") {
+          return new Response(JSON.stringify([discarded ? { ...previewCardJob, status: "cancelled", cancel_requested: true } : previewCardJob]), { status: 200 });
+        }
+        if (url === "/v1/tasks/task-preview") {
+          return new Response(JSON.stringify(discarded ? { ...previewCardJob, status: "cancelled", cancel_requested: true } : previewCardJob), { status: 200 });
+        }
+        if (url.startsWith("/v1/tasks/task-preview/events")) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByTestId("sidebar-worktrees-row")).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId("sidebar-worktrees-row"));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("worktree-task-item"));
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("review-discard-btn")).toBeInTheDocument();
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("review-discard-btn"));
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId("review-panel")).not.toBeInTheDocument();
+      });
+      expect(
+        fetchMock.mock.calls.some(
+          ([u, init]) => String(u) === "/api/tasks/task-preview/discard" && (init as RequestInit | undefined)?.method === "POST"
+        )
+      ).toBe(true);
+
+      const discardedCard = document.querySelector('[data-testid="task-card"][data-task-id="task-preview"]') as HTMLElement;
+      expect(discardedCard).toBeInTheDocument();
+      const statusBadge = within(discardedCard).getByTestId("task-status");
+      expect(statusBadge).toHaveTextContent("ทิ้งแล้ว");
+      expect(statusBadge).toHaveAttribute("title", "cancelled");
+      expect(statusBadge).not.toHaveClass("text-emerald-600");
+      expect(discardedCard).not.toHaveTextContent("Verified");
+      expect(discardedCard).not.toHaveTextContent("Preview ready");
+      expect(discardedCard).not.toHaveTextContent("ไฟล์ที่แก้ใน worktree");
+      expect(discardedCard).not.toHaveTextContent("cancelled");
+      expect(within(discardedCard).queryByTestId("review-diff-btn")).not.toBeInTheDocument();
+      expect(within(discardedCard).queryByTestId("apply-task-btn")).not.toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      vi.unstubAllGlobals();
+      cleanup();
+    }
+  });
+
+  it("merges chat turns/tasks and MCP turns chronologically (oldest -> newest) in 'all' view and scrolls to newest item after sending", async () => {
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrollIntoViewSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    const onSendMessage = vi.fn().mockResolvedValue(undefined);
+
+    const mcpCalls: MCPCallLog[] = [
+      {
+        id: "mcp-new-call",
+        timestamp: "2026-12-12T10:10:00Z",
+        agent_id: "ceo",
+        agent_name: "CEO Orchestrator",
+        tool: "read_file",
+        status: "done",
+        success: true,
+        duration_ms: 10,
+        file_path: "src/newer_mcp.ts",
+      },
+      {
+        id: "mcp-old-call",
+        timestamp: "2026-12-12T10:00:00Z",
+        agent_id: "ceo",
+        agent_name: "CEO Orchestrator",
+        tool: "read_file",
+        status: "done",
+        success: true,
+        duration_ms: 8,
+        file_path: "src/older_mcp.ts",
+      },
+    ];
+
+    const turns = [
+      {
+        index: 1,
+        task_id: "task-mid",
+        timestamp: "2026-12-12T10:05:00Z",
+        instruction: "Middle chat question",
+        success: true,
+        applied: false,
+        summary: "Middle chat answer",
+      },
+    ];
+
+    const newestJob: TaskJob = {
+      id: "task-newest",
+      instruction: "/preview fix governor limit",
+      mode: "preview",
+      status: "patching",
+      created_at: "2026-12-12T10:15:00Z",
+      updated_at: "2026-12-12T10:15:00Z",
+    };
+
+    try {
+      render(
+        <AgentWorkspaceView
+          lang="th"
+          status={null}
+          activeSession={null}
+          turns={turns}
+          job={newestJob}
+          jobs={[newestJob]}
+          events={[]}
+          agents={[ceo]}
+          hiredAgents={[]}
+          leadAgent={ceo}
+          activeAgent={ceo}
+          runMode="preview"
+          isTeamMode={true}
+          onChangeRunMode={vi.fn()}
+          onToggleTeamMode={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onSendMessage={onSendMessage}
+          onCancelJob={vi.fn().mockResolvedValue(undefined)}
+          onApplyJob={vi.fn().mockResolvedValue(undefined)}
+          onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
+          onOpenFile={vi.fn()}
+          onOpenSection={vi.fn()}
+          onOpenInspector={vi.fn()}
+          mcpCalls={mcpCalls}
+          streamFilter="all"
+          onChangeStreamFilter={vi.fn()}
+        />
+      );
+
+      const streamNodes = Array.from(
+        document.querySelectorAll('[data-testid="mcp-grouped-turn"], [data-testid="conversation-turn"]')
+      );
+      expect(streamNodes).toHaveLength(4);
+      expect(streamNodes[0]).toHaveTextContent("src/older_mcp.ts");
+      expect(streamNodes[1]).toHaveTextContent("Middle chat question");
+      expect(streamNodes[2]).toHaveTextContent("src/newer_mcp.ts");
+      expect(streamNodes[3]).toHaveTextContent("/preview fix governor limit");
+
+      scrollIntoViewSpy.mockClear();
+      fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "Follow-up task" } });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("composer-send-btn"));
+      });
+      expect(onSendMessage).toHaveBeenCalledWith("Follow-up task");
+      await waitFor(() => {
+        expect(scrollIntoViewSpy).toHaveBeenCalled();
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      cleanup();
+    }
+  });
+
+  it("counts running, ready, and preview jobs separately in WorkspaceSidebar row summary", () => {
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+    const baseProps = {
+      lang: "th" as const,
+      section: "workspace" as const,
+      status: null,
+      projects: [],
+      leadAgent: ceo,
+      sessions: [],
+      activeSessionId: "",
+      onSelectSection: vi.fn(),
+      onSelectSession: vi.fn(),
+      onDeleteSession: vi.fn(),
+      onNewChat: vi.fn(),
+      onSwitchWorkspace: vi.fn().mockResolvedValue(undefined),
+      onOpenSettings: vi.fn(),
+    };
+    const previewJob: TaskJob = { id: "j-prev", instruction: "Preview", mode: "preview", status: "preview_ready" };
+    const ready1: TaskJob = { id: "j-r1", instruction: "Ready 1", mode: "execute", status: "ready_to_apply" };
+    const ready2: TaskJob = { id: "j-r2", instruction: "Ready 2", mode: "execute", status: "ready_to_apply" };
+    const runJob: TaskJob = { id: "j-run", instruction: "Running", mode: "execute", status: "patching" };
+
+    try {
+      const { rerender } = render(<WorkspaceSidebar {...baseProps} jobs={[previewJob]} />);
+      expect(screen.getByTestId("sidebar-worktrees-row")).toHaveTextContent("งานขนาน · 1 พรีวิว");
+      expect(screen.getByTestId("sidebar-worktrees-row")).not.toHaveTextContent("รอ apply");
+
+      rerender(<WorkspaceSidebar {...baseProps} jobs={[runJob, ready1, ready2, previewJob]} />);
+      expect(screen.getByTestId("sidebar-worktrees-row")).toHaveTextContent("งานขนาน · 1 กำลังทำ · 2 รอ apply · 1 พรีวิว");
+
+      rerender(<WorkspaceSidebar {...baseProps} lang="en" jobs={[previewJob]} />);
+      expect(screen.getByTestId("sidebar-worktrees-row")).toHaveTextContent("Parallel tasks · 1 preview");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("renders ReviewPanel only in workspace section and preserves its open state when navigating to agents/mcp and back", async () => {
+    const diffText = "--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n-old\n+new\n";
+    const readyJob = {
+      id: "task-sec",
+      session_id: "conv-1",
+      instruction: "Fix limits",
+      mode: "execute",
+      status: "ready_to_apply",
+      report: { passed: true, applied: false, modified_files: ["main.go"], diff: diffText, summary: "Done" },
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(JSON.stringify([{ id: "conv-1", updated_at: "2026-12-09T00:00:30Z", turn_count: 1, first_instruction: "Fix limits", last_instruction: "Fix limits", kind: "group" }]), { status: 200 });
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(JSON.stringify({ id: "conv-1", turns: [{ index: 1, task_id: "task-sec", timestamp: "2026-12-09T00:00:30Z", instruction: "Fix limits", success: true, applied: false, summary: "Done" }] }), { status: 200 });
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/terminal")) {
+        return new Response(JSON.stringify({ sessions: [], scripts: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/mcp")) {
+        return new Response(
+          JSON.stringify({
+            running: false,
+            port: 0,
+            configured_port: 18790,
+            tunnel_running: false,
+            cloudflared_installed: false,
+            require_auth: true,
+            token: "",
+            auto_start: false,
+            agents: [],
+            tools: [],
+            recent_calls: [],
+            threads: [],
+            current_threads: {},
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "/v1/tasks") {
+        return new Response(JSON.stringify([readyJob]), { status: 200 });
+      }
+      if (url === "/v1/tasks/task-sec") {
+        return new Response(JSON.stringify(readyJob), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/task-sec/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    localStorage.clear();
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByTestId("review-panel")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTestId("sidebar-manage-agents-btn"));
+      expect(screen.queryByTestId("review-panel")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("sidebar-mcp-nav-btn"));
+      expect(screen.queryByTestId("review-panel")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("app-title-home-btn"));
+      expect(screen.getByTestId("review-panel")).toBeInTheDocument();
+      expect(screen.getByTestId("diff-view")).toHaveTextContent("main.go");
+    } finally {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+      cleanup();
+    }
+  });
+
+  it("replaces raw task status strings in task cards with friendly Thai labels and keeps raw status in tooltips", () => {
+    const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+    const previewJob: TaskJob = {
+      id: "task-prev",
+      instruction: "Preview patch",
+      mode: "preview",
+      status: "preview_ready",
+      report: {
+        passed: false,
+        modified_files: ["a.go"],
+        checklist: [{ id: "c1", title: "Edit a.go", status: "done" }],
+      },
+    };
+    const failedJob: TaskJob = {
+      id: "task-fail",
+      instruction: "Failing patch",
+      mode: "execute",
+      status: "failed",
+      error: "build broken",
+    };
+
+    try {
+      const { rerender } = render(
+        <AgentWorkspaceView
+          lang="th"
+          status={{ workspace: "D:/repo" } as never}
+          activeSession={null}
+          turns={[{ index: 1, task_id: "task-prev", timestamp: "2026-12-12T10:00:00Z", instruction: "Preview patch", success: false, applied: false, summary: "Preview note" }]}
+          job={previewJob}
+          jobs={[previewJob]}
+          events={[{ seq: 1, task_id: "task-prev", stage: "patching", message: "Patching" }]}
+          agents={[ceo]}
+          hiredAgents={[]}
+          leadAgent={ceo}
+          activeAgent={ceo}
+          runMode="preview"
+          isTeamMode={true}
+          onChangeRunMode={vi.fn()}
+          onToggleTeamMode={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onSendMessage={vi.fn().mockResolvedValue(undefined)}
+          onCancelJob={vi.fn().mockResolvedValue(undefined)}
+          onApplyJob={vi.fn().mockResolvedValue(undefined)}
+          onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
+          onOpenFile={vi.fn()}
+          onOpenSection={vi.fn()}
+          onOpenInspector={vi.fn()}
+        />
+      );
+
+      const previewCard = screen.getByTestId("task-card");
+      expect(previewCard).not.toHaveTextContent("preview_ready");
+      expect(within(previewCard).getByTestId("task-status")).toHaveTextContent("พรีวิว");
+      expect(within(previewCard).getByTestId("task-status")).toHaveAttribute("title", "preview_ready");
+      expect(within(previewCard).getByTestId("task-trace-toggle")).toHaveTextContent("CEO Orchestrator · พรีวิว");
+      expect(within(previewCard).getByTestId("commit-badge-card")).toHaveTextContent("พรีวิว");
+      expect(within(within(previewCard).getByTestId("commit-badge-card")).getByTitle("preview_ready")).toBeInTheDocument();
+
+      rerender(
+        <AgentWorkspaceView
+          lang="th"
+          status={null}
+          activeSession={null}
+          turns={[{ index: 1, task_id: "task-fail", timestamp: "2026-12-12T10:01:00Z", instruction: "Failing patch", success: false, applied: false, summary: "" }]}
+          job={failedJob}
+          jobs={[failedJob]}
+          events={[]}
+          agents={[ceo]}
+          hiredAgents={[]}
+          leadAgent={ceo}
+          activeAgent={ceo}
+          runMode="execute"
+          isTeamMode={true}
+          onChangeRunMode={vi.fn()}
+          onToggleTeamMode={vi.fn()}
+          onSelectAgent={vi.fn()}
+          onSendMessage={vi.fn().mockResolvedValue(undefined)}
+          onCancelJob={vi.fn().mockResolvedValue(undefined)}
+          onApplyJob={vi.fn().mockResolvedValue(undefined)}
+          onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
+          onOpenFile={vi.fn()}
+          onOpenSection={vi.fn()}
+          onOpenInspector={vi.fn()}
+        />
+      );
+
+      const failCard = screen.getByTestId("task-card");
+      expect(failCard).not.toHaveTextContent("failed");
+      expect(within(failCard).getByTestId("task-status")).toHaveTextContent("ล้มเหลว");
+      expect(within(failCard).getByTestId("task-status")).toHaveAttribute("title", "failed");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("keeps review-apply-btn visible on a ready job after opening ReviewPanel from the task card, across refreshes, and while applying with pending approval", async () => {
+    const diffText = "--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n-old\n+new\n";
+    let jobVersion = 1;
+    let currentStatus: "ready_to_apply" | "applying" | "succeeded" = "ready_to_apply";
+    let applied = false;
+    let applyInFlight = false;
+    let resolveApply!: (res: Response) => void;
+
+    const buildJob = () => ({
+      id: "task-keep",
+      session_id: "conv-1",
+      instruction: "Patch main.go",
+      mode: "execute",
+      status: currentStatus,
+      updated_at: `2026-12-13T10:0${jobVersion}:00Z`,
+      report: {
+        passed: true,
+        applied,
+        summary: "Ready to apply changes.",
+        modified_files: ["main.go"],
+        diff: diffText,
+      },
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(JSON.stringify([{ id: "conv-1", updated_at: "2026-12-13T10:00:00Z", turn_count: 1, first_instruction: "Patch main.go", last_instruction: "Patch main.go", kind: "group" }]), { status: 200 });
+      }
+      if (url.startsWith("/api/sessions/conv-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-1",
+            turns: [{ index: 1, task_id: "task-keep", timestamp: "2026-12-13T10:00:00Z", instruction: "Patch main.go", success: true, applied, summary: "Ready to apply changes." }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(
+          JSON.stringify({
+            pending: applyInFlight
+              ? [{ id: "appr-keep", task_id: "task-keep", tool_name: "Apply", command: "apply task task-keep", description: "Apply main.go", status: "pending", created_at: "2026-12-13T10:02:00Z" }]
+              : [],
+            always_allowed: [],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals/appr-keep/decide")) {
+        applyInFlight = false;
+        applied = true;
+        currentStatus = "succeeded";
+        jobVersion += 1;
+        resolveApply(new Response(JSON.stringify(buildJob()), { status: 200 }));
+        return new Response(JSON.stringify({ id: "appr-keep", status: "approved_once" }), { status: 200 });
+      }
+      if (url.endsWith("/api/tasks/task-keep/apply")) {
+        applyInFlight = true;
+        currentStatus = "applying";
+        jobVersion += 1;
+        return new Promise<Response>((resolve) => {
+          resolveApply = resolve;
+        });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url === "/v1/tasks" || url === "/v1/tasks/task-keep") {
+        const j = buildJob();
+        return new Response(JSON.stringify(url === "/v1/tasks" ? [j] : j), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/task-keep/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    localStorage.setItem("apw_inspector_open", "false");
+    try {
+      render(<App />);
+      await waitFor(() => {
+        expect(screen.getByTestId("review-diff-btn")).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId("review-panel")).not.toBeInTheDocument();
+
+      // Open ReviewPanel from the task card.
+      fireEvent.click(screen.getByTestId("review-diff-btn"));
+      await waitFor(() => {
+        expect(screen.getByTestId("review-panel")).toBeInTheDocument();
+        expect(screen.getByTestId("review-apply-btn")).toBeEnabled();
+      });
+
+      // Trigger a job refresh while still ready_to_apply -> ReviewPanel stays open and review-apply-btn remains visible.
+      jobVersion += 1;
+      await act(async () => {
+        fireEvent.keyDown(window, { key: "r", ctrlKey: true });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("review-panel")).toBeInTheDocument();
+        expect(screen.getByTestId("review-apply-btn")).toBeEnabled();
+      });
+
+      // Start apply -> status becomes "applying" and pending approval polls; review-apply-btn stays visible & disabled.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("review-apply-btn"));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(screen.getByTestId("review-panel")).toBeInTheDocument();
+      expect(screen.getByTestId("approval-card")).toBeInTheDocument();
+      expect(screen.getByTestId("review-apply-btn")).toBeDisabled();
+
+      // Refresh while applying -> still visible and disabled until succeeded/applied.
+      await act(async () => {
+        fireEvent.keyDown(window, { key: "r", ctrlKey: true });
+      });
+      expect(screen.getByTestId("review-panel")).toBeInTheDocument();
+      expect(screen.getByTestId("review-apply-btn")).toBeDisabled();
+
+      // Approve -> settles to succeeded/applied, hiding review-apply-btn.
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("approve-once-btn"));
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("task-status")).toHaveTextContent("Applied");
+        expect(screen.queryByTestId("review-apply-btn")).not.toBeInTheDocument();
+      });
+    } finally {
+      vi.useRealTimers();
+      localStorage.clear();
+      vi.unstubAllGlobals();
+      cleanup();
+    }
+  });
 });

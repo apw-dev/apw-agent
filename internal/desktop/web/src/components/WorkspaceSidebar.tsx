@@ -15,12 +15,14 @@ import {
   Users,
 } from 'lucide-react';
 import { cn } from '../framework/primitives';
-import { isPreviewStatus, isReadyStatus, type AgentProfile, type MCPThread, type SessionSummary, type StatusPayload, type TaskJob } from '../lib/api';
+import { friendlyTaskStatus, isDiscardableStatus, isPreviewStatus, isReadyStatus, type AgentProfile, type ApiResult, type MCPThread, type SessionSummary, type StatusPayload, type TaskJob } from '../lib/api';
 import { RUNNING_TASK_STATUSES } from '../lib/agentActivity';
 import { chooseWorkspace, type ProjectFolderView } from '../lib/shell';
 import { formatRelativeShort } from '../lib/time';
 import type { LangMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function WorkspaceSidebar({
   lang,
@@ -43,6 +45,8 @@ export function WorkspaceSidebar({
   jobs = [],
   activeJobId,
   onSelectJob,
+  onDiscardJob,
+  discardingJobId,
 }: {
   lang: LangMode;
   section: WorkspaceSection;
@@ -64,6 +68,8 @@ export function WorkspaceSidebar({
   jobs?: TaskJob[];
   activeJobId?: string;
   onSelectJob?: (job: TaskJob) => void;
+  onDiscardJob?: (id: string) => Promise<ApiResult<TaskJob> | boolean | void>;
+  discardingJobId?: string | null;
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
   const [filter, setFilter] = React.useState('');
@@ -72,20 +78,22 @@ export function WorkspaceSidebar({
   const [worktreesMenuOpen, setWorktreesMenuOpen] = React.useState(false);
   const worktreesMenuRef = React.useRef<HTMLDivElement | null>(null);
 
-  const { activeJobs, finishedJobs, runningCount, readyCount } = React.useMemo(() => {
+  const { activeJobs, finishedJobs, runningCount, readyCount, previewCount } = React.useMemo(() => {
     const active: TaskJob[] = [];
     const finished: TaskJob[] = [];
     let running = 0;
     let ready = 0;
+    let preview = 0;
     for (const j of jobs) {
       const st = (j.status || '').trim().toLowerCase();
-      const isRunning = RUNNING_TASK_STATUSES.includes(st);
-      const isReady = isReadyStatus(st) || isPreviewStatus(st);
-      if (isRunning) {
+      if (RUNNING_TASK_STATUSES.includes(st)) {
         running += 1;
         active.push(j);
-      } else if (isReady) {
+      } else if (isReadyStatus(st)) {
         ready += 1;
+        active.push(j);
+      } else if (isPreviewStatus(st)) {
+        preview += 1;
         active.push(j);
       } else {
         finished.push(j);
@@ -96,11 +104,25 @@ export function WorkspaceSidebar({
       finishedJobs: finished,
       runningCount: running,
       readyCount: ready,
+      previewCount: preview,
     };
   }, [jobs]);
 
   const [threadsExpanded, setThreadsExpanded] = React.useState(true);
   const [showAllWorktrees, setShowAllWorktrees] = React.useState(false);
+  const [cleaningOld, setCleaningOld] = React.useState(false);
+  const [cleanupResult, setCleanupResult] = React.useState('');
+
+  const oldDiscardableJobs = React.useMemo(() => {
+    const cutoff = Date.now() - SEVEN_DAYS_MS;
+    return jobs.filter((j) => {
+      if (!isDiscardableStatus(j.status) || j.report?.applied) return false;
+      const raw = j.updated_at || j.created_at;
+      if (!raw) return false;
+      const ts = Date.parse(raw);
+      return Number.isFinite(ts) && ts < cutoff;
+    });
+  }, [jobs]);
 
   React.useEffect(() => {
     if (!projectMenuOpen) return;
@@ -133,6 +155,7 @@ export function WorkspaceSidebar({
   React.useEffect(() => {
     if (!worktreesMenuOpen) {
       setShowAllWorktrees(false);
+      setCleanupResult('');
       return;
     }
     const handleOutside = (e: MouseEvent) => {
@@ -154,10 +177,65 @@ export function WorkspaceSidebar({
   }, [worktreesMenuOpen]);
 
   React.useEffect(() => {
-    if (activeJobs.length === 0) {
+    if (activeJobs.length === 0 && !cleanupResult && !cleaningOld) {
       setWorktreesMenuOpen(false);
     }
-  }, [activeJobs.length]);
+  }, [activeJobs.length, cleanupResult, cleaningOld]);
+
+  const handleDiscardRow = async (j: TaskJob) => {
+    if (cleaningOld || discardingJobId === j.id) return;
+    const title = j.instruction || j.id;
+    const confirmed = window.confirm(
+      tr(
+        `Discard "${title}"? Its changes will be deleted.`,
+        `ทิ้งงาน "${title}"? การแก้ไขในงานนี้จะถูกลบ`
+      )
+    );
+    if (!confirmed) return;
+    setCleanupResult('');
+    await onDiscardJob?.(j.id);
+  };
+
+  const handleCleanupOld = async () => {
+    if (cleaningOld || oldDiscardableJobs.length === 0) return;
+    const count = oldDiscardableJobs.length;
+    const confirmed = window.confirm(
+      tr(
+        `Discard ${count} task(s) older than 7 days? Their changes will be deleted.`,
+        `ทิ้งงานที่ค้างเกิน 7 วัน จำนวน ${count} งาน? การแก้ไขในงานเหล่านี้จะถูกลบ`
+      )
+    );
+    if (!confirmed) return;
+    setCleaningOld(true);
+    setCleanupResult('');
+    let discarded = 0;
+    let failed = 0;
+    for (const j of oldDiscardableJobs) {
+      try {
+        const res = await onDiscardJob?.(j.id);
+        const failedRes =
+          res === false || (res && typeof res === 'object' && 'ok' in res && !res.ok);
+        if (failedRes) {
+          failed += 1;
+        } else {
+          discarded += 1;
+        }
+      } catch {
+        failed += 1;
+      }
+    }
+    setCleaningOld(false);
+    if (failed > 0) {
+      setCleanupResult(
+        tr(
+          `Discarded ${discarded} task(s), ${failed} failed`,
+          `ทิ้งแล้ว ${discarded} งาน (ไม่สำเร็จ ${failed} งาน)`
+        )
+      );
+    } else {
+      setCleanupResult(tr(`Discarded ${discarded} task(s)`, `ทิ้งแล้ว ${discarded} งาน`));
+    }
+  };
 
   const MAX_WORKTREES = 10;
   const visibleWorktrees = showAllWorktrees
@@ -207,15 +285,26 @@ export function WorkspaceSidebar({
   }, [filteredSessions, filteredMcpThreads]);
 
   const wsName = (status?.workspace || 'workspace').split(/[/\\]/).filter(Boolean).pop() || 'APW Workspace';
-  const worktreesSummaryText =
-    runningCount > 0 && readyCount > 0
-      ? tr(
-          `Parallel tasks · ${runningCount} running, ${readyCount} ready`,
-          `งานขนาน · ${runningCount} กำลังทำ · ${readyCount} รอ apply`
-        )
-      : runningCount > 0
-        ? tr(`Parallel tasks · ${runningCount} running`, `งานขนาน · ${runningCount} กำลังทำ`)
-        : tr(`Parallel tasks · ${readyCount} ready to apply`, `งานขนาน · ${readyCount} รอ apply`);
+  const worktreesSummaryText = React.useMemo(() => {
+    if (lang === 'th') {
+      const parts: string[] = [];
+      if (runningCount > 0) parts.push(`${runningCount} กำลังทำ`);
+      if (readyCount > 0) parts.push(`${readyCount} รอ apply`);
+      if (previewCount > 0) parts.push(`${previewCount} พรีวิว`);
+      return parts.length > 0 ? `งานขนาน · ${parts.join(' · ')}` : 'งานขนาน';
+    }
+    const enParts: string[] = [];
+    if (runningCount > 0) enParts.push(`${runningCount} running`);
+    if (readyCount > 0) {
+      enParts.push(
+        runningCount === 0 && previewCount === 0
+          ? `${readyCount} ready to apply`
+          : `${readyCount} ready`
+      );
+    }
+    if (previewCount > 0) enParts.push(`${previewCount} preview`);
+    return enParts.length > 0 ? `Parallel tasks · ${enParts.join(', ')}` : 'Parallel tasks';
+  }, [lang, runningCount, readyCount, previewCount]);
 
   return (
     <aside
@@ -377,7 +466,7 @@ export function WorkspaceSidebar({
           <span className="truncate">{tr('Traffic', 'ทราฟฟิก')}</span>
         </button>
 
-        {activeJobs.length > 0 && (
+        {(activeJobs.length > 0 || (worktreesMenuOpen && (Boolean(cleanupResult) || cleaningOld))) && (
           <div ref={worktreesMenuRef} className="relative">
             <button
               type="button"
@@ -407,53 +496,103 @@ export function WorkspaceSidebar({
               <div
                 data-testid="parallel-worktree-tasks"
                 role="menu"
-                className="absolute left-0 right-0 top-full z-30 mt-1 overflow-hidden rounded-xl border border-zinc-200 bg-white p-1 shadow-lg dark:border-zinc-800 dark:bg-[#141419]"
+                className="absolute left-0 top-full z-30 mt-1 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-[#141419]"
               >
-                <div className="max-h-64 space-y-0.5 overflow-y-auto">
+                <div className="border-b border-zinc-200/80 px-2 py-1.5 dark:border-zinc-800/80">
+                  <div className="text-[12px] font-semibold text-zinc-900 dark:text-zinc-100">
+                    {tr('Parallel tasks', 'งานขนาน')}
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                    {tr(
+                      'Changes the team made in a separate copy. Review the diff, then Apply to bring them into your project.',
+                      'งานที่ทีมแก้ในสำเนาแยก ตรวจ diff แล้วกด Apply เพื่อเอาเข้าโปรเจกต์'
+                    )}
+                  </p>
+                </div>
+                <div className="mt-1 max-h-64 space-y-0.5 overflow-y-auto">
                   {visibleWorktrees.map((j) => {
                     const st = (j.status || '').trim().toLowerCase();
                     const running = RUNNING_TASK_STATUSES.includes(st);
                     const selected = j.id === activeJobId;
+                    const canDiscard = isDiscardableStatus(j.status) && !j.report?.applied;
+                    const statusLabel = friendlyTaskStatus(j.status, lang);
+                    const ageLabel = formatRelativeShort(j.updated_at || j.created_at);
+                    const title = j.instruction || j.id;
                     return (
-                      <button
-                        key={j.id}
-                        type="button"
-                        role="menuitem"
-                        data-testid="worktree-task-item"
-                        onClick={() => {
-                          setWorktreesMenuOpen(false);
-                          onSelectJob?.(j);
-                        }}
-                        className={cn(
-                          'flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors',
-                          selected
-                            ? 'bg-sky-500/12 text-sky-600 dark:text-sky-300'
-                            : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/70'
-                        )}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          {running ? (
-                            <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" />
-                          ) : (
-                            <span
-                              className={cn(
-                                'size-2 shrink-0 rounded-full',
-                                isReadyStatus(st) || st === 'succeeded'
-                                  ? 'bg-emerald-400'
-                                  : isPreviewStatus(st)
-                                    ? 'bg-amber-400'
-                                    : 'bg-rose-400'
-                              )}
-                            />
+                      <div key={j.id} className="group flex items-center gap-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="worktree-task-item"
+                          onClick={() => {
+                            setWorktreesMenuOpen(false);
+                            onSelectJob?.(j);
+                          }}
+                          className={cn(
+                            'flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors',
+                            selected
+                              ? 'bg-sky-500/12 text-sky-600 dark:text-sky-300'
+                              : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/70'
                           )}
-                          <span className="truncate font-medium">
-                            {j.instruction || j.id}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            {running ? (
+                              <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" />
+                            ) : (
+                              <span
+                                className={cn(
+                                  'size-2 shrink-0 rounded-full',
+                                  isReadyStatus(st) || st === 'succeeded'
+                                    ? 'bg-emerald-400'
+                                    : isPreviewStatus(st)
+                                      ? 'bg-amber-400'
+                                      : 'bg-rose-400'
+                                )}
+                              />
+                            )}
+                            <span className="truncate font-medium">
+                              {title}
+                            </span>
+                          </div>
+                          <span className="flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+                            <span title={j.status}>{statusLabel}</span>
+                            {ageLabel && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{ageLabel}</span>
+                              </>
+                            )}
                           </span>
-                        </div>
-                        <span className="shrink-0 text-[11px] text-zinc-400 dark:text-zinc-500">
-                          {j.status}
-                        </span>
-                      </button>
+                        </button>
+                        {canDiscard && (
+                          <button
+                            type="button"
+                            data-testid="worktree-discard-btn"
+                            disabled={discardingJobId === j.id || cleaningOld}
+                            aria-label={tr(`Discard ${title}`, `ทิ้งงาน ${title}`)}
+                            title={tr('Discard', 'ทิ้ง')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDiscardRow(j);
+                            }}
+                            className={cn(
+                              'shrink-0 rounded-md px-1.5 py-1 text-[11px] font-medium text-zinc-500 transition-opacity hover:bg-rose-500/10 hover:text-rose-600 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 disabled:opacity-40 dark:text-zinc-400 dark:hover:text-rose-400',
+                              discardingJobId === j.id
+                                ? 'opacity-100'
+                                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100'
+                            )}
+                          >
+                            {discardingJobId === j.id ? (
+                              <Loader2 className="size-3 animate-spin" />
+                            ) : (
+                              <span className="inline-flex items-center gap-1">
+                                <Trash2 className="size-3" />
+                                <span>{tr('Discard', 'ทิ้ง')}</span>
+                              </span>
+                            )}
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                   {!showAllWorktrees && finishedJobs.length > 0 && (
@@ -467,6 +606,43 @@ export function WorkspaceSidebar({
                     </button>
                   )}
                 </div>
+                {(oldDiscardableJobs.length > 0 || cleanupResult) && (
+                  <>
+                    <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+                    {oldDiscardableJobs.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="worktrees-cleanup-old-btn"
+                        role="menuitem"
+                        disabled={cleaningOld}
+                        onClick={() => void handleCleanupOld()}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-amber-600 hover:bg-amber-500/10 disabled:opacity-50 dark:text-amber-400"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          {cleaningOld ? (
+                            <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                          ) : (
+                            <Trash2 className="size-3.5 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {tr('Clean up tasks older than 7 days', 'ล้างงานที่ค้างเกิน 7 วัน')}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[11px] tabular-nums opacity-80">
+                          {oldDiscardableJobs.length}
+                        </span>
+                      </button>
+                    )}
+                    {cleanupResult && (
+                      <div
+                        data-testid="worktrees-cleanup-result"
+                        className="px-2 py-1 text-[11px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400"
+                      >
+                        {cleanupResult}
+                      </div>
+                    )}
+                  </>
+                )}
                 <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
                 <button
                   type="button"

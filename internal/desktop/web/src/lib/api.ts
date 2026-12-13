@@ -654,6 +654,7 @@ export interface MCPCommitSnapshot {
   branch?: string;
   hash?: string;
   subject?: string;
+  subjectTitle?: string;
   dirty?: boolean;
 }
 
@@ -878,10 +879,59 @@ export async function deleteAgentTemplate(id: string): Promise<ApiResult<AgentTe
   });
 }
 
+export async function discardTask(id: string): Promise<ApiResult<TaskJob>> {
+  return postAPI<TaskJob>(`/api/tasks/${encodeURIComponent(id)}/discard`, {});
+}
+
 export function isReadyStatus(status?: string): boolean {
   return status === "ready_to_apply" || status === "ready";
 }
 
 export function isPreviewStatus(status?: string): boolean {
   return status === "preview_ready" || status === "preview";
+}
+
+const RUNNING_STATUSES = new Set([
+  "queued",
+  "analyzing",
+  "planning",
+  "patching",
+  "verifying",
+  "applying",
+  "running",
+  "in_progress",
+]);
+
+export function isRunningStatus(status?: string): boolean {
+  return RUNNING_STATUSES.has((status || "").trim().toLowerCase());
+}
+
+export function isCancelledStatus(status?: string): boolean {
+  const st = (status || "").trim().toLowerCase();
+  return st === "cancelled" || st === "canceled";
+}
+
+export function friendlyTaskStatus(status: string | undefined, lang: "en" | "th"): string {
+  const tr = (en: string, th: string) => (lang === "th" ? th : en);
+  const st = (status || "").trim().toLowerCase();
+  if (isReadyStatus(st)) return tr("Ready to apply", "รอ apply");
+  if (isPreviewStatus(st)) return tr("Preview", "พรีวิว");
+  if (isRunningStatus(st)) return tr("Running", "กำลังทำ");
+  if (st === "failed" || st === "interrupted" || st === "error") return tr("Failed", "ล้มเหลว");
+  if (isCancelledStatus(st)) return tr("Cancelled", "ยกเลิก");
+  if (st === "succeeded" || st === "applied" || st === "done" || st === "completed") return tr("Succeeded", "สำเร็จ");
+  if (st === "provider_unavailable") return tr("Unavailable", "เชื่อมต่อไม่ได้");
+  return status || "";
+}
+
+export function isDiscardableStatus(status?: string): boolean {
+  const st = (status || "").trim().toLowerCase();
+  return (
+    st === "ready_to_apply" ||
+    st === "ready" ||
+    st === "preview_ready" ||
+    st === "preview" ||
+    st === "failed" ||
+    st === "interrupted"
+  );
 }

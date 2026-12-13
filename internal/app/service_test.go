@@ -518,3 +518,131 @@ func TestOrchestratorAgenticEndToEnd(t *testing.T) {
 		t.Fatalf("expected main.go to contain hello, got:\n%s", actual)
 	}
 }
+
+func TestCancelReadyTaskCleansUpWorktree(t *testing.T) {
+	cfg := appConfig(t)
+	cfg.Policy.Trusted = true
+	cfg.WorktreeRoot = t.TempDir()
+	cfg.Orchestrator.Mode = executor.OrchestratorTriad
+	if err := os.WriteFile(filepath.Join(cfg.Workspace, "go.mod"), []byte("module example.com/app\n\ngo 1.24\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init"}, {"config", "user.name", "Test"}, {"config", "user.email", "test@example.com"}, {"config", "commit.gpgsign", "false"}, {"config", "core.autocrlf", "false"}, {"add", "."}, {"commit", "-m", "fixture"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = cfg.Workspace
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git: %s %v", out, err)
+		}
+	}
+	factory := func(cfg *config.Config) (*executor.Executor, func(), error) {
+		plan := architect.ExecutionPlan{Objective: "Greet returns hello", AcceptanceCriteria: []string{"Greet returns hello"}, Checks: []architect.AcceptanceCheck{{Criterion: "Greet returns hello", Kind: "contains", File: "main.go", Value: `return "hello"`}}, Subtasks: []architect.Subtask{{ID: "patch", Action: architect.ActionPatch, TargetFile: "main.go", Instruction: "return hello"}}}
+		data, _ := json.Marshal(plan)
+		p := mock.New(string(data), `{"old_content":"return \"hi\"","new_content":"return \"hello\""}`)
+		return executor.New(cfg.Workspace, p, p, "test", "test", 1), func() {}, nil
+	}
+	s, err := Open(context.Background(), cfg, factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	job, err := s.Submit(context.Background(), "local", Request{RequestID: "cancel-cleanup", Instruction: "return hello", Mode: core.ModeExecute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job = awaitStatus(t, s, job.ID, "local", core.StatusReady)
+	cp, err := executor.CheckpointForTask(cfg.Workspace, job.ID)
+	if err != nil {
+		t.Fatalf("expected checkpoint before cancel: %v", err)
+	}
+	if cp.WorktreePath == "" {
+		t.Fatal("expected non-empty worktree path")
+	}
+	if _, err := os.Stat(cp.WorktreePath); err != nil {
+		t.Fatalf("expected worktree directory on disk before cancel: %v", err)
+	}
+
+	if err := s.Cancel(context.Background(), job.ID, "local"); err != nil {
+		t.Fatalf("Cancel failed: %v", err)
+	}
+	got, err := s.Get(context.Background(), job.ID, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != core.StatusCancelled {
+		t.Fatalf("Status = %q, want %q", got.Status, core.StatusCancelled)
+	}
+	if _, err := os.Stat(cp.WorktreePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected worktree directory to be removed after cancel, got err=%v", err)
+	}
+	branchesOut, err := exec.Command("git", "-C", cfg.Workspace, "branch", "--list", "apw/*").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git branch --list failed: %s %v", branchesOut, err)
+	}
+	if strings.TrimSpace(string(branchesOut)) != "" {
+		t.Fatalf("expected apw branch to be deleted, got: %s", branchesOut)
+	}
+	listOut, err := exec.Command("git", "-C", cfg.Workspace, "worktree", "list", "--porcelain").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git worktree list failed: %s %v", listOut, err)
+	}
+	if strings.Contains(string(listOut), filepath.Base(cp.WorktreePath)) {
+		t.Fatalf("expected worktree to be unregistered, got:\n%s", listOut)
+	}
+}
+
+func TestCancelWorktreeCleanupBestEffort(t *testing.T) {
+	for _, st := range []core.TaskStatus{core.StatusReady, core.StatusPreview, core.StatusFailed, core.StatusInterrupted} {
+		t.Run(string(st), func(t *testing.T) {
+			cfg := appConfig(t)
+			if err := os.MkdirAll(filepath.Join(cfg.Workspace, ".apw"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			db, err := store.Open(filepath.Join(cfg.Workspace, ".apw", "tasks.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+
+			var cleaned []string
+			s := &Service{
+				Config: cfg,
+				Store:  db,
+				cleanupWorktreeFn: func(_ context.Context, id string) error {
+					cleaned = append(cleaned, id)
+					return errors.New("simulated git failure")
+				},
+			}
+
+			taskID := "task-" + string(st)
+			if _, _, err := db.CreateJob(context.Background(), store.Job{
+				Task: core.Task{
+					ID:          taskID,
+					Workspace:   cfg.Workspace,
+					Instruction: "test discard cleanup",
+					Mode:        string(core.ModeExecute),
+				},
+				Owner:     "local",
+				RequestID: "req-" + string(st),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetJob(context.Background(), taskID, st, nil, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Cancel(context.Background(), taskID, "local"); err != nil {
+				t.Fatalf("Cancel should not fail when cleanup fails: %v", err)
+			}
+			got, err := s.Get(context.Background(), taskID, "local")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != core.StatusCancelled {
+				t.Fatalf("Status = %q, want %q", got.Status, core.StatusCancelled)
+			}
+			if len(cleaned) != 1 || cleaned[0] != taskID {
+				t.Fatalf("cleaned = %v, want [%s]", cleaned, taskID)
+			}
+		})
+	}
+}

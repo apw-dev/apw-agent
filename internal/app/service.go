@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/apiwat/apw-agent/internal/session"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,26 +49,27 @@ type Factory func(*config.Config) (*executor.Executor, func(), error)
 const defaultMaxParallelTasks = 3
 
 type Service struct {
-	Config           *config.Config
-	ConfigPath       string
-	Store            *store.Store
-	MaxParallelTasks int
-	ctx              context.Context
-	cancel           context.CancelFunc
-	lease            *workspace.Lock
-	factory          Factory
-	wake             chan struct{}
-	wg               sync.WaitGroup
-	mu               sync.Mutex
-	activeCancels    map[string]context.CancelFunc
-	steers           map[string][]string
-	applyMu          sync.Mutex
-	sessionMu        sync.Mutex
-	failure          error
-	cfgMu            sync.Mutex
-	cfgCache         *config.Config
-	cfgMod           time.Time
-	cfgSize      int64
+	Config            *config.Config
+	ConfigPath        string
+	Store             *store.Store
+	MaxParallelTasks  int
+	ctx               context.Context
+	cancel            context.CancelFunc
+	lease             *workspace.Lock
+	factory           Factory
+	wake              chan struct{}
+	wg                sync.WaitGroup
+	mu                sync.Mutex
+	activeCancels     map[string]context.CancelFunc
+	steers            map[string][]string
+	applyMu           sync.Mutex
+	sessionMu         sync.Mutex
+	failure           error
+	cfgMu             sync.Mutex
+	cfgCache          *config.Config
+	cfgMod            time.Time
+	cfgSize           int64
+	cleanupWorktreeFn func(context.Context, string) error
 }
 
 // configurePlanning applies apw.json research and planning settings to an executor.
@@ -265,7 +267,11 @@ func (s *Service) Cancel(ctx context.Context, id, owner string) error {
 	}
 	switch job.Status {
 	case core.StatusReady, core.StatusPreview, core.StatusFailed, core.StatusInterrupted:
-		return s.Store.SetJob(ctx, id, core.StatusCancelled, nil, "cancelled by owner")
+		if err := s.Store.SetJob(ctx, id, core.StatusCancelled, nil, "cancelled by owner"); err != nil {
+			return err
+		}
+		s.cleanupTaskWorktree(ctx, id)
+		return nil
 	}
 	s.mu.Lock()
 	if cancelFn, ok := s.activeCancels[id]; ok && cancelFn != nil {
@@ -369,6 +375,79 @@ func (s *Service) Apply(ctx context.Context, id, owner string) (*store.Job, erro
 		s.signal()
 	}
 	return j, err
+}
+
+func (s *Service) cleanupTaskWorktree(ctx context.Context, id string) {
+	if s.cleanupWorktreeFn != nil {
+		if err := s.cleanupWorktreeFn(ctx, id); err != nil {
+			log.Printf("app: cancel worktree cleanup for %s: %v", id, err)
+		}
+		return
+	}
+	cfg, err := s.taskConfig()
+	if err != nil || cfg == nil {
+		cfg = s.Config
+	}
+	if cfg == nil || cfg.Workspace == "" {
+		return
+	}
+	cp, err := executor.CheckpointForTask(cfg.Workspace, id)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) && !strings.Contains(err.Error(), "no checkpoint for this task") {
+			log.Printf("app: cancel checkpoint lookup for %s: %v", id, err)
+		}
+		return
+	}
+	if cp == nil || cp.WorktreePath == "" {
+		return
+	}
+	abs, err := filepath.Abs(cfg.Workspace)
+	if err != nil {
+		log.Printf("app: cancel workspace path for %s: %v", id, err)
+		return
+	}
+	if _, _, err := surgeon.LocateWorktree(abs, cfg.WorktreeRoot, cp.WorktreePath); err != nil {
+		log.Printf("app: cancel locate worktree for %s: %v", id, err)
+		return
+	}
+	if _, err := os.Stat(cp.WorktreePath); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	wt, err := surgeon.LoadWorktree(cp.WorktreePath)
+	if err != nil {
+		log.Printf("app: cancel load worktree for %s: %v", id, err)
+		return
+	}
+	if wt.TaskID != "" && wt.TaskID != id {
+		log.Printf("app: cancel worktree task mismatch for %s (%s)", id, wt.TaskID)
+		return
+	}
+	if wt.Workspace != "" {
+		recorded, e1 := os.Stat(wt.Workspace)
+		current, e2 := os.Stat(abs)
+		if e1 != nil || e2 != nil || !os.SameFile(recorded, current) {
+			log.Printf("app: cancel worktree workspace mismatch for %s", id)
+			return
+		}
+	}
+	if wt.Branch != "" && !strings.HasPrefix(wt.Branch, "apw/") {
+		log.Printf("app: cancel worktree unexpected branch %q for %s", wt.Branch, id)
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := wt.Cleanup(cleanCtx); err != nil {
+		log.Printf("app: cancel remove worktree for %s: %v", id, err)
+		return
+	}
+	if cp.PlanID != "" {
+		if _, err := executor.RemoveCheckpointFiles(abs, cp.PlanID); err != nil {
+			log.Printf("app: cancel remove checkpoint for %s: %v", id, err)
+		}
+	}
 }
 
 func (s *Service) worker() {

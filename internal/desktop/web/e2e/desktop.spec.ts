@@ -108,12 +108,14 @@ test("Desktop React UI completion gate: load -> new conversation -> review -> pr
     (res) => new URL(res.url()).pathname === `/v1/tasks/${execTaskId}` && res.status() === 200
   );
 
-  // While a job is active, the compact worktrees row appears in the sidebar and opens its popover.
+  // While a job is active, the compact worktrees row reflects exact friendly status counts and opens its popover.
   const worktreesRow = page.getByTestId("sidebar-worktrees-row");
   await expect(worktreesRow).toBeVisible();
+  await expect(worktreesRow).toHaveText(/1 กำลังทำ · 1 พรีวิว|1 running, 1 preview/);
   await worktreesRow.click();
   const worktreesPopover = page.getByTestId("parallel-worktree-tasks");
   await expect(worktreesPopover).toBeVisible();
+  await expect(worktreesPopover).toContainText(/Parallel tasks|งานขนาน/);
   await expect(worktreesPopover.getByTestId("worktree-task-item").first()).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(worktreesPopover).toHaveCount(0);
@@ -173,6 +175,44 @@ test("Desktop React UI completion gate: load -> new conversation -> review -> pr
     page.locator(`[data-testid="task-card"][data-task-id="${execTaskId}"]`).getByTestId("task-status")
   ).toHaveText("Applied");
   await expect(page.getByTestId("diff-view")).toContainText("defaultLimit");
+  await expect(worktreesRow).toHaveText(/1 พรีวิว|1 preview/);
+
+  // ReviewPanel renders only in workspace section while keeping its open preference across navigation.
+  await page.getByTestId("sidebar-manage-agents-btn").click();
+  await expect(page.getByTestId("review-panel")).toHaveCount(0);
+  await page.getByTestId("sidebar-mcp-nav-btn").click();
+  await expect(page.getByTestId("review-panel")).toHaveCount(0);
+  await page.getByTestId("app-title-home-btn").click();
+  await expect(page.getByTestId("review-panel")).toBeVisible();
+
+  // Selecting the unapplied preview job from the worktrees popover opens ReviewPanel without overwriting apw_inspector_open,
+  // and discarding it via ReviewPanel closes ReviewPanel and clears stale Verified/Diff UI on the task card.
+  await page.getByTestId("inspector-close-btn").click();
+  await expect(page.getByTestId("review-panel")).toHaveCount(0);
+  await worktreesRow.click();
+  await expect(worktreesPopover).toBeVisible();
+  await worktreesPopover.getByTestId("worktree-task-item").filter({ hasText: "เตรียมแก้ limit ของ governor" }).click();
+  await expect(worktreesPopover).toHaveCount(0);
+  await expect(page.getByTestId("review-panel")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("apw_inspector_open"))).toBe("false");
+
+  const discardBtn = page.getByTestId("review-discard-btn");
+  await expect(discardBtn).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  const discardResPromise = page.waitForResponse(
+    (res) => new URL(res.url()).pathname === "/api/tasks/task-2/discard" && res.request().method() === "POST"
+  );
+  await discardBtn.click();
+  expect((await discardResPromise).status()).toBe(200);
+  await expect(page.getByTestId("review-panel")).toHaveCount(0);
+  await expect(worktreesRow).toHaveCount(0);
+
+  await expect(task2Card.getByTestId("task-status")).toHaveText(/ทิ้งแล้ว|Discarded/);
+  await expect(task2Card.getByTestId("task-status")).toHaveAttribute("title", "cancelled");
+  await expect(task2Card).not.toContainText("Verified");
+  await expect(task2Card).not.toContainText("Preview ready");
+  await expect(task2Card).not.toContainText("cancelled");
+  await expect(task2Card.getByTestId("review-diff-btn")).toHaveCount(0);
 
   // Delete the conversation from the sidebar.
   const sessionItem = page.getByTestId("session-item").first();
