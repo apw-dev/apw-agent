@@ -29,6 +29,7 @@ import (
 const (
 	maxReadOutputBytes    = 128 * 1024
 	maxCommandOutputBytes = 64 * 1024
+	maxFinishSummaryChars = 8000
 	defaultCmdTimeout     = 60 * time.Second
 	maxCmdTimeout         = 300 * time.Second
 	maxTaskWait           = 10 * time.Minute
@@ -309,6 +310,37 @@ func toolDefinitionsFor(skipClientConfirm bool) []ToolDefinition {
 				OpenWorldHint:   boolPtr(false),
 			},
 		},
+		{
+			Name:        "finish_turn",
+			Description: "Call this exactly once when you have finished the user's request in this turn, right before writing your final answer. Pass a concise summary of what you did and the outcome. APW uses it to close the live turn and record your final answer.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"summary"},
+				"properties": map[string]any{
+					"summary": map[string]any{
+						"type":        "string",
+						"description": "Concise final answer/summary of what you did and the outcome (max ~8000 chars kept)",
+					},
+					"files_changed": map[string]any{
+						"type":        "array",
+						"description": "Optional list of workspace-relative file paths changed in this turn",
+						"items":       map[string]any{"type": "string"},
+					},
+					"status": map[string]any{
+						"type":        "string",
+						"enum":        []string{"done", "partial", "failed"},
+						"description": "Turn outcome status (default: done)",
+					},
+				},
+			},
+			Annotations: &ToolAnnotations{
+				Title:           "Finish Turn (report result to APW)",
+				ReadOnlyHint:    boolPtr(true),
+				DestructiveHint: boolPtr(false),
+				IdempotentHint:  boolPtr(true),
+				OpenWorldHint:   boolPtr(false),
+			},
+		},
 	}
 	if skipClientConfirm {
 		for i := range defs {
@@ -384,6 +416,10 @@ func executeTool(ctx context.Context, target Target, agent config.AgentProfile, 
 	}
 	if args == nil {
 		args = map[string]any{}
+	}
+
+	if name == "finish_turn" {
+		return toolFinishTurn(rawArgs)
 	}
 
 	ws, cfg, err := resolveWorkspace(target)
@@ -1097,4 +1133,76 @@ func isTerminalStatus(status core.TaskStatus) bool {
 	default:
 		return false
 	}
+}
+
+func trimFinishSummary(s string, maxRunes int) string {
+	trimmed := strings.TrimSpace(s)
+	runes := []rune(trimmed)
+	if len(runes) <= maxRunes {
+		return trimmed
+	}
+	const suffix = "\n... (truncated)"
+	suffixLen := len([]rune(suffix))
+	if maxRunes <= suffixLen {
+		return string(runes[:maxRunes])
+	}
+	cut := maxRunes - suffixLen
+	return strings.TrimRight(string(runes[:cut]), " \t\r\n") + suffix
+}
+
+func firstLineShort(s string, maxRunes int) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(trimmed, "\r\n"); idx >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:idx])
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= maxRunes {
+		return trimmed
+	}
+	return strings.TrimRight(string(runes[:maxRunes]), " \t") + "..."
+}
+
+func parseFinishTurnArgs(rawArgs json.RawMessage) (summary string, files []string, status string, err error) {
+	var payload struct {
+		Summary      string   `json:"summary"`
+		FilesChanged []string `json:"files_changed"`
+		Status       string   `json:"status"`
+	}
+	if len(bytes.TrimSpace(rawArgs)) > 0 {
+		if err := json.Unmarshal(rawArgs, &payload); err != nil {
+			return "", nil, "", fmt.Errorf("invalid arguments JSON: %w", err)
+		}
+	}
+	summary = trimFinishSummary(payload.Summary, maxFinishSummaryChars)
+	if summary == "" {
+		return "", nil, "", errors.New("summary is required")
+	}
+	st := strings.ToLower(strings.TrimSpace(payload.Status))
+	switch st {
+	case "", "done":
+		status = "done"
+	case "partial", "failed":
+		status = st
+	default:
+		return "", nil, "", errors.New("status must be done, partial, or failed")
+	}
+	seen := make(map[string]bool, len(payload.FilesChanged))
+	for _, f := range payload.FilesChanged {
+		clean := filepath.ToSlash(strings.TrimSpace(f))
+		if clean != "" && !seen[clean] {
+			seen[clean] = true
+			files = append(files, clean)
+		}
+	}
+	return summary, files, status, nil
+}
+
+func toolFinishTurn(rawArgs json.RawMessage) toolCallResult {
+	if _, _, _, err := parseFinishTurnArgs(rawArgs); err != nil {
+		return errorResult(err.Error())
+	}
+	return textResult("Recorded. You can now give your final answer to the user.")
 }

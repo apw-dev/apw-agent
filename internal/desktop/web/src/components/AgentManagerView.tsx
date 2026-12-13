@@ -265,8 +265,8 @@ export function AgentManagerView({
     return (
       <form
         onSubmit={(e) => void handleSaveTemplate(e)}
-        data-testid="template-editor-form"
-        className="space-y-3 rounded-xl border border-emerald-500/30 bg-zinc-50/80 p-4 dark:bg-zinc-900/70"
+        data-testid="template-editor-form-wrap"
+        className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/80 p-4 dark:border-zinc-800 dark:bg-zinc-900/70"
       >
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
@@ -285,7 +285,7 @@ export function AgentManagerView({
               value={tplName}
               onChange={(e) => setTplName(e.target.value)}
               placeholder={tr('e.g. Security Auditor', 'เช่น ผู้ตรวจความปลอดภัย')}
-              className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
             />
           </div>
           <div>
@@ -299,7 +299,7 @@ export function AgentManagerView({
               value={tplRole}
               onChange={(e) => setTplRole(e.target.value)}
               placeholder={tr('e.g. AppSec Reviewer', 'เช่น ตรวจช่องโหว่และสิทธิ์')}
-              className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
             />
           </div>
           <div>
@@ -311,7 +311,7 @@ export function AgentManagerView({
               data-testid="template-editor-tier"
               value={tplTier}
               onChange={(e) => setTplTier(e.target.value as AgentTier)}
-              className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
             >
               <option value="specialist">{tr('Specialist Member', 'ผู้เชี่ยวชาญเฉพาะด้าน')}</option>
               <option value="lead">{tr('Team Lead', 'หัวหน้าทีมย่อย')}</option>
@@ -327,7 +327,7 @@ export function AgentManagerView({
               data-testid="template-editor-provider"
               value={tplProvider}
               onChange={(e) => setTplProvider(e.target.value)}
-              className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
             >
               <option value="">{tr('Follow Lead / Workspace Default', 'ใช้โมเดลหลักของระบบอัตโนมัติ')}</option>
               {hasMissingProvider && (
@@ -352,7 +352,7 @@ export function AgentManagerView({
             value={tplCapabilitiesText}
             onChange={(e) => setTplCapabilitiesText(e.target.value)}
             placeholder="code, review, verify"
-            className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
           />
         </div>
         <div>
@@ -366,7 +366,7 @@ export function AgentManagerView({
             value={tplSystemPrompt}
             onChange={(e) => setTplSystemPrompt(e.target.value)}
             placeholder={tr('Instructions for agents created from this template...', 'คำสั่งและแนวทางการทำงานของแม่แบบนี้...')}
-            className="mt-1 w-full rounded-lg border border-zinc-200 bg-white p-2.5 text-xs text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            className="mt-1 w-full rounded-lg border border-zinc-200 bg-white p-2.5 text-xs text-zinc-900 focus:border-sky-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
           />
         </div>
         <div className="flex items-center justify-end gap-2">
@@ -387,14 +387,14 @@ export function AgentManagerView({
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="grid size-9 place-items-center rounded-xl border border-sky-500/25 bg-sky-500/15 text-sky-400">
+            <div className="grid size-9 place-items-center rounded-xl bg-sky-500/12 text-sky-500 dark:text-sky-400">
               <Users className="size-5" />
             </div>
             <div>
-              <h1 className="text-xl font-semibold tracking-tight text-zinc-950 dark:text-white">
+              <h1 className="text-[16px] font-semibold text-zinc-950 dark:text-white">
                 {tr('Agent Manager', 'จัดการ Agent และแม่แบบ')}
               </h1>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="text-[12px] text-zinc-500 dark:text-zinc-400">
                 {tr(
                   'Add, edit, duplicate, delete agents, choose your CEO, or manage reusable templates.',
                   'เพิ่ม แก้ไข ทำสำเนา ลบ Agent เลือกหัวหน้าทีม CEO และจัดการแม่แบบของทีมได้จากหน้าเดียว'
@@ -405,7 +405,7 @@ export function AgentManagerView({
 
           <Button
             type="button"
-            variant="primary"
+            variant="accent"
             size="sm"
             data-testid="agent-manager-new-btn"
             onClick={onNewAgent}
@@ -416,16 +416,16 @@ export function AgentManagerView({
         </div>
 
         {/* Tabs */}
-        <div className="inline-flex rounded-xl border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="inline-flex rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-900">
           <button
             type="button"
             data-testid="agent-manager-tab-agents"
             aria-pressed={tab === 'agents'}
             onClick={() => setTab('agents')}
             className={cn(
-              'inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors',
+              'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors',
               tab === 'agents'
-                ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                ? 'bg-zinc-800 text-white'
                 : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
             )}
           >
@@ -438,9 +438,9 @@ export function AgentManagerView({
             aria-pressed={tab === 'templates'}
             onClick={() => setTab('templates')}
             className={cn(
-              'inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors',
+              'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors',
               tab === 'templates'
-                ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                ? 'bg-zinc-800 text-white'
                 : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
             )}
           >
@@ -450,12 +450,12 @@ export function AgentManagerView({
         </div>
 
         {tab === 'agents' && (
-          <div data-testid="agent-manager" className="space-y-3">
+          <div data-testid="agent-manager" className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
             {agentErrMsg && (
               <div
                 data-testid="agent-manager-error"
                 role="alert"
-                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-500"
+                className="mb-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-[12px] text-rose-500"
               >
                 {agentErrMsg}
               </div>
@@ -465,10 +465,10 @@ export function AgentManagerView({
             <div
               data-testid="agent-manager-builtin-row"
               className={cn(
-                'flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 transition-colors',
+                'flex flex-wrap items-center justify-between gap-3 rounded-xl px-3 py-3 transition-colors',
                 !effectiveLeadAgent
-                  ? 'border-amber-500/40 bg-amber-500/[0.06]'
-                  : 'border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#111115]'
+                  ? 'bg-sky-500/[0.08]'
+                  : 'hover:bg-zinc-100/70 dark:hover:bg-zinc-800/40'
               )}
             >
               <div className="flex min-w-0 items-center gap-3">
@@ -485,23 +485,23 @@ export function AgentManagerView({
                 />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-sm font-semibold text-zinc-900 dark:text-white">
+                    <span className="text-[14px] font-semibold text-zinc-900 dark:text-white">
                       CEO Orchestrator
                     </span>
                     {!effectiveLeadAgent && (
                       <span
                         data-testid="agent-manager-builtin-ceo-badge"
-                        className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-500"
+                        className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-300"
                       >
                         <Crown className="size-3" />
                         <span>CEO</span>
                       </span>
                     )}
-                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10.5px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-500 dark:bg-zinc-800/60 dark:text-zinc-400">
                       {tr('Built-in', 'ค่าเริ่มต้นของระบบ')}
                     </span>
                   </div>
-                  <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-0.5 truncate text-[12px] text-zinc-500 dark:text-zinc-400">
                     {tr('Lead Coordinator, Auto-Hirer & Verifier (read-only)', 'หัวหน้าทีมประสานงาน จ้างเพิ่มอัตโนมัติ และตรวจงาน (อ่านอย่างเดียว)')}
                   </p>
                 </div>
@@ -516,7 +516,7 @@ export function AgentManagerView({
                   disabled={busyAgentId === '__builtin_ceo__'}
                   onClick={() => void handleUseBuiltin()}
                 >
-                  <Crown className="size-3.5 text-amber-400" />
+                  <Crown className="size-3.5 text-zinc-400" />
                   <span>{tr('Use as CEO', 'ใช้เป็น CEO')}</span>
                 </Button>
               </div>
@@ -526,7 +526,7 @@ export function AgentManagerView({
             {agents.length === 0 ? (
               <div
                 data-testid="agent-manager-empty"
-                className="rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 px-6 py-10 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/40 dark:text-zinc-400"
+                className="py-10 text-center text-[13px] text-zinc-500 dark:text-zinc-400"
               >
                 {tr(
                   'No custom agents yet. Click "New agent" to create your first teammate or CEO.',
@@ -543,23 +543,23 @@ export function AgentManagerView({
                     key={ag.id}
                     data-testid="agent-manager-row"
                     className={cn(
-                      'flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 transition-colors',
+                      'flex flex-wrap items-center justify-between gap-3 rounded-xl px-3 py-3 transition-colors',
                       isLead
-                        ? 'border-amber-500/40 bg-amber-500/[0.06]'
-                        : 'border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#111115]'
+                        ? 'bg-sky-500/[0.08]'
+                        : 'hover:bg-zinc-100/70 dark:hover:bg-zinc-800/40'
                     )}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-3">
                       <AgentAvatar avatar={profileToAvatarConfig(ag)} size="sm" />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-semibold text-zinc-900 dark:text-white">
+                          <span className="truncate text-[14px] font-semibold text-zinc-900 dark:text-white">
                             {ag.name}
                           </span>
                           {isLead && (
                             <span
                               data-testid="agent-manager-lead-crown"
-                              className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-500"
+                              className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-300"
                             >
                               <Crown className="size-3" />
                               <span>CEO</span>
@@ -567,20 +567,15 @@ export function AgentManagerView({
                           )}
                           <span
                             data-testid="agent-manager-tier-badge"
-                            className={cn(
-                              'rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
-                              normTier === 'ceo' || normTier === 'lead'
-                                ? 'bg-amber-500/15 text-amber-500'
-                                : 'bg-sky-500/15 text-sky-400'
-                            )}
+                            className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400"
                           >
                             {tierLabel(normTier)}
                           </span>
-                          <span className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                          <span className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                             {providerLabel(ag.provider)}
                           </span>
                         </div>
-                        <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
+                        <p className="mt-0.5 truncate text-[12px] text-zinc-500 dark:text-zinc-400">
                           {ag.role || tr('No specialty set', 'ยังไม่ระบุความเชี่ยวชาญ')}
                         </p>
                       </div>
@@ -589,7 +584,7 @@ export function AgentManagerView({
                     <div className="flex flex-wrap shrink-0 items-center gap-1.5">
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant="ghost"
                         size="sm"
                         data-testid="agent-manager-edit"
                         disabled={busy}
@@ -600,7 +595,7 @@ export function AgentManagerView({
                       </Button>
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant="ghost"
                         size="sm"
                         data-testid="agent-manager-duplicate"
                         disabled={busy}
@@ -612,13 +607,13 @@ export function AgentManagerView({
                       {!isLead && (
                         <Button
                           type="button"
-                          variant="secondary"
+                          variant="ghost"
                           size="sm"
                           data-testid="agent-manager-set-ceo"
                           disabled={busy}
                           onClick={() => void handleSetLead(ag.id)}
                         >
-                          <Crown className="size-3.5 text-amber-400" />
+                          <Crown className="size-3.5 text-zinc-400" />
                           <span>{tr('Set as CEO', 'ตั้งเป็น CEO')}</span>
                         </Button>
                       )}
@@ -644,7 +639,7 @@ export function AgentManagerView({
         {tab === 'templates' && (
           <div data-testid="template-manager" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="text-[12px] text-zinc-500 dark:text-zinc-400">
                 {tr(
                   `${templates.length} saved template(s)`,
                   `มีแม่แบบที่บันทึกไว้ ${templates.length} รายการ`
@@ -666,7 +661,7 @@ export function AgentManagerView({
               <div
                 data-testid="template-manager-error"
                 role="alert"
-                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-500"
+                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-[12px] text-rose-500"
               >
                 {templateErrMsg}
               </div>
@@ -675,13 +670,13 @@ export function AgentManagerView({
             {editingTemplateId === '__new__' && renderTemplateEditor(true)}
 
             {loadingTemplates ? (
-              <div className="rounded-2xl border border-zinc-200 bg-white px-6 py-8 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:bg-[#111115]">
+              <div className="py-8 text-center text-[12px] text-zinc-500">
                 {tr('Loading templates…', 'กำลังโหลดแม่แบบ…')}
               </div>
             ) : templates.length === 0 && editingTemplateId !== '__new__' ? (
               <div
                 data-testid="template-manager-empty"
-                className="rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 px-6 py-10 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/40 dark:text-zinc-400"
+                className="py-10 text-center text-[13px] text-zinc-500 dark:text-zinc-400"
               >
                 {tr(
                   'No saved templates yet. Click "New template" to create a reusable persona.',
@@ -689,7 +684,7 @@ export function AgentManagerView({
                 )}
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
                 {templates.map((tpl) => {
                   const normTier = normalizeTier(tpl.tier);
                   const isEditing = editingTemplateId === tpl.id;
@@ -697,7 +692,7 @@ export function AgentManagerView({
                     <div
                       key={tpl.id}
                       data-testid="template-manager-row"
-                      className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3 dark:border-zinc-800 dark:bg-[#111115]"
+                      className="py-3 px-2 space-y-3 transition-colors hover:bg-zinc-100/50 dark:hover:bg-zinc-800/30"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -713,17 +708,10 @@ export function AgentManagerView({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate text-sm font-semibold text-zinc-900 dark:text-white">
+                              <span className="truncate text-[14px] font-semibold text-zinc-900 dark:text-white">
                                 {tpl.name}
                               </span>
-                              <span
-                                className={cn(
-                                  'rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
-                                  normTier === 'ceo' || normTier === 'lead'
-                                    ? 'bg-amber-500/15 text-amber-500'
-                                    : 'bg-sky-500/15 text-sky-400'
-                                )}
-                              >
+                              <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400">
                                 {tierLabel(normTier)}
                               </span>
                               {tpl.provider && (
@@ -733,7 +721,7 @@ export function AgentManagerView({
                               )}
                             </div>
                             {tpl.role && (
-                              <p className="mt-0.5 truncate text-xs text-zinc-600 dark:text-zinc-300">
+                              <p className="mt-0.5 truncate text-[12px] text-zinc-600 dark:text-zinc-300">
                                 {tpl.role}
                               </p>
                             )}
@@ -743,7 +731,7 @@ export function AgentManagerView({
                               </p>
                             )}
                             {tpl.system_prompt && (
-                              <p className="mt-1 line-clamp-2 text-xs text-zinc-500 dark:text-zinc-400">
+                              <p className="mt-1 line-clamp-2 text-[12px] text-zinc-500 dark:text-zinc-400">
                                 {tpl.system_prompt}
                               </p>
                             )}
@@ -763,7 +751,7 @@ export function AgentManagerView({
                           </Button>
                           <Button
                             type="button"
-                            variant="secondary"
+                            variant="ghost"
                             size="sm"
                             data-testid="template-manager-edit"
                             onClick={() => (isEditing ? closeTemplateEditor() : openEditTemplateEditor(tpl))}

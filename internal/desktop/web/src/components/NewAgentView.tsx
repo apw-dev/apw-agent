@@ -412,12 +412,12 @@ export function NewAgentView({
       <div className="mx-auto max-w-4xl space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-zinc-950 dark:text-white">
+            <h1 className="text-[16px] font-semibold text-zinc-950 dark:text-white">
               {editingAgent
                 ? tr(`Edit Agent · ${editingAgent.name}`, `แก้ไข Agent · ${editingAgent.name}`)
                 : tr('New Agent Studio', 'สร้าง Agent ใหม่ในทีม')}
             </h1>
-            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 text-[12px] text-zinc-500 dark:text-zinc-400">
               {tr(
                 'Create a Lead/CEO Orchestrator who auto-hires & verifies until completion, or a specialized teammate.',
                 'สร้างหัวหน้าทีม / CEO เพื่อวางแผน คุยข้ามทีม จ้าง Agent เฉพาะทางเพิ่มอัตโนมัติ และตรวจงานจนจบ หรือสร้างผู้เชี่ยวชาญเฉพาะด้าน'
@@ -437,7 +437,7 @@ export function NewAgentView({
             <button
               type="button"
               onClick={() => applyPreset('ceo')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-500/15 dark:text-blue-300"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-600 hover:bg-sky-500/15 dark:text-sky-300"
             >
               <Crown className="size-3.5" />
               <span>{tr('Preset: CEO Orchestrator', 'แม่แบบ: หัวหน้าทีม CEO')}</span>
@@ -447,7 +447,7 @@ export function NewAgentView({
               onClick={() => applyPreset('builder')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
             >
-              <Sparkles className="size-3.5 text-sky-500" />
+              <Sparkles className="size-3.5 text-zinc-500 dark:text-zinc-400" />
               <span>{tr('Preset: Core Builder', 'แม่แบบ: นักพัฒนาโค้ด')}</span>
             </button>
             <button
@@ -455,7 +455,7 @@ export function NewAgentView({
               onClick={() => applyPreset('auditor')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
             >
-              <UserPlus className="size-3.5 text-purple-500" />
+              <UserPlus className="size-3.5 text-zinc-500 dark:text-zinc-400" />
               <span>{tr('Preset: Quality Auditor', 'แม่แบบ: ผู้ตรวจคุณภาพ & ความปลอดภัย')}</span>
             </button>
             {templates.map((tpl) => (
@@ -463,7 +463,7 @@ export function NewAgentView({
                 key={tpl.id}
                 data-testid="user-template-chip"
                 onClick={() => applyUserTemplate(tpl)}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 pl-2.5 pr-1 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-100/80 pl-2.5 pr-1 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-200/70 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 <button
                   type="button"
@@ -489,7 +489,7 @@ export function NewAgentView({
                     e.stopPropagation();
                     void handleDeleteTemplate(tpl);
                   }}
-                  className="grid size-5 place-items-center rounded text-emerald-700/70 hover:bg-rose-500/15 hover:text-rose-500 dark:text-emerald-300/70 dark:hover:text-rose-400"
+                  className="grid size-5 place-items-center rounded text-zinc-500 hover:bg-rose-500/15 hover:text-rose-500 dark:text-zinc-400 dark:hover:text-rose-400"
                 >
                   ×
                 </button>
@@ -638,7 +638,7 @@ export function NewAgentView({
                 className={cn(
                   'rounded-xl border px-3 py-2 text-xs',
                   templateStatus.ok
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                    ? 'border-zinc-200 bg-zinc-100/80 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/70 dark:text-zinc-200'
                     : 'border-rose-500/30 bg-rose-500/10 text-rose-500'
                 )}
               >
@@ -672,7 +672,7 @@ export function NewAgentView({
                   disabled={saving || deleting || savingTemplate}
                   onClick={() => void handleSaveAsTemplate()}
                 >
-                  <Bookmark className="size-4 text-emerald-500" />
+                  <Bookmark className="size-4 text-zinc-500 dark:text-zinc-400" />
                   <span>
                     {savingTemplate
                       ? tr('Saving template...', 'กำลังบันทึกแม่แบบ...')
@@ -705,14 +705,14 @@ export function NewAgentView({
               <AgentAvatar avatar={{ ...avatarCfg, name: name || 'Agent' }} size="xl" />
               <div className="min-w-0">
                 <span className={cn(
-                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide',
+                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
                   tier === 'ceo' || tier === 'lead'
-                    ? 'bg-amber-500/15 text-amber-500'
-                    : 'bg-sky-500/15 text-sky-400'
+                    ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                    : 'bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
                 )}>
                   {tier === 'ceo' ? 'CEO Lead' : tier === 'lead' ? 'Team Lead' : 'Specialist'}
                 </span>
-                <p className="mt-1 truncate text-base font-semibold text-zinc-900 dark:text-white">
+                <p className="mt-1 truncate text-[14px] font-semibold text-zinc-900 dark:text-white">
                   {name || tr('Unnamed Agent', 'ยังไม่มีชื่อ')}
                 </p>
                 <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">

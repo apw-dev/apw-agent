@@ -1241,6 +1241,12 @@ func (m *Manager) dispatchRPC(ctx context.Context, ag config.AgentProfile, iconU
 		case "delegate_as_agent":
 			result := m.toolDelegateAsAgent(ctx, target, ag, params.Arguments, started)
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}, true, ""
+
+		case "finish_turn":
+			result := executeTool(ctx, target, ag, params.Name, params.Arguments)
+			entry := buildRichCallLog(ctx, target, ag, params.Name, params.Arguments, "", result, time.Since(started))
+			m.recordCallEntry(entry)
+			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}, true, ""
 		}
 
 		execAgent := ag
@@ -1527,9 +1533,11 @@ func buildAgentInstructions(ag config.AgentProfile) string {
 			"1. Call list_team_agents first to see all specialist and auditor teammates.\n" +
 			"2. Delegate implementation edits (write_file / patch_file) to the matching specialist via delegate_as_agent(agent_id, task, tool, arguments).\n" +
 			"3. MANDATORY AUDIT STEP: After any code modification (write_file / patch_file), ALWAYS delegate verification (git_diff and/or run_command build/test) to an Auditor or Reviewer teammate (e.g. Quality Auditor / ผู้ตรวจสอบ) via delegate_as_agent before giving your final answer.\n" +
-			"4. For long-running background APW jobs, call ask_agent (async=true returns task_id immediately) and poll get_task_status(task_id).")
+			"4. For long-running background APW jobs, call ask_agent (async=true returns task_id immediately) and poll get_task_status(task_id).\n" +
+			"5. Turn completion: when you have finished the user's request, call finish_turn once with a short summary of what you did (and files_changed if any), then give your final answer.")
 	} else {
-		b.WriteString("\n\nUse the provided MCP tools to inspect files, search symbols, run approved tests/commands, or patch files in the active APW workspace.")
+		b.WriteString("\n\nUse the provided MCP tools to inspect files, search symbols, run approved tests/commands, or patch files in the active APW workspace." +
+			"\n\nTurn completion: when you have finished the user's request, call finish_turn once with a short summary of what you did (and files_changed if any), then give your final answer.")
 	}
 	return b.String()
 }
@@ -2061,10 +2069,12 @@ func (m *Manager) finishCall(id string, entry CallLog) {
 	if entry.Timestamp == "" {
 		entry.Timestamp = time.Now().UTC().Format(time.RFC3339)
 	}
-	if entry.Success {
-		entry.Status = "done"
-	} else {
-		entry.Status = "error"
+	if entry.Status == "" {
+		if entry.Success {
+			entry.Status = "done"
+		} else {
+			entry.Status = "error"
+		}
 	}
 	m.mu.Lock()
 	replaced := false
@@ -2283,10 +2293,10 @@ func buildRichCallLog(ctx context.Context, target Target, ag config.AgentProfile
 	command := strings.TrimSpace(stringArg(args, "command"))
 	instruction := strings.TrimSpace(stringArg(args, "instruction"))
 
-	// Build bounded args preview without dumping giant file contents twice.
+	// Build bounded args preview without dumping giant file contents or summaries twice.
 	previewMap := make(map[string]any, len(args))
 	for k, v := range args {
-		if k == "content" {
+		if k == "content" || k == "summary" {
 			if s, isStr := v.(string); isStr && len(s) > 240 {
 				previewMap[k] = fmt.Sprintf("<%d bytes>", len(s))
 				continue
@@ -2298,6 +2308,8 @@ func buildRichCallLog(ctx context.Context, target Target, ag config.AgentProfile
 	argsPreview := truncateText(strings.TrimSpace(string(argsBytes)), maxLogArgsBytes)
 
 	kind := "inspect"
+	statusOverride := ""
+	shortSummary := ""
 	promptText := toolName
 	reasoning := ""
 	lang := "text"
@@ -2421,6 +2433,21 @@ func buildRichCallLog(ctx context.Context, target Target, ag config.AgentProfile
 		reasoning = fmt.Sprintf("Delegating task to APW Agent %s (%s) in isolated workflow mode.", ag.Name, ag.Role)
 		lang = "markdown"
 		commit = collectCommitSnapshot(ctx, ws)
+
+	case "finish_turn":
+		if ok {
+			if summary, finishFiles, finishStatus, parseErr := parseFinishTurnArgs(rawArgs); parseErr == nil {
+				kind = "finish"
+				statusOverride = "done"
+				ok = finishStatus != "failed"
+				files = finishFiles
+				lang = "markdown"
+				outputForLog = summary
+				shortSummary = firstLineShort(summary, 120)
+				promptText = shortSummary
+				reasoning = fmt.Sprintf("Recorded %s turn summary from %s (%s).", finishStatus, ag.Name, ag.ID)
+			}
+		}
 	}
 
 	stepStatus := "done"
@@ -2428,7 +2455,9 @@ func buildRichCallLog(ctx context.Context, target Target, ag config.AgentProfile
 		stepStatus = "failed"
 	}
 	humanSummary := summarizeResult(res)
-	if ok {
+	if shortSummary != "" {
+		humanSummary = shortSummary
+	} else if ok {
 		lineCount := 0
 		if strings.TrimSpace(rawOut) != "" {
 			lineCount = strings.Count(strings.ReplaceAll(strings.TrimRight(rawOut, "\r\n"), "\r\n", "\n"), "\n") + 1
@@ -2481,6 +2510,7 @@ func buildRichCallLog(ctx context.Context, target Target, ag config.AgentProfile
 		AgentName:       ag.Name,
 		Tool:            toolName,
 		Kind:            kind,
+		Status:          statusOverride,
 		Success:         ok,
 		DurationMs:      durMs,
 		Summary:         humanSummary,

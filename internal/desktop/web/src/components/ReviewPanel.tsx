@@ -94,29 +94,29 @@ export function ReviewPanel({
 
   return (
     <aside data-testid="review-panel" className="flex h-full flex-col border-l border-zinc-200 bg-white dark:border-zinc-800/90 dark:bg-[#0d0d11]">
-      <div className="flex items-center justify-between border-b border-zinc-200/80 px-3.5 py-2.5 dark:border-zinc-800/80">
-        <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="flex items-center justify-between border-b border-zinc-200/80 px-3.5 py-2 dark:border-zinc-800/80">
+        <div className="inline-flex rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-900">
           <button
             type="button"
             data-testid="inspector-diff-tab"
             onClick={() => setTab('diff')}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium',
-              tab === 'diff' ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white' : 'text-zinc-500'
+              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors',
+              tab === 'diff' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
             )}
           >
             <GitCommit className="size-3.5" />
             <span>{tr('Diff & Verify', 'Diff & ตรวจงาน')}</span>
             {changedDiffFiles.length > 0 && (
-              <span className="rounded bg-blue-500/20 px-1 font-mono text-[10px] tabular-nums text-blue-400">{changedDiffFiles.length}</span>
+              <span className="rounded bg-zinc-700/70 px-1 text-[11px] tabular-nums text-zinc-200">{changedDiffFiles.length}</span>
             )}
           </button>
           <button
             type="button"
             onClick={() => setTab('files')}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium',
-              tab === 'files' ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white' : 'text-zinc-500'
+              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors',
+              tab === 'files' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
             )}
           >
             <FolderTree className="size-3.5" />
@@ -135,15 +135,15 @@ export function ReviewPanel({
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+      <div className="flex-1 overflow-y-auto px-3.5 py-2">
         {tab === 'diff' ? (
-          <>
-            {/* Pending Tool Approvals */}
+          <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+            {/* Pending Tool Approvals (visually prominent) */}
             {pendingApprovals.length > 0 && (
-              <div className="space-y-2">
+              <div className="py-3 space-y-2">
                 {pendingApprovals.map((app) => (
                   <div key={app.id} data-testid="approval-card" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-400">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-amber-600 dark:text-amber-400">
                       <ShieldAlert className="size-4" />
                       <span>{tr('Command Approval Requested', 'ขออนุญาตรันคำสั่ง')}</span>
                     </div>
@@ -166,21 +166,22 @@ export function ReviewPanel({
               </div>
             )}
 
-            {/* Trust / Quick Verify Card */}
-            <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 space-y-2 dark:border-zinc-800 dark:bg-zinc-900/50">
+            {/* Flat Section: ตรวจงาน / Verify */}
+            <section className="py-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                  {tr('Verification Gate', 'สถานะการ Verify')}
+                <span className="text-[12px] font-semibold text-zinc-800 dark:text-zinc-200">
+                  {tr('Verify', 'ตรวจงาน')}
                 </span>
                 {status?.trusted ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
-                    <ShieldCheck className="size-3.5" /> Trusted
+                  <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <ShieldCheck className="size-3.5 text-emerald-500 dark:text-emerald-400" />
+                    <span>Trusted</span>
                   </span>
                 ) : (
                   <button
                     type="button"
                     onClick={() => void onTrustWorkspace()}
-                    className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-400 hover:bg-amber-500/25"
+                    className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 hover:bg-amber-500/25 dark:text-amber-400"
                   >
                     {tr('Trust Repo', 'เชื่อถือ Repo')}
                   </button>
@@ -189,40 +190,40 @@ export function ReviewPanel({
               {job?.report?.reflex_attempts?.length ? (
                 <div className="space-y-1">
                   {job.report.reflex_attempts.map((att) => (
-                    <div key={att.Number} className="flex items-center justify-between text-xs">
-                      <span className="font-mono tabular-nums text-zinc-500">Attempt #{att.Number}</span>
-                      <span className={att.Result?.passed ? 'text-emerald-400 font-medium' : 'text-rose-400 font-medium'}>
+                    <div key={att.Number} className="flex items-center justify-between text-[12px]">
+                      <span className="tabular-nums text-zinc-500">Attempt #{att.Number}</span>
+                      <span className={att.Result?.passed ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-rose-500 dark:text-rose-400 font-medium'}>
                         {att.Result?.passed ? 'Passed' : `Failed (${att.Result?.failed_stage || 'check'})`}
                       </span>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-zinc-500">
+                <p className="text-[12px] text-zinc-500 dark:text-zinc-400">
                   {tr('No verification runs recorded for this selection.', 'ยังไม่มีผลรัน Verify สำหรับงานนี้')}
                 </p>
               )}
               {status?.trusted && (
                 <Button size="sm" variant="secondary" className="w-full" onClick={() => void onVerifyProject()}>
-                  <CheckCircle2 className="size-3.5" />
+                  <CheckCircle2 className="size-3.5 text-emerald-500 dark:text-emerald-400" />
                   <span>{tr('Run Project Verify', 'สั่ง Verify โปรเจกต์')}</span>
                 </Button>
               )}
-            </div>
+            </section>
 
-            {/* Managed Dev / App Terminal Runner */}
+            {/* Flat Section: Dev server */}
             {status?.trusted && terminalState && ((terminalState.scripts?.length || 0) > 0 || (terminalState.sessions?.length || 0) > 0) && (
-              <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-900/50">
+              <section className="py-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                    <Terminal className="size-3.5 text-sky-400" />
-                    <span>{tr('App & Dev Runner', 'รัน Dev Server / แอป')}</span>
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-zinc-800 dark:text-zinc-200">
+                    <Terminal className="size-3.5 text-zinc-500 dark:text-zinc-400" />
+                    <span>Dev server</span>
                   </span>
                   {onRefreshTerminal && (
                     <button
                       type="button"
                       onClick={() => void onRefreshTerminal()}
-                      className="rounded-md p-1 text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-zinc-800"
+                      className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                     >
                       <RefreshCw className="size-3" />
                     </button>
@@ -241,7 +242,7 @@ export function ReviewPanel({
                           type="button"
                           disabled={terminalBusy}
                           onClick={() => void onStopTerminal?.(activeSess.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-400 hover:bg-rose-500/25"
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-500 hover:bg-rose-500/20 dark:text-rose-400"
                         >
                           <Square className="size-3" />
                           <span>{sc.label || sc.command}</span>
@@ -258,9 +259,9 @@ export function ReviewPanel({
                               source: 'script',
                             })
                           }
-                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/25"
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                         >
-                          <Play className="size-3" />
+                          <Play className="size-3 text-sky-500" />
                           <span>{sc.label || sc.command}</span>
                         </button>
                       );
@@ -272,7 +273,7 @@ export function ReviewPanel({
                   const primaryUrl = sess.urls?.[0] || (sess.port ? `http://localhost:${sess.port}` : '');
                   const tail = (sess.output || '').split(/\r?\n/).filter(Boolean).slice(-6).join('\n');
                   return (
-                    <div key={sess.id} className="rounded-lg border border-zinc-200 bg-white p-2 space-y-1.5 dark:border-zinc-800 dark:bg-zinc-950">
+                    <div key={sess.id} className="border-l-2 border-zinc-200 pl-2.5 space-y-1.5 dark:border-zinc-800">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="inline-flex items-center gap-1.5 truncate font-mono text-zinc-700 dark:text-zinc-200">
                           <span
@@ -288,7 +289,7 @@ export function ReviewPanel({
                             <button
                               type="button"
                               onClick={() => onOpenURL?.(primaryUrl)}
-                              className="inline-flex items-center gap-1 text-emerald-400 hover:underline font-mono"
+                              className="inline-flex items-center gap-1 text-sky-600 hover:underline font-mono dark:text-sky-400"
                             >
                               <span>{primaryUrl}</span>
                               <ExternalLink className="size-2.5" />
@@ -298,7 +299,7 @@ export function ReviewPanel({
                             <button
                               type="button"
                               onClick={() => void onStopTerminal(sess.id)}
-                              className="rounded px-1.5 py-0.5 text-rose-400 hover:bg-rose-500/15"
+                              className="rounded px-1.5 py-0.5 text-rose-500 hover:bg-rose-500/15 dark:text-rose-400"
                             >
                               {tr('Stop', 'หยุด')}
                             </button>
@@ -306,91 +307,96 @@ export function ReviewPanel({
                         </div>
                       </div>
                       {tail && (
-                        <pre className="max-h-24 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[10.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                        <pre className="max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded-md bg-zinc-50 p-2 font-mono text-[11px] leading-relaxed text-zinc-600 dark:bg-zinc-900/60 dark:text-zinc-400">
                           {tail}
                         </pre>
                       )}
                     </div>
                   );
                 })}
-              </div>
+              </section>
             )}
 
-            {/* Diffs */}
-            {diffFiles.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-zinc-200 p-6 text-center text-xs text-zinc-500 dark:border-zinc-800">
-                {tr('When the CEO & team modify files in a worktree, the unified diff appears here.', 'เมื่อทีมแก้โค้ดใน worktree จะเห็น Diff ทุกไฟล์ที่นี่เพื่อตรวจก่อน Apply')}
+            {/* Flat Section: Diff */}
+            <section className="py-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-semibold text-zinc-800 dark:text-zinc-200">Diff</span>
               </div>
-            ) : (
-              <div data-testid="diff-view" className="space-y-3">
-                {changedDiffFiles.map((df) => (
-                  <div key={df.file} className="space-y-1.5">
-                    <div className="flex items-center justify-between px-1 text-xs">
+              {diffFiles.length === 0 ? (
+                <p className="py-6 text-center text-[12px] text-zinc-500 dark:text-zinc-400">
+                  {tr('No changes in worktree yet.', 'ยังไม่มีการแก้ไขไฟล์ใน worktree')}
+                </p>
+              ) : (
+                <div data-testid="diff-view" className="space-y-3">
+                  {changedDiffFiles.map((df) => (
+                    <div key={df.file} className="space-y-1.5">
+                      <div className="flex items-center justify-between px-1 text-[12px]">
+                        <button
+                          type="button"
+                          data-testid="changes-file-btn"
+                          onClick={() => void onSelectFile(df.file)}
+                          className="inline-flex items-center gap-1.5 truncate font-mono font-medium text-zinc-800 hover:text-sky-500 dark:text-zinc-200 dark:hover:text-sky-400"
+                        >
+                          <FileCode2 className="size-3.5 shrink-0 text-sky-500 dark:text-sky-400" />
+                          <span className="truncate">{df.file}</span>
+                        </button>
+                        <span className="shrink-0 text-[11px] tabular-nums">
+                          <span className="text-emerald-600 dark:text-emerald-400">+{df.added}</span>{' '}
+                          <span className="text-rose-500 dark:text-rose-400">-{df.deleted}</span>
+                        </span>
+                      </div>
+                      <CodeBlock
+                        mode="diff"
+                        filename={df.file}
+                        showHeader={false}
+                        code={df.lines.map((l) => l.text).join('\n') || '(file updated)'}
+                      />
+                    </div>
+                  ))}
+                  {unchangedDiffFiles.map((df) => (
+                    <div
+                      key={df.file}
+                      data-testid="unchanged-file-row"
+                      className="flex items-center justify-between gap-2 rounded-lg bg-zinc-50 px-2.5 py-1.5 text-[12px] text-zinc-500 dark:bg-zinc-900/50 dark:text-zinc-400"
+                    >
                       <button
                         type="button"
                         data-testid="changes-file-btn"
                         onClick={() => void onSelectFile(df.file)}
-                        className="inline-flex items-center gap-1.5 truncate font-mono font-medium text-zinc-800 hover:text-blue-400 dark:text-zinc-200"
+                        className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono font-medium text-zinc-600 hover:text-sky-500 dark:text-zinc-400 dark:hover:text-sky-300"
                       >
-                        <FileCode2 className="size-3.5 shrink-0 text-blue-400" />
+                        <FileCode2 className="size-3.5 shrink-0 text-zinc-400" />
                         <span className="truncate">{df.file}</span>
                       </button>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums">
-                        <span className="text-emerald-400">+{df.added}</span>{' '}
-                        <span className="text-rose-400">-{df.deleted}</span>
+                      <span className="shrink-0 text-[11px] text-zinc-400 dark:text-zinc-500">
+                        {tr('No net change (edited then restored)', 'ไม่มีการเปลี่ยนแปลงสุทธิ (แก้แล้วคืนค่าเดิม)')}
                       </span>
                     </div>
-                    <CodeBlock
-                      mode="diff"
-                      filename={df.file}
-                      showHeader={false}
-                      code={df.lines.map((l) => l.text).join('\n') || '(file updated)'}
-                    />
-                  </div>
-                ))}
-                {unchangedDiffFiles.map((df) => (
-                  <div
-                    key={df.file}
-                    data-testid="unchanged-file-row"
-                    className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-2.5 py-1.5 text-xs text-zinc-500 dark:border-zinc-800/80 dark:bg-zinc-900/40 dark:text-zinc-400"
-                  >
-                    <button
-                      type="button"
-                      data-testid="changes-file-btn"
-                      onClick={() => void onSelectFile(df.file)}
-                      className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono font-medium text-zinc-600 hover:text-blue-400 dark:text-zinc-400 dark:hover:text-blue-300"
-                    >
-                      <FileCode2 className="size-3.5 shrink-0 text-zinc-400" />
-                      <span className="truncate">{df.file}</span>
-                    </button>
-                    <span className="shrink-0 text-[11px] text-zinc-400 dark:text-zinc-500">
-                      {tr('No net change (edited then restored)', 'ไม่มีการเปลี่ยนแปลงสุทธิ (แก้แล้วคืนค่าเดิม)')}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-3 py-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+              <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200">
                 {tr('Repository Files', 'ไฟล์ในโปรเจกต์')} ({repoFiles.length})
               </span>
-              <button type="button" onClick={() => void onRefreshFiles()} className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800">
+              <button type="button" onClick={() => void onRefreshFiles()} className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800">
                 <RefreshCw className="size-3.5" />
               </button>
             </div>
-            <div className="max-h-52 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
+            <div className="max-h-52 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/60">
               {repoFiles.slice(0, 120).map((f) => (
                 <button
                   key={f}
                   type="button"
                   onClick={() => void onSelectFile(f)}
                   className={cn(
-                    'block w-full truncate px-3 py-1.5 text-left font-mono text-[11.5px]',
+                    'block w-full truncate rounded-md px-2.5 py-1.5 text-left font-mono text-[12px] transition-colors',
                     selectedFilePath === f
-                      ? 'bg-blue-500/15 text-blue-400'
+                      ? 'bg-sky-500/12 text-sky-600 dark:text-sky-300'
                       : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/60'
                   )}
                 >
@@ -410,12 +416,12 @@ export function ReviewPanel({
 
       {/* Explicit Apply Footer */}
       {(applyError || (canApply && job)) && (
-        <div className="border-t border-zinc-200 bg-emerald-500/5 p-3 space-y-2 dark:border-zinc-800">
+        <div className="border-t border-zinc-200 p-3 space-y-2 dark:border-zinc-800">
           {applyError && (
             <div
               data-testid="review-apply-error"
               role="alert"
-              className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-400"
+              className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[12px] text-rose-500 dark:text-rose-400"
             >
               <span className="min-w-0 break-words">{applyError}</span>
               {onClearApplyError && (
@@ -423,7 +429,7 @@ export function ReviewPanel({
                   type="button"
                   aria-label="Dismiss apply error"
                   onClick={onClearApplyError}
-                  className="shrink-0 rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
+                  className="shrink-0 rounded p-0.5 text-rose-400 hover:bg-rose-500/20"
                 >
                   <X className="size-3.5" />
                 </button>

@@ -197,11 +197,11 @@ export function TrafficDashboardView({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2.5">
-              <div className="grid size-9 place-items-center rounded-xl bg-sky-500/15 text-sky-400">
-                <BarChart3 className="size-5" />
+              <div className="grid size-9 place-items-center rounded-xl bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                <BarChart3 className="size-4" />
               </div>
               <div>
-                <h1 className="text-lg font-semibold text-zinc-900 dark:text-white">
+                <h1 className="text-[16px] font-semibold text-zinc-900 dark:text-white">
                   {tr('Traffic & Token Calculator', 'แดชบอร์ดทราฟฟิก & คำนวณ Token')}
                 </h1>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -219,9 +219,9 @@ export function TrafficDashboardView({
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium',
                 mcpStats.active_calls > 0
-                  ? 'border-sky-500/30 bg-sky-500/10 text-sky-500 dark:text-sky-300'
+                  ? 'border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-300'
                   : mcp?.running
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+                    ? 'border-zinc-300 bg-zinc-100 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200'
                     : 'border-zinc-300 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400'
               )}
             >
@@ -253,12 +253,12 @@ export function TrafficDashboardView({
           <div className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111218]">
             <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
               <span>{tr('Estimated Total Tokens', 'โทเคนรวมโดยประมาณ')}</span>
-              <Sparkles className="size-4 text-sky-400" />
+              <Sparkles className="size-4 text-zinc-400" />
             </div>
-            <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-zinc-900 dark:text-white">
+            <p className="mt-2 text-[16px] font-semibold tabular-nums text-zinc-900 dark:text-white">
               ~{formatNumber(combinedTotalTokens)}
             </p>
-            <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
               In {formatNumber(combinedInputTokens)} · Out {formatNumber(combinedOutputTokens)}
             </p>
           </div>
@@ -266,9 +266,9 @@ export function TrafficDashboardView({
           <div className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111218]">
             <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
               <span>{tr('Total Requests', 'จำนวนคำสั่งทั้งหมด')}</span>
-              <Activity className="size-4 text-emerald-400" />
+              <Activity className="size-4 text-zinc-400" />
             </div>
-            <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-zinc-900 dark:text-white">
+            <p className="mt-2 text-[16px] font-semibold tabular-nums text-zinc-900 dark:text-white">
               {formatNumber(mcpStats.total_calls + apiStats.calls)}
             </p>
             <p className="mt-1 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
@@ -287,26 +287,26 @@ export function TrafficDashboardView({
           <div className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111218]">
             <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
               <span>{tr('Avg Latency & Transfer', 'ความเร็วเฉลี่ย & ข้อมูล')}</span>
-              <Clock className="size-4 text-purple-400" />
+              <Clock className="size-4 text-zinc-400" />
             </div>
-            <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-zinc-900 dark:text-white">
+            <p className="mt-2 text-[16px] font-semibold tabular-nums text-zinc-900 dark:text-white">
               {mcpStats.avg_latency_ms}ms
             </p>
-            <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
               <ArrowDownUp className="mr-1 inline size-3" />
               {formatBytes(mcpStats.total_input_bytes + mcpStats.total_output_bytes)}
             </p>
           </div>
 
-          <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4 dark:bg-emerald-500/[0.07]">
-            <div className="flex items-center justify-between text-xs text-emerald-700 dark:text-emerald-300">
+          <div className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111218]">
+            <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
               <span>{tr('Equiv. API Cost Saved', 'เทียบค่า API (ประหยัดได้)')}</span>
-              <Coins className="size-4 text-emerald-400" />
+              <Coins className="size-4 text-zinc-400" />
             </div>
-            <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
+            <p className="mt-2 text-[16px] font-semibold tabular-nums text-zinc-900 dark:text-white">
               ${estCostUSD.toFixed(4)}
             </p>
-            <p className="mt-1 text-[11px] tabular-nums text-emerald-700/80 dark:text-emerald-300/80">
+            <p className="mt-1 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
               ≈ ฿{estCostTHB.toFixed(2)} (${rates.inputPer1M} / ${rates.outputPer1M} per 1M)
             </p>
           </div>
@@ -384,7 +384,7 @@ export function TrafficDashboardView({
               </p>
             </div>
             {apiStats.cacheReadTokens > 0 && (
-              <span className="rounded-full bg-purple-500/15 px-2.5 py-1 font-mono text-[11px] font-medium tabular-nums text-purple-400">
+              <span className="rounded-full bg-zinc-200/80 px-2.5 py-1 text-[11px] font-medium tabular-nums text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
                 Cache Hit {apiStats.cachePct}% ({formatNumber(apiStats.cacheReadTokens)} tok)
               </span>
             )}
@@ -464,7 +464,7 @@ export function TrafficDashboardView({
           {/* By Tool */}
           <div className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111218]">
             <div className="mb-3 flex items-center gap-2">
-              <Activity className="size-4 text-purple-400" />
+              <Activity className="size-4 text-zinc-400" />
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">
                 {tr('Usage by Tool', 'สัดส่วนการใช้ Token แยกตามเครื่องมือ')}
               </h2>
@@ -486,7 +486,7 @@ export function TrafficDashboardView({
                         </span>
                       </div>
                       <div className="h-1.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-                        <div className="h-full rounded-full bg-purple-500" style={{ width: `${widthPct}%` }} />
+                        <div className="h-full rounded-full bg-sky-500" style={{ width: `${widthPct}%` }} />
                       </div>
                     </div>
                   );

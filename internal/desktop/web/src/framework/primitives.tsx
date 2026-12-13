@@ -30,7 +30,7 @@ export function Button({
     primary:
       'bg-zinc-900 text-white border-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:border-zinc-100 dark:hover:bg-zinc-200',
     accent:
-      'bg-blue-600 text-white border-blue-600 hover:bg-blue-700 dark:bg-blue-600 dark:border-blue-600 dark:hover:bg-blue-500',
+      'bg-sky-600 text-white border-sky-600 hover:bg-sky-700 dark:bg-sky-600 dark:border-sky-600 dark:hover:bg-sky-500',
     secondary:
       'bg-white text-zinc-800 border-zinc-200 hover:bg-zinc-50 hover:border-zinc-300 dark:bg-zinc-900 dark:text-zinc-200 dark:border-zinc-800 dark:hover:bg-zinc-800',
     ghost:

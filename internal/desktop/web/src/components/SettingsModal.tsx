@@ -198,15 +198,15 @@ export function SettingsModal({
         className={cn(
           'flex items-center gap-3 rounded-xl border p-2.5 text-left transition-colors',
           isLead
-            ? 'border-amber-500/50 bg-amber-500/10'
+            ? 'border-sky-500/40 bg-sky-500/10'
             : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900'
         )}
       >
         <AgentAvatar avatar={profileToAvatarConfig(ag)} size="sm" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-xs font-semibold text-zinc-900 dark:text-white">{ag.name}</span>
-            {isLead && <Crown className="size-3.5 shrink-0 text-amber-400" />}
+            <span className="truncate text-[12px] font-semibold text-zinc-900 dark:text-white">{ag.name}</span>
+            {isLead && <Crown className="size-3.5 shrink-0 text-sky-500 dark:text-sky-400" />}
           </div>
           <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
             {ag.provider || tr('Default model', 'โมเดลหลัก')}
@@ -315,13 +315,13 @@ export function SettingsModal({
           <div className="flex-1 overflow-y-auto p-5 space-y-5">
             {tab === 'ceo' && (
               <div className="space-y-5">
-                <div className="rounded-xl border border-blue-500/20 bg-blue-500/[0.06] p-4">
+                <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-900/50">
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                      <h3 className="text-[14px] font-semibold text-zinc-900 dark:text-zinc-100">
                         {tr('Lead / CEO Orchestrator', 'โหมดหัวหน้าทีม CEO (แทนที่ 2-Brain เดิม)')}
                       </h3>
-                      <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-300">
+                      <p className="mt-1 text-[12px] text-zinc-600 dark:text-zinc-300">
                         {tr(
                           'A single Lead/CEO agent plans tasks, consults teammates, auto-hires specialists on demand, and loops verification until green.',
                           'ใช้ Agent หัวหน้าทีม (CEO) วางแผน คุยปรึกษาสมาชิก จ้าง Agent เฉพาะงานชั่วคราวเพิ่ม และรัน Verify/แก้ซ้ำอัตโนมัติจนงานผ่าน'
@@ -339,7 +339,7 @@ export function SettingsModal({
                 {/* Pick Lead CEO from Agent Roster */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                    <p className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200">
                       {tr('Active CEO / Lead Agent', 'เลือก Agent ที่เป็นหัวหน้าทีม (CEO)')}
                     </p>
                     <button
@@ -349,7 +349,7 @@ export function SettingsModal({
                         onClose();
                         onManageAgents?.();
                       }}
-                      className="text-xs font-medium text-sky-500 hover:text-sky-400 hover:underline"
+                      className="text-[12px] font-medium text-sky-500 hover:text-sky-400 hover:underline"
                     >
                       {tr('Manage agents…', 'จัดการ Agent…')}
                     </button>
@@ -363,7 +363,7 @@ export function SettingsModal({
                       className={cn(
                         'flex items-center gap-3 rounded-xl border p-2.5 text-left transition-colors',
                         !effectiveLeadAgent
-                          ? 'border-amber-500/50 bg-amber-500/10'
+                          ? 'border-sky-500/40 bg-sky-500/10'
                           : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-900'
                       )}
                     >
@@ -380,10 +380,10 @@ export function SettingsModal({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
+                          <span className="truncate text-[12px] font-semibold text-zinc-900 dark:text-white">
                             {tr('Built-in CEO Orchestrator', 'CEO ของระบบ (CEO Orchestrator)')}
                           </span>
-                          {!effectiveLeadAgent && <Crown className="size-3.5 shrink-0 text-amber-400" />}
+                          {!effectiveLeadAgent && <Crown className="size-3.5 shrink-0 text-sky-500 dark:text-sky-400" />}
                         </div>
                         <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
                           {tr('Uses the primary CEO model below', 'ใช้โมเดลหลักของ CEO ด้านล่าง')}
@@ -468,8 +468,8 @@ export function SettingsModal({
                 </div>
 
                 <div className="flex items-center justify-between pt-2">
-                  <span className="text-xs text-emerald-500">{savingMsg}</span>
-                  <Button variant="primary" size="sm" onClick={() => void handleSaveCeoRouting()}>
+                  <span className="text-[12px] text-zinc-600 dark:text-zinc-300">{savingMsg}</span>
+                  <Button variant="accent" size="sm" onClick={() => void handleSaveCeoRouting()}>
                     {tr('Save Orchestrator Policy', 'บันทึกนโยบาย CEO')}
                   </Button>
                 </div>
@@ -639,8 +639,8 @@ export function SettingsModal({
                   </div>
 
                   <div className="flex items-center justify-between pt-1">
-                    <span className="text-xs text-amber-500">{savingMsg}</span>
-                    <Button type="submit" variant="primary" size="sm">
+                    <span className="text-[12px] text-zinc-600 dark:text-zinc-300">{savingMsg}</span>
+                    <Button type="submit" variant="accent" size="sm">
                       <Plus className="size-3.5" />
                       <span>{tr('Save & Use', 'บันทึกและใช้งาน')}</span>
                     </Button>
@@ -658,8 +658,8 @@ export function SettingsModal({
                   <p className="mt-1 font-mono text-xs text-zinc-500">{status?.workspace || '.'}</p>
                   <div className="mt-3 flex items-center gap-3">
                     {status?.trusted ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-400">
-                        <ShieldCheck className="size-3.5" />
+                      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-zinc-700 dark:text-zinc-300">
+                        <ShieldCheck className="size-3.5 text-emerald-500 dark:text-emerald-400" />
                         <span>{tr('Trusted · Build & Verify Enabled', 'เชื่อถือแล้ว · รัน Build & Verify ได้')}</span>
                       </span>
                     ) : (

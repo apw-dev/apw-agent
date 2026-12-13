@@ -33,8 +33,17 @@ test("Desktop React UI completion gate: load -> new conversation -> review -> pr
   await page.getByTestId("new-conversation-btn").click();
   await expect(page.getByTestId("session-item")).toHaveCount(1);
 
-  // React UI selects task mode via the run-mode dropdown instead of parsing slash commands.
-  await page.getByTestId("run-mode-select").selectOption("review");
+  const selectRunMode = async (mode: "execute" | "preview" | "review" | "unverified") => {
+    await page.getByTestId("workspace-more-menu").click();
+    const popover = page.getByTestId("workspace-more-popover");
+    await expect(popover).toBeVisible();
+    await popover.getByTestId("run-mode-select").selectOption(mode);
+    await page.getByTestId("workspace-more-menu").click();
+    await expect(popover).toHaveCount(0);
+  };
+
+  // React UI selects task mode via the run-mode dropdown inside workspace-more-menu instead of parsing slash commands.
+  await selectRunMode("review");
   await page.getByTestId("composer-input").fill("/review ตรวจสอบไฟล์ autonomy.go");
   await page.getByTestId("composer-send-btn").click();
 
@@ -44,7 +53,7 @@ test("Desktop React UI completion gate: load -> new conversation -> review -> pr
   await expect(task1Card.getByTestId("task-status")).toHaveText("Verified");
 
   // Run a preview task to produce a unified diff for internal/store/autonomy.go.
-  await page.getByTestId("run-mode-select").selectOption("preview");
+  await selectRunMode("preview");
   await page.getByTestId("composer-input").fill("/preview เตรียมแก้ limit ของ governor");
   await page.getByTestId("composer-send-btn").click();
 
@@ -64,7 +73,7 @@ test("Desktop React UI completion gate: load -> new conversation -> review -> pr
   await expect(diffView).toContainText("defaultLimit");
 
   // Submit an execute task; e2ehelper keeps execute in-flight ("patching") until cancel + resume.
-  await page.getByTestId("run-mode-select").selectOption("execute");
+  await selectRunMode("execute");
   await page.getByTestId("composer-input").fill("แก้ไขและรันทดสอบ governor");
   const runResponsePromise = page.waitForResponse(
     (res) => new URL(res.url()).pathname === "/api/run" && res.request().method() === "POST"

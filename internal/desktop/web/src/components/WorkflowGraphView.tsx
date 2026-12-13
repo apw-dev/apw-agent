@@ -37,13 +37,13 @@ interface FlowNode {
 
 const NODE_META: Record<FlowNodeKind, { label: string; icon: React.ComponentType<{ className?: string }>; badgeClass: string }> = {
   prompt: { label: 'USER TASK', icon: FileCode2, badgeClass: 'bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200' },
-  reasoning: { label: 'CEO LEAD', icon: Brain, badgeClass: 'bg-violet-500/15 text-violet-400' },
-  hire: { label: 'AUTO-HIRE', icon: UserPlus, badgeClass: 'bg-amber-500/15 text-amber-400' },
-  worker: { label: 'SPECIALIST', icon: ListChecks, badgeClass: 'bg-sky-500/15 text-sky-400' },
-  tool: { label: 'EDIT / TOOL', icon: Wrench, badgeClass: 'bg-cyan-500/15 text-cyan-400' },
-  sandbox: { label: 'VERIFY', icon: Terminal, badgeClass: 'bg-emerald-500/15 text-emerald-400' },
-  confirmation: { label: 'APPROVAL / APPLY', icon: ShieldAlert, badgeClass: 'bg-amber-500/15 text-amber-400' },
-  output: { label: 'DIFF READY', icon: FileCode2, badgeClass: 'bg-emerald-500/15 text-emerald-400' },
+  reasoning: { label: 'CEO LEAD', icon: Brain, badgeClass: 'bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300' },
+  hire: { label: 'AUTO-HIRE', icon: UserPlus, badgeClass: 'bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300' },
+  worker: { label: 'SPECIALIST', icon: ListChecks, badgeClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-400' },
+  tool: { label: 'EDIT / TOOL', icon: Wrench, badgeClass: 'bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300' },
+  sandbox: { label: 'VERIFY', icon: Terminal, badgeClass: 'bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300' },
+  confirmation: { label: 'APPROVAL / APPLY', icon: ShieldAlert, badgeClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' },
+  output: { label: 'DIFF READY', icon: FileCode2, badgeClass: 'bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300' },
 };
 
 export function WorkflowGraphView({

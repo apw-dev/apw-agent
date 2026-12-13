@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatClock } from './time';
+import { formatClock, formatRelativeShort } from './time';
 
 describe('formatClock', () => {
   it('formats midnight as 00:00 and 00:00:00', () => {
@@ -51,5 +51,31 @@ describe('formatClock', () => {
     expect(formatClock(Number.NaN)).toBe('');
     expect(formatClock(Number.POSITIVE_INFINITY)).toBe('');
     expect(formatClock(new Date('invalid'))).toBe('');
+  });
+});
+
+describe('formatRelativeShort', () => {
+  const baseNow = new Date('2026-04-06T12:00:00Z').getTime();
+
+  it('returns "now" for timestamps within the last minute or in the future', () => {
+    expect(formatRelativeShort(baseNow, baseNow)).toBe('now');
+    expect(formatRelativeShort(baseNow - 45_000, baseNow)).toBe('now');
+    expect(formatRelativeShort(baseNow + 30_000, baseNow)).toBe('now');
+  });
+
+  it('formats minutes, hours, and days compactly', () => {
+    expect(formatRelativeShort(baseNow - 3 * 60_000, baseNow)).toBe('3m');
+    expect(formatRelativeShort(baseNow - 2 * 3_600_000, baseNow)).toBe('2h');
+    expect(formatRelativeShort(baseNow - 3 * 86_400_000, baseNow)).toBe('3d');
+  });
+
+  it('parses ISO strings and returns empty string for invalid or empty inputs', () => {
+    expect(formatRelativeShort('2026-04-06T11:55:00Z', baseNow)).toBe('5m');
+    expect(formatRelativeShort(null, baseNow)).toBe('');
+    expect(formatRelativeShort(undefined, baseNow)).toBe('');
+    expect(formatRelativeShort('', baseNow)).toBe('');
+    expect(formatRelativeShort('   ', baseNow)).toBe('');
+    expect(formatRelativeShort('invalid-date', baseNow)).toBe('');
+    expect(formatRelativeShort(Number.NaN, baseNow)).toBe('');
   });
 });

@@ -135,14 +135,14 @@ export function McpServerView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5">
-              <div className="grid size-9 place-items-center rounded-xl bg-sky-500/15 text-sky-400 border border-sky-500/25">
+              <div className="grid size-9 place-items-center rounded-xl bg-sky-500/12 text-sky-500 dark:text-sky-400">
                 <PlugZap className="size-5" />
               </div>
               <div>
-                <h1 className="text-xl font-semibold tracking-tight text-zinc-950 dark:text-white">
+                <h1 className="text-[16px] font-semibold text-zinc-950 dark:text-white">
                   {tr('Connect AI Team to Gemini', 'เชื่อมต่อทีม AI กับ Gemini')}
                 </h1>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="text-[12px] text-zinc-500 dark:text-zinc-400">
                   {tr(
                     'Turn on the link below, copy the CEO Orchestrator URL, and paste it in Gemini Connectors — 3 simple steps.',
                     'เปิดลิงก์ด้านล่าง คัดลอกลิงก์ของ CEO Orchestrator แล้วนำไปวางใน Gemini Connectors แค่ 3 ขั้นตอนก็สั่งงานทั้งทีมได้เลย'
@@ -202,12 +202,10 @@ export function McpServerView({
             <div className="flex flex-wrap items-center gap-3 text-xs">
               <span
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold',
-                  mcp?.tunnel_running
-                    ? 'bg-emerald-500/15 text-emerald-500 dark:text-emerald-400'
-                    : mcp?.running
-                      ? 'bg-sky-500/15 text-sky-500 dark:text-sky-400'
-                      : 'bg-zinc-500/15 text-zinc-500 dark:text-zinc-400'
+                  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium',
+                  mcp?.running
+                    ? 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-300'
+                    : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800/60 dark:text-zinc-400'
                 )}
               >
                 <span
@@ -266,13 +264,13 @@ export function McpServerView({
             </div>
           </div>
           {mcp?.tunnel_url && (
-            <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.07] px-3 py-2 text-xs">
-              <span className="truncate font-mono text-emerald-600 dark:text-emerald-300">{mcp.tunnel_url}</span>
-              <span className="shrink-0 text-[11px] font-medium text-emerald-500">HTTPS</span>
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-zinc-100/80 px-3 py-2 text-[12px] dark:bg-zinc-900/60">
+              <span className="truncate font-mono text-sky-600 dark:text-sky-300">{mcp.tunnel_url}</span>
+              <span className="shrink-0 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">HTTPS</span>
             </div>
           )}
           {mcp?.tunnel_error && (
-            <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+            <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-400">
               {mcp.tunnel_error}
             </div>
           )}
@@ -280,13 +278,14 @@ export function McpServerView({
 
         {/* Feedback / Errors */}
         {errMsg && (
-          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-400">
+          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-[12px] text-rose-500 dark:text-rose-400">
             {errMsg}
           </div>
         )}
         {statusMsg && !errMsg && (
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-400">
-            {statusMsg}
+          <div className="flex items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-2 text-[12px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
+            <Check className="size-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
+            <span>{statusMsg}</span>
           </div>
         )}
 
@@ -366,14 +365,7 @@ export function McpServerView({
                 </h2>
               </div>
               <span
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
-                  mcp?.tunnel_running
-                    ? 'bg-emerald-500/15 text-emerald-400'
-                    : mcp?.running
-                      ? 'bg-sky-500/15 text-sky-400'
-                      : 'bg-zinc-500/15 text-zinc-400'
-                )}
+                className="inline-flex items-center gap-1.5 rounded-full bg-zinc-100 px-2.5 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400"
               >
                 <span
                   className={cn(
@@ -389,7 +381,7 @@ export function McpServerView({
               </span>
             </div>
 
-            <div className="space-y-2 text-xs text-zinc-600 dark:text-zinc-300">
+            <div className="space-y-2 text-[12px] text-zinc-600 dark:text-zinc-300">
               <div className="flex items-center justify-between rounded-xl border border-zinc-200/80 bg-zinc-50 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950">
                 <span className="text-zinc-500 dark:text-zinc-400">Local Base URL</span>
                 <span className="font-mono text-zinc-900 dark:text-zinc-100">
@@ -398,7 +390,7 @@ export function McpServerView({
               </div>
               <div className="flex items-center justify-between rounded-xl border border-zinc-200/80 bg-zinc-50 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950">
                 <span className="text-zinc-500 dark:text-zinc-400">cloudflared</span>
-                <span className={cn('font-mono', mcp?.cloudflared_installed ? 'text-emerald-400' : 'text-amber-400')}>
+                <span className={cn('text-[12px]', mcp?.cloudflared_installed ? 'text-zinc-700 dark:text-zinc-300' : 'text-amber-500')}>
                   {mcp?.cloudflared_installed
                     ? tr('Installed', 'พร้อมใช้งาน')
                     : tr('Not found on PATH', 'ไม่พบไฟล์ cloudflared')}
@@ -407,11 +399,11 @@ export function McpServerView({
             </div>
 
             {mcp?.tunnel_url && (
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">
-                <p className="text-[11px] font-medium text-emerald-400">
+              <div className="rounded-xl bg-zinc-100/80 px-3 py-2 text-[12px] dark:bg-zinc-900/60">
+                <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                   {tr('Live Public HTTPS Tunnel URL:', 'URL สาธารณะ (HTTPS) ที่เปิดอยู่:')}
                 </p>
-                <p className="mt-0.5 truncate font-mono text-emerald-300">{mcp.tunnel_url}</p>
+                <p className="mt-0.5 truncate font-mono text-sky-600 dark:text-sky-300">{mcp.tunnel_url}</p>
               </div>
             )}
 
@@ -463,7 +455,7 @@ export function McpServerView({
                   {tr('Permanent Named Tunnel (Fixed URL across restarts)', 'ตั้งค่า URL ถาวร (Cloudflare Named Tunnel — URL ไม่เปลี่ยน)')}
                 </label>
                 {mcp?.tunnel_token_set && (
-                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                  <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400">
                     {tr('Token Saved', 'บันทึก Token แล้ว')}
                   </span>
                 )}
@@ -772,7 +764,7 @@ export function McpServerView({
                           {ag.id}
                         </span>
                         {(ag.tier === 'ceo' || ag.tier === 'lead' || ag.id === 'ceo') && (
-                          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-400">
+                          <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400">
                             {tr('CEO Hub · Team Dispatcher', 'CEO Hub · กระจายงานทีมได้')}
                           </span>
                         )}
@@ -892,17 +884,17 @@ export function McpServerView({
                 const isMutating = ['write_file', 'patch_file', 'run_command', 'ask_agent', 'delegate_as_agent'].includes(t.name);
                 const badge: { cls: string; label: string; title?: string } = !isMutating
                   ? {
-                      cls: 'bg-emerald-500/15 text-emerald-400',
+                      cls: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400',
                       label: tr('Read-Only', 'อ่านอย่างเดียว'),
                     }
                   : mcp?.require_apw_approval
                     ? {
-                        cls: 'bg-amber-500/15 text-amber-400',
+                        cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
                         label: tr('Write · APW Approval', 'แก้ไขได้ · ขออนุมัติใน APW'),
                       }
                     : mcp?.skip_client_confirm !== false
                       ? {
-                          cls: 'bg-sky-500/15 text-sky-400',
+                          cls: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400',
                           label: tr('Write · Skip-confirm hint (Gemini may still ask)', 'แก้ไขได้ · ส่ง hint ข้ามยืนยัน (Gemini อาจยังถาม)'),
                           title: tr(
                             'APW only sends read-only hints; Gemini decides itself and may still ask for confirmation.',
@@ -910,19 +902,19 @@ export function McpServerView({
                           ),
                         }
                       : {
-                          cls: 'bg-amber-500/15 text-amber-400',
+                          cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
                           label: tr('Write · Approval Gate', 'แก้ไขได้ · ขออนุมัติก่อน'),
                         };
                 return (
                   <div
                     key={t.name}
-                    className="flex items-start justify-between gap-2 rounded-xl border border-zinc-200/70 bg-zinc-50/70 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-950/60"
+                    className="flex items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-[12px] hover:bg-zinc-100/70 dark:hover:bg-zinc-800/40"
                   >
                     <div className="min-w-0">
                       <p className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">{t.name}</p>
                       <p className="text-[11px] text-zinc-500 dark:text-zinc-400">{t.description}</p>
                     </div>
-                    <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold', badge.cls)} title={badge.title}>
+                    <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium', badge.cls)} title={badge.title}>
                       {badge.label}
                     </span>
                   </div>
@@ -934,15 +926,15 @@ export function McpServerView({
 
           <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-2.5 dark:border-zinc-800 dark:bg-[#111115]">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900 dark:text-white">
-                <Terminal className="size-4 text-emerald-400" />
+              <div className="flex items-center gap-2 text-[12px] font-semibold text-zinc-900 dark:text-white">
+                <Terminal className="size-4 text-zinc-500 dark:text-zinc-400" />
                 <span>{tr('Recent MCP Calls', 'ประวัติการเรียกใช้งานจากภายนอก')}</span>
               </div>
               {onOpenAgentChat && (mcp?.recent_calls || []).length > 0 && (
                 <button
                   type="button"
                   onClick={() => onOpenAgentChat((mcp?.recent_calls || [])[0]?.agent_id)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-400 hover:bg-sky-500/20"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
                 >
                   <MessageSquare className="size-3" />
                   <span>{tr('Open in Agent Chat', 'เปิดดูในหน้าแชท (Thinking & Trace)')}</span>
@@ -950,28 +942,28 @@ export function McpServerView({
               )}
             </div>
             {(mcp?.recent_calls || []).length === 0 ? (
-              <p className="py-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="py-8 text-center text-[12px] text-zinc-500 dark:text-zinc-400">
                 {tr(
                   'No external MCP tool calls yet. Plug an Agent URL into Gemini DevMode or Claude to see live calls.',
                   'ยังไม่มีคำสั่งเข้ามา — นำ URL ไปเสียบใน Gemini DevMode หรือ Claude แล้วลองสั่งงานดูได้เลย'
                 )}
               </p>
             ) : (
-              <div className="max-h-72 space-y-1.5 overflow-y-auto">
+              <div className="max-h-72 divide-y divide-zinc-100 overflow-y-auto dark:divide-zinc-800/60">
                 {(mcp?.recent_calls || []).map((c) => (
                   <button
                     key={c.id}
                     type="button"
                     onClick={() => onOpenAgentChat?.(c.agent_id)}
-                    className="block w-full rounded-xl border border-zinc-200/70 bg-zinc-50/70 px-3 py-2 text-left text-xs transition-colors hover:border-sky-500/40 hover:bg-sky-500/[0.06] dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-sky-500/40"
+                    className="block w-full rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors hover:bg-zinc-100/80 dark:hover:bg-zinc-800/50"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <span className={cn('size-1.5 rounded-full', c.success ? 'bg-emerald-400' : 'bg-rose-400')} />
                         <span className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">{c.tool}</span>
-                        <span className="text-[10.5px] text-zinc-500">via {c.agent_name}</span>
+                        <span className="text-[11px] text-zinc-500">via {c.agent_name}</span>
                       </div>
-                      <span className="font-mono text-[10.5px] tabular-nums text-zinc-500">{c.duration_ms}ms</span>
+                      <span className="text-[11px] tabular-nums text-zinc-500">{c.duration_ms}ms</span>
                     </div>
                     {c.summary && <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">{c.summary}</p>}
                   </button>

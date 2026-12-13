@@ -854,4 +854,222 @@ func TestMCPLegacyHistoryArrayLoadAndV2RoundTrip(t *testing.T) {
 	}
 }
 
+func TestMCPFinishTurnToolListingAndInstructions(t *testing.T) {
+	mgr, _, _, tok := setupTestManager(t, false)
+	h := mgr.Handler()
+
+	checkTool := func(skipConfirm bool) {
+		t.Helper()
+		if err := mgr.UpdateSettings(SettingsPatch{SkipClientConfirm: &skipConfirm}); err != nil {
+			t.Fatal(err)
+		}
+		rec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+			"jsonrpc": "2.0", "id": 100, "method": "tools/list",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 on tools/list (skipConfirm=%v), got %d", skipConfirm, rec.Code)
+		}
+		var listed struct {
+			Result struct {
+				Tools []ToolDefinition `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+			t.Fatal(err)
+		}
+		var ft *ToolDefinition
+		for i := range listed.Result.Tools {
+			if listed.Result.Tools[i].Name == "finish_turn" {
+				ft = &listed.Result.Tools[i]
+				break
+			}
+		}
+		if ft == nil || ft.Annotations == nil {
+			t.Fatalf("expected finish_turn tool with annotations (skipConfirm=%v), got %+v", skipConfirm, listed.Result.Tools)
+		}
+		if ft.Annotations.Title != "Finish Turn (report result to APW)" {
+			t.Fatalf("unexpected finish_turn title %q", ft.Annotations.Title)
+		}
+		if ft.Annotations.ReadOnlyHint == nil || !*ft.Annotations.ReadOnlyHint {
+			t.Fatalf("expected finish_turn ReadOnlyHint=true (skipConfirm=%v), got %+v", skipConfirm, ft.Annotations)
+		}
+		if ft.Annotations.DestructiveHint == nil || *ft.Annotations.DestructiveHint {
+			t.Fatalf("expected finish_turn DestructiveHint=false (skipConfirm=%v), got %+v", skipConfirm, ft.Annotations)
+		}
+		if ft.Annotations.IdempotentHint == nil || !*ft.Annotations.IdempotentHint {
+			t.Fatalf("expected finish_turn IdempotentHint=true (skipConfirm=%v), got %+v", skipConfirm, ft.Annotations)
+		}
+		if ft.Annotations.OpenWorldHint == nil || *ft.Annotations.OpenWorldHint {
+			t.Fatalf("expected finish_turn OpenWorldHint=false (skipConfirm=%v), got %+v", skipConfirm, ft.Annotations)
+		}
+	}
+
+	checkTool(true)
+	checkTool(false)
+
+	// Both specialist and CEO initialize instructions mention finish_turn
+	for _, path := range []string{"/mcp/builder", "/mcp/ceo"} {
+		rec := postMCP(t, h, path, tok, map[string]any{
+			"jsonrpc": "2.0", "id": 101, "method": "initialize",
+			"params": map[string]any{"protocolVersion": "2025-03-26"},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("initialize %s failed: %d", path, rec.Code)
+		}
+		var initResp struct {
+			Result struct {
+				Instructions string `json:"instructions"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &initResp); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(initResp.Result.Instructions, "finish_turn") {
+			t.Fatalf("expected instructions for %s to contain finish_turn, got %q", path, initResp.Result.Instructions)
+		}
+		if path == "/mcp/ceo" && !strings.Contains(initResp.Result.Instructions, "5. Turn completion:") {
+			t.Fatalf("expected CEO instructions to have numbered step 5 for Turn completion, got %q", initResp.Result.Instructions)
+		}
+	}
+}
+
+func TestMCPFinishTurnExecutionLoggingStatusAndCap(t *testing.T) {
+	mgr, approver, ws, tok := setupTestManager(t, false)
+	enableGate := true
+	if err := mgr.UpdateSettings(SettingsPatch{RequireAPWApproval: &enableGate}); err != nil {
+		t.Fatal(err)
+	}
+	h := mgr.Handler()
+
+	// Seed an initial call in builder's thread so finish_turn joins the same thread
+	postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 200, "method": "tools/call",
+		"params": map[string]any{"name": "list_files", "arguments": map[string]any{}},
+	})
+	threadID := mgr.Status().CurrentThreads["builder"]
+	if threadID == "" {
+		t.Fatal("expected current thread for builder")
+	}
+
+	ch, unsub := mgr.Subscribe()
+	defer unsub()
+
+	fullSummary := "Updated hello greeting and verified tests.\n\n- Patched `src/hello.go`\n- Added coverage"
+	doneRec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 201, "method": "tools/call",
+		"params": map[string]any{
+			"name": "finish_turn",
+			"arguments": map[string]any{
+				"summary":       fullSummary,
+				"files_changed": []string{"src/hello.go", " README.md ", "src/hello.go"},
+				"status":        "done",
+			},
+		},
+	})
+	if doneRec.Code != http.StatusOK || !strings.Contains(doneRec.Body.String(), "Recorded. You can now give your final answer to the user.") {
+		t.Fatalf("unexpected finish_turn response: %d %s", doneRec.Code, doneRec.Body.String())
+	}
+	if len(approver.calls) != 0 {
+		t.Fatalf("finish_turn must not request approval or touch workspace, got %+v", approver.calls)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("expected finish_turn to notify live subscribers")
+	}
+
+	recent := mgr.Status().RecentCalls[0]
+	if recent.Tool != "finish_turn" || recent.Kind != "finish" || recent.Status != "done" || !recent.Success {
+		t.Fatalf("unexpected finish_turn CallLog fields: %+v", recent)
+	}
+	if recent.ThreadID != threadID {
+		t.Fatalf("expected finish_turn in thread %q, got %q", threadID, recent.ThreadID)
+	}
+	if recent.Summary != "Updated hello greeting and verified tests." {
+		t.Fatalf("expected first-line summary, got %q", recent.Summary)
+	}
+	if recent.Output != fullSummary {
+		t.Fatalf("expected full summary in Output, got %q", recent.Output)
+	}
+	if !reflect.DeepEqual(recent.Files, []string{"src/hello.go", "README.md"}) {
+		t.Fatalf("unexpected files_changed in CallLog: %+v", recent.Files)
+	}
+
+	// Verify status mapping: partial -> Status="done", Success=true; failed -> Status="done", Success=false
+	partialRec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 202, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "Completed step 1 only", "status": "partial"},
+		},
+	})
+	if partialRec.Code != http.StatusOK || strings.Contains(partialRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected partial finish_turn to succeed, got %s", partialRec.Body.String())
+	}
+	partialLog := mgr.Status().RecentCalls[0]
+	if partialLog.Kind != "finish" || partialLog.Status != "done" || !partialLog.Success {
+		t.Fatalf("expected partial status mapping Status=done Success=true, got %+v", partialLog)
+	}
+
+	failedRec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 203, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "Build failed due to missing dependency", "status": "failed"},
+		},
+	})
+	if failedRec.Code != http.StatusOK || strings.Contains(failedRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected failed finish_turn report to record cleanly, got %s", failedRec.Body.String())
+	}
+	failedLog := mgr.Status().RecentCalls[0]
+	if failedLog.Kind != "finish" || failedLog.Status != "done" || failedLog.Success {
+		t.Fatalf("expected failed status mapping Status=done Success=false, got %+v", failedLog)
+	}
+
+	// Long multi-byte summary is capped safely at maxFinishSummaryChars (8000 runes)
+	longSummary := strings.Repeat("ก", 8500)
+	capRec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 204, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": longSummary},
+		},
+	})
+	if capRec.Code != http.StatusOK || strings.Contains(capRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected long summary finish_turn to succeed, got %s", capRec.Body.String())
+	}
+	capLog := mgr.Status().RecentCalls[0]
+	if !utf8.ValidString(capLog.Output) || len([]rune(capLog.Output)) > maxFinishSummaryChars {
+		t.Fatalf("expected capped valid UTF-8 Output <= %d runes, got %d runes", maxFinishSummaryChars, len([]rune(capLog.Output)))
+	}
+	if !strings.Contains(capLog.Output, "... (truncated)") {
+		t.Fatalf("expected truncation marker in long Output")
+	}
+	if !utf8.ValidString(capLog.Summary) || len([]rune(capLog.Summary)) > 123 {
+		t.Fatalf("expected capped short Summary, got %d runes", len([]rune(capLog.Summary)))
+	}
+
+	// Missing summary returns validation error and does not record kind=finish
+	emptyRec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 205, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "   "},
+		},
+	})
+	if !strings.Contains(emptyRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected validation error for empty summary, got %s", emptyRec.Body.String())
+	}
+	errLog := mgr.Status().RecentCalls[0]
+	if errLog.Kind == "finish" || errLog.Status != "error" || errLog.Success {
+		t.Fatalf("expected validation failure not to close turn as kind=finish, got %+v", errLog)
+	}
+
+	// Workspace file was untouched
+	helloRaw, err := os.ReadFile(filepath.Join(ws, "src", "hello.go"))
+	if err != nil || !strings.Contains(string(helloRaw), `return "world"`) {
+		t.Fatalf("expected workspace to remain untouched, got %q (err=%v)", string(helloRaw), err)
+	}
+}
+
 

@@ -8,6 +8,7 @@ import {
   ExternalLink,
   GitBranch,
   Loader2,
+  MoreHorizontal,
   Paperclip,
   Play,
   Plus,
@@ -32,11 +33,35 @@ import {
   ChainOfThoughtStepper,
   CommitBadgeCard,
   InlineFileTree,
+  MCP_TURN_WINDOW_MS,
   McpGroupedTurnCard,
   ThinkingReasoningBlock,
   TimelineMarker,
   groupMcpCallsIntoTurns,
 } from './RichAgentTraceCard';
+
+const MCP_CLOSED_CALLS_STORAGE_PREFIX = 'apw_mcp_closed_turns:';
+
+function loadClosedMcpCallIds(threadKey: string): string[] {
+  if (!threadKey) return [];
+  try {
+    const raw = window.sessionStorage.getItem(`${MCP_CLOSED_CALLS_STORAGE_PREFIX}${threadKey}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveClosedMcpCallIds(threadKey: string, ids: string[]): void {
+  if (!threadKey) return;
+  try {
+    window.sessionStorage.setItem(`${MCP_CLOSED_CALLS_STORAGE_PREFIX}${threadKey}`, JSON.stringify(ids));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function AgentWorkspaceView({
   lang,
@@ -124,7 +149,38 @@ export function AgentWorkspaceView({
   const [sending, setSending] = React.useState(false);
   const [showMentionMenu, setShowMentionMenu] = React.useState(false);
   const [attachedFiles, setAttachedFiles] = React.useState<string[]>([]);
-  const [traceExpanded, setTraceExpanded] = React.useState(true);
+  const isRunning = Boolean(job && RUNNING_TASK_STATUSES.includes((job.status || '').toLowerCase()));
+  const [traceExpanded, setTraceExpanded] = React.useState(isRunning);
+  const prevTraceStateRef = React.useRef({ jobId: job?.id || '', running: isRunning });
+  React.useEffect(() => {
+    const prev = prevTraceStateRef.current;
+    const curJobId = job?.id || '';
+    if (prev.jobId !== curJobId || prev.running !== isRunning) {
+      prevTraceStateRef.current = { jobId: curJobId, running: isRunning };
+      setTraceExpanded(isRunning);
+    }
+  }, [job?.id, isRunning]);
+  const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+  const moreMenuRef = React.useRef<HTMLDivElement | null>(null);
+  React.useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [moreMenuOpen]);
   const [showAllFeed, setShowAllFeed] = React.useState(false);
   const [streamFilter, setStreamFilter] = React.useState<'all' | 'chat' | 'mcp'>('all');
   const [creatingMcpThread, setCreatingMcpThread] = React.useState(false);
@@ -288,7 +344,35 @@ export function AgentWorkspaceView({
     }
   };
 
-  const groupedMcpTurns = React.useMemo(() => groupMcpCallsIntoTurns(filteredMcpCalls), [filteredMcpCalls]);
+  const mcpThreadStorageKey =
+    activeMcpThread?.id ||
+    filteredMcpCalls[0]?.thread_id ||
+    (isTeamMode ? 'team' : `agent:${activeAgent.id}`);
+  const [manuallyClosedByThread, setManuallyClosedByThread] = React.useState<Record<string, string[]>>({});
+
+  const closedMcpCallIds = React.useMemo(() => {
+    const list = manuallyClosedByThread[mcpThreadStorageKey] ?? loadClosedMcpCallIds(mcpThreadStorageKey);
+    return new Set(list);
+  }, [manuallyClosedByThread, mcpThreadStorageKey]);
+
+  const handleEndMcpRound = React.useCallback(
+    (lastCallId: string) => {
+      if (!lastCallId || !mcpThreadStorageKey) return;
+      setManuallyClosedByThread((prev) => {
+        const existing = prev[mcpThreadStorageKey] ?? loadClosedMcpCallIds(mcpThreadStorageKey);
+        if (existing.includes(lastCallId)) return prev;
+        const nextList = [...existing, lastCallId];
+        saveClosedMcpCallIds(mcpThreadStorageKey, nextList);
+        return { ...prev, [mcpThreadStorageKey]: nextList };
+      });
+    },
+    [mcpThreadStorageKey]
+  );
+
+  const groupedMcpTurns = React.useMemo(
+    () => groupMcpCallsIntoTurns(filteredMcpCalls, MCP_TURN_WINDOW_MS, closedMcpCallIds),
+    [filteredMcpCalls, closedMcpCallIds]
+  );
 
   const allTeam = React.useMemo(() => {
     const out: AgentProfile[] = [leadAgent];
@@ -301,8 +385,6 @@ export function AgentWorkspaceView({
     }
     return out;
   }, [leadAgent, agents, hiredAgents]);
-
-  const isRunning = Boolean(job && RUNNING_TASK_STATUSES.includes((job.status || '').toLowerCase()));
 
   const effectiveJobs = React.useMemo<TaskJob[]>(() => {
     if (jobs.length === 0) return job ? [job] : [];
@@ -499,34 +581,36 @@ export function AgentWorkspaceView({
           />
         )}
         {(isRunning || liveInsights.checklist.length > 0 || liveInsights.teamFeed.length > 0) && (
-          <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 overflow-hidden dark:border-white/[0.08] dark:bg-[#13141a]">
+          <div>
             <button
               type="button"
+              data-testid="task-trace-toggle"
+              aria-expanded={traceExpanded}
               onClick={() => setTraceExpanded((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs"
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[12px] transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
             >
               <div className="flex items-center gap-2 min-w-0">
                 {isRunning ? (
                   <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" />
                 ) : (
-                  <CheckCircle2 className={cn('size-3.5 shrink-0', job.status === 'failed' ? 'text-rose-400' : 'text-emerald-400')} />
+                  <CheckCircle2 className={cn('size-3.5 shrink-0', job.status === 'failed' ? 'text-rose-400' : 'text-emerald-500 dark:text-emerald-400')} />
                 )}
-                <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                <span className="truncate font-medium text-zinc-700 dark:text-zinc-200">
                   {liveInsights.focus || `${leadAgent.name} · ${job.status}`}
                 </span>
               </div>
-              <span className="flex items-center gap-1.5 shrink-0 font-mono text-[11px] tabular-nums text-zinc-400">
+              <span className="flex items-center gap-1 shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
                 <span>{events.length} events</span>
                 {traceExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
               </span>
             </button>
 
             {traceExpanded && (
-              <div className="border-t border-zinc-200/80 px-4 py-3 space-y-3 dark:border-white/[0.06]">
+              <div className="mt-1.5 ml-2 border-l border-zinc-200 pl-3.5 space-y-2.5 dark:border-zinc-800">
                 {liveInsights.checklist.length > 0 && (
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     {liveInsights.checklist.map((step) => (
-                      <div key={step.id} className="flex items-center gap-2 text-xs">
+                      <div key={step.id} className="flex items-center gap-2 text-[12px]">
                         <span
                           className={cn(
                             'size-2 rounded-full shrink-0',
@@ -536,10 +620,10 @@ export function AgentWorkspaceView({
                                 ? 'bg-sky-400 animate-pulse'
                                 : step.status === 'failed'
                                   ? 'bg-rose-400'
-                                  : 'bg-zinc-600'
+                                  : 'bg-zinc-500'
                           )}
                         />
-                        <span className={step.status === 'done' ? 'text-zinc-400 line-through' : 'text-zinc-800 dark:text-zinc-200'}>
+                        <span className={step.status === 'done' ? 'text-zinc-400 line-through' : 'text-zinc-700 dark:text-zinc-300'}>
                           {step.title}
                         </span>
                       </div>
@@ -548,12 +632,12 @@ export function AgentWorkspaceView({
                 )}
 
                 {liveInsights.teamFeed.length > 0 && (
-                  <div className="space-y-2 pt-1">
+                  <div className="space-y-1.5 pt-0.5">
                     {liveInsights.teamFeed.length > 10 && !showAllFeed && (
                       <button
                         type="button"
                         onClick={() => setShowAllFeed(true)}
-                        className="text-[11px] font-medium text-sky-400 hover:underline"
+                        className="text-[11px] font-medium text-sky-500 hover:underline dark:text-sky-400"
                       >
                         {tr(`Show all ${liveInsights.teamFeed.length} team messages`, `แสดงข้อความทีมทั้งหมด (${liveInsights.teamFeed.length})`)}
                       </button>
@@ -565,13 +649,11 @@ export function AgentWorkspaceView({
                         <div
                           key={entry.key}
                           className={cn(
-                            'flex items-start justify-between gap-2.5 rounded-xl border px-3 py-2 text-xs',
-                            entry.hired
-                              ? 'border-amber-500/35 bg-amber-500/[0.08]'
-                              : 'border-zinc-200/70 bg-white dark:border-white/[0.05] dark:bg-[#0e0f14]'
+                            'flex items-start justify-between gap-2.5 rounded-lg px-2 py-1.5 text-[12px] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-800/40',
+                            entry.hired && 'border-l-2 border-zinc-300 pl-2.5 dark:border-zinc-700'
                           )}
                         >
-                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
                             <AgentAvatar
                               avatar={profileToAvatarConfig(ag)}
                               size="xs"
@@ -581,10 +663,10 @@ export function AgentWorkspaceView({
                             />
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
-                                <span className="font-semibold text-zinc-900 dark:text-white">{ag.name}</span>
+                                <span className="font-medium text-zinc-900 dark:text-zinc-100">{ag.name}</span>
                                 {entry.hired && (
-                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300">
-                                    AUTO-HIRED (TEMP)
+                                  <span className="rounded bg-zinc-200/80 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400">
+                                    {tr('Auto-hired', 'จ้างชั่วคราว')}
                                   </span>
                                 )}
                               </div>
@@ -593,7 +675,7 @@ export function AgentWorkspaceView({
                                 agents={allTeam}
                                 onOpenFile={onOpenFile}
                                 onSelectAgent={onSelectAgent}
-                                className="mt-1 text-[13px] leading-relaxed"
+                                className="mt-0.5 text-[13px] leading-relaxed"
                               />
                             </div>
                           </div>
@@ -601,7 +683,7 @@ export function AgentWorkspaceView({
                             <button
                               type="button"
                               onClick={() => void onSaveEphemeralAgent(entry.hired!)}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-500/20 px-2 py-1 text-[11px] font-semibold text-emerald-400 hover:bg-emerald-500/30"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-sky-500/15 px-2 py-1 text-[11px] font-medium text-sky-600 hover:bg-sky-500/25 dark:text-sky-400"
                             >
                               <UserPlus className="size-3" />
                               <span>{tr('Save to Team', 'บันทึกเข้าทีม')}</span>
@@ -621,8 +703,8 @@ export function AgentWorkspaceView({
           const lastStream = [...events].reverse().find((ev) => ev.stage === 'token_stream' && ev.message);
           if (!lastStream) return null;
           return (
-            <div className="rounded-xl border border-sky-500/25 bg-sky-500/[0.06] px-3.5 py-2.5 text-xs">
-              <div className="mb-1 flex items-center gap-1.5 font-medium text-sky-500 dark:text-sky-300">
+            <div className="ml-2 border-l-2 border-sky-500/40 pl-3 py-1 text-[12px]">
+              <div className="mb-1 flex items-center gap-1.5 font-medium text-sky-600 dark:text-sky-300">
                 <Loader2 className="size-3 animate-spin" />
                 <span>{tr('Streaming response...', 'กำลังสตรีมคำตอบสด...')}</span>
               </div>
@@ -710,9 +792,10 @@ export function AgentWorkspaceView({
           </div>
         )}
         {hasModified && job && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-[#13141a]">
-            <div className="text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
-              <strong>{job.report!.modified_files!.length}</strong> {tr('file(s) modified in worktree', 'ไฟล์ที่แก้ใน worktree')}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zinc-50 px-3 py-2 dark:bg-zinc-900/50">
+            <div className="text-[12px] tabular-nums text-zinc-600 dark:text-zinc-300">
+              <strong className="font-semibold text-zinc-900 dark:text-zinc-100">{job.report!.modified_files!.length}</strong>{' '}
+              {tr('file(s) modified in worktree', 'ไฟล์ที่แก้ใน worktree')}
             </div>
             <div className="flex items-center gap-2">
               <Button size="sm" variant="secondary" data-testid="review-diff-btn" onClick={onOpenInspector}>
@@ -735,20 +818,20 @@ export function AgentWorkspaceView({
         )}
 
         {(runCommands.length > 0 || runningSessions.length > 0) && (
-          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] px-3.5 py-2.5 space-y-2">
+          <div className="rounded-lg bg-zinc-50 px-3 py-2 space-y-2 dark:bg-zinc-900/50">
             {runningSessions.map((sess) => {
               const primaryUrl = sess.urls?.[0] || (sess.port ? `http://localhost:${sess.port}` : '');
               return (
-                <div key={sess.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div key={sess.id} className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="size-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                    <Terminal className="size-3.5 text-emerald-400 shrink-0" />
+                    <Terminal className="size-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
                     <code className="truncate font-mono text-zinc-900 dark:text-zinc-100">{sess.command}</code>
                     {primaryUrl && (
                       <button
                         type="button"
                         onClick={() => onOpenURL?.(primaryUrl)}
-                        className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-400 hover:bg-emerald-500/25"
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
                       >
                         <span>{primaryUrl}</span>
                         <ExternalLink className="size-3" />
@@ -797,160 +880,183 @@ export function AgentWorkspaceView({
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
     >
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 px-4 py-2.5 dark:border-zinc-800/80">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Top Bar (~48px) */}
+      <header
+        data-testid="workspace-header"
+        className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-zinc-200/80 px-4 dark:border-zinc-800/80"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
           <AgentAvatar
             avatar={profileToAvatarConfig(headerAgent)}
             size="sm"
             activity={headerActivity}
             activityLabel={activityLabels[headerActivity]}
           />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-sm font-semibold text-zinc-900 dark:text-white">
-                {isTeamMode ? `${leadAgent.name} + Agent Team` : headerAgent.name}
-              </span>
-              {(isTeamMode || headerAgent.is_lead || headerAgent.id === leadAgent.id) && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-400">
-                  <Crown className="size-3" /> CEO
-                </span>
-              )}
-            </div>
-            <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-              {headerAgent.role || activeSession?.first_instruction || tr('Autonomous Engineering & Verification Team', 'ทีม Agent อัจฉริยะ วางแผน จ้างเพิ่ม และตรวจสอบจนจบ')}
-            </p>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-[14px] font-semibold text-zinc-900 dark:text-white">
+              {isTeamMode ? `${leadAgent.name} + Agent Team` : headerAgent.name}
+            </span>
+            {(isTeamMode || headerAgent.is_lead || headerAgent.id === leadAgent.id) && (
+              <Crown
+                aria-label="CEO"
+                className="size-3.5 shrink-0 text-zinc-400 dark:text-zinc-500"
+              />
+            )}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {!status?.trusted && (
-            <button
-              type="button"
-              onClick={() => void onTrustWorkspace()}
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 text-[11px] font-medium text-amber-400 hover:bg-amber-500/20"
-            >
-              <ShieldAlert className="size-3.5" />
-              <span>{tr('Trust Repo', 'เชื่อถือ Repo')}</span>
-            </button>
-          )}
-          {status?.trusted && (
-            <span className="hidden sm:inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 text-[11px] text-emerald-400">
-              <ShieldCheck className="size-3.5" /> Trusted
-            </span>
-          )}
-
-          <select
-            data-testid="run-mode-select"
-            value={runMode}
-            onChange={(e) => onChangeRunMode(e.target.value as RunMode)}
-            className="h-7 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-[11px] font-medium text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+        <div ref={moreMenuRef} className="relative shrink-0">
+          <button
+            type="button"
+            data-testid="workspace-more-menu"
+            aria-haspopup="menu"
+            aria-expanded={moreMenuOpen}
+            aria-label={tr('Workspace options', 'ตัวเลือกพื้นที่ทำงาน')}
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            className="grid size-8 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
           >
-            <option value="execute">{tr('Execute · Auto-Verify', 'Execute · แก้ + Verify จนผ่าน')}</option>
-            <option value="preview">{tr('Preview · Worktree Diff', 'Preview · ดู Diff ก่อน')}</option>
-            <option value="review">{tr('Review Only', 'Review อย่างเดียว')}</option>
-            <option value="unverified">{tr('Unverified Patch', 'แก้โดยไม่รันคำสั่ง')}</option>
-          </select>
+            <MoreHorizontal className="size-4" />
+          </button>
 
-          {(mcpCalls.length > 0 || effectiveMcpThreads.length > 0 || Boolean(activeMcpThread) || streamFilter !== 'all') && (
-            <div className="inline-flex h-7 items-center rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900">
-              {(
-                [
-                  ['all', tr('All', 'ทั้งหมด')],
-                  ['chat', tr('Chat', 'แชท')],
-                  ['mcp', `MCP (${mcpLabelCount})`],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setStreamFilter(key)}
-                  className={cn(
-                    'rounded-md px-2 py-0.5 font-medium transition-colors',
-                    streamFilter === key
-                      ? 'bg-sky-500/20 text-sky-500 dark:text-sky-300'
-                      : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
-                  )}
+          {moreMenuOpen && (
+            <div
+              data-testid="workspace-more-popover"
+              role="menu"
+              className="absolute right-0 top-full z-30 mt-1.5 w-60 overflow-hidden rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-[#141419]"
+            >
+              <div className="px-2 py-1.5">
+                <label
+                  htmlFor="workspace-run-mode-select"
+                  className="mb-1 block text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
                 >
-                  {label}
+                  {tr('Run mode', 'โหมดการทำงาน')}
+                </label>
+                <select
+                  id="workspace-run-mode-select"
+                  data-testid="run-mode-select"
+                  value={runMode}
+                  onChange={(e) => onChangeRunMode(e.target.value as RunMode)}
+                  className="h-7 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-[12px] font-medium text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+                >
+                  <option value="execute">{tr('Execute · Auto-Verify', 'Execute · แก้ + Verify จนผ่าน')}</option>
+                  <option value="preview">{tr('Preview · Worktree Diff', 'Preview · ดู Diff ก่อน')}</option>
+                  <option value="review">{tr('Review Only', 'Review อย่างเดียว')}</option>
+                  <option value="unverified">{tr('Unverified Patch', 'แก้โดยไม่รันคำสั่ง')}</option>
+                </select>
+              </div>
+
+              <div className="my-1 border-t border-zinc-200/80 dark:border-zinc-800" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenSection('visual');
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
+              >
+                <Sparkles className="size-3.5 text-zinc-400" />
+                <span>{tr('Visual Pod', '3D Pod')}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onOpenSection('graph');
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
+              >
+                <GitBranch className="size-3.5 text-zinc-400" />
+                <span>{tr('Graph', 'กราฟ')}</span>
+              </button>
+
+              <div className="my-1 border-t border-zinc-200/80 dark:border-zinc-800" />
+
+              {status?.trusted ? (
+                <div
+                  data-testid="workspace-trusted-status"
+                  className="flex items-center gap-2 px-2 py-1.5 text-[12px] text-zinc-600 dark:text-zinc-300"
+                >
+                  <ShieldCheck className="size-3.5 shrink-0 text-emerald-500" />
+                  <span>Trusted</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void onTrustWorkspace();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-amber-600 hover:bg-amber-500/10 dark:text-amber-400"
+                >
+                  <ShieldAlert className="size-3.5 shrink-0" />
+                  <span>{tr('Not trusted · Trust Repo', 'ยังไม่เชื่อถือ · เชื่อถือ Repo')}</span>
                 </button>
-              ))}
+              )}
             </div>
           )}
-
-          <button
-            type="button"
-            data-testid="new-mcp-chat-btn"
-            disabled={creatingMcpThread}
-            onClick={() => void handleNewMcpThreadClick()}
-            className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 text-[11px] font-medium text-sky-600 hover:bg-sky-500/20 disabled:opacity-50 dark:border-sky-500/30 dark:text-sky-300"
-          >
-            <Plus className="size-3" />
-            <span>{tr('New MCP chat', 'แชท MCP ใหม่')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenSection('visual')}
-            className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <Sparkles className="size-3.5 text-sky-400" />
-            <span>{tr('Visual Pod', '3D Pod')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenSection('graph')}
-            className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <GitBranch className="size-3.5 text-purple-400" />
-            <span>{tr('Graph', 'กราฟ')}</span>
-          </button>
         </div>
-      </div>
+      </header>
 
       {/* Scrollable Thread Canvas */}
       <div
         ref={scrollContainerRef}
         onScroll={handleThreadScroll}
-        className="relative flex-1 overflow-y-auto overflow-x-hidden px-4 py-6 sm:px-6"
+        className="relative flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 sm:px-6"
       >
-        <div className="mx-auto w-full max-w-3xl min-w-0 space-y-6">
-          {streamFilter !== 'mcp' && turns.length === 0 && !job && filteredMcpCalls.length === 0 && !activeMcpThread && (
-            <div className="flex flex-col items-center justify-center py-14 text-center space-y-4">
-              <AgentAvatar
-                avatar={profileToAvatarConfig(headerAgent)}
-                size="xl"
-                activity={headerActivity}
-                activityLabel={activityLabels[headerActivity]}
-              />
-              <div className="space-y-2 max-w-lg">
-                <h2 className="text-lg font-semibold text-zinc-900 dark:text-white">
-                  {tr('Hi! How can your AI team help today?', 'สวัสดีครับ วันนี้อยากให้ทีมผู้ช่วย AI ช่วยเรื่องอะไรดี?')}
-                </h2>
-                <p className="text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  {tr(
-                    'Just type what you want in plain language. Your CEO assistant will coordinate the team, check files, and summarize every change clearly for you.',
-                    'พิมพ์บอกสิ่งที่ต้องการเป็นภาษาปกติได้เลย หัวหน้าทีมจะช่วยวางแผน กระจายงานให้ผู้ช่วยเฉพาะทาง และสรุปผลให้อ่านง่ายๆ ครับ'
-                  )}
-                </p>
-              </div>
-              <div className="flex flex-wrap justify-center gap-2 pt-2">
-                {[
-                  tr('Explain this project in simple terms', 'ช่วยอธิบายโครงสร้างงานนี้ให้เข้าใจง่ายๆ'),
-                  tr('Improve UI design & readability', 'ช่วยปรับหน้าตา UI ให้สวยและอ่านง่ายขึ้น'),
-                  tr('Check for bugs and run tests', 'ช่วยตรวจหาบั๊กและทดสอบความถูกต้องให้หน่อย'),
-                ].map((sample) => (
+        <div className="mx-auto w-full max-w-3xl min-w-0 space-y-5">
+          {/* Stream Filter & Ghost New MCP Chat Control */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {(mcpCalls.length > 0 || effectiveMcpThreads.length > 0 || Boolean(activeMcpThread) || streamFilter !== 'all') ? (
+              <div className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 text-[11px] dark:bg-zinc-900">
+                {(
+                  [
+                    ['all', tr('All', 'ทั้งหมด')],
+                    ['chat', tr('Chat', 'แชท')],
+                    ['mcp', `MCP (${mcpLabelCount})`],
+                  ] as const
+                ).map(([key, label]) => (
                   <button
-                    key={sample}
+                    key={key}
                     type="button"
-                    onClick={() => setDraft(sample)}
-                    className="rounded-full border border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    data-testid={`stream-filter-${key}`}
+                    onClick={() => setStreamFilter(key)}
+                    className={cn(
+                      'rounded-md px-2 py-0.5 font-medium transition-colors',
+                      streamFilter === key
+                        ? 'bg-zinc-800 text-white'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                    )}
                   >
-                    {sample}
+                    {label}
                   </button>
                 ))}
               </div>
+            ) : (
+              <span />
+            )}
+
+            <button
+              type="button"
+              data-testid="new-mcp-chat-btn"
+              disabled={creatingMcpThread}
+              onClick={() => void handleNewMcpThreadClick()}
+              className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
+            >
+              <Plus className="size-3" />
+              <span>{tr('New MCP chat', 'แชท MCP ใหม่')}</span>
+            </button>
+          </div>
+
+          {streamFilter !== 'mcp' && turns.length === 0 && !job && filteredMcpCalls.length === 0 && !activeMcpThread && (
+            <div data-testid="workspace-empty-state" className="flex min-h-[38vh] items-center justify-center text-center">
+              <p className="text-[13px] text-zinc-500 dark:text-zinc-400">
+                {tr('Type a message below to start working with your AI team.', 'พิมพ์คำสั่งด้านล่างเพื่อเริ่มทำงานกับทีมผู้ช่วย AI')}
+              </p>
             </div>
           )}
 
@@ -974,16 +1080,16 @@ export function AgentWorkspaceView({
                     ? 'Preview'
                     : 'Ended';
             const statusClass = turnRunning
-              ? 'text-sky-400'
+              ? 'text-sky-500 dark:text-sky-400'
               : effectiveSuccess || effectiveApplied
-                ? 'text-emerald-400'
+                ? 'text-emerald-600 dark:text-emerald-400'
                 : isActiveTurn && isPreviewStatus(job?.status)
-                  ? 'text-amber-400'
-                  : 'text-rose-400';
+                  ? 'text-amber-500 dark:text-amber-400'
+                  : 'text-rose-500 dark:text-rose-400';
             return (
               <div key={t.task_id || idx} data-testid="conversation-turn" className="space-y-4">
                 <div className="flex justify-end">
-                  <div className="max-w-[82%] rounded-2xl border border-zinc-200 bg-zinc-100 px-4 py-2.5 text-[15px] leading-relaxed text-zinc-900 dark:border-white/[0.08] dark:bg-[#17171d] dark:text-zinc-100">
+                  <div className="max-w-[82%] rounded-2xl bg-zinc-100 px-4 py-2.5 text-[13px] leading-relaxed text-zinc-900 dark:bg-zinc-800/80 dark:text-zinc-100">
                     {t.instruction}
                   </div>
                 </div>
@@ -991,11 +1097,11 @@ export function AgentWorkspaceView({
                   <div
                     data-testid={t.task_id ? 'task-card' : undefined}
                     data-task-id={t.task_id || undefined}
-                    className="flex items-start gap-3.5"
+                    className="flex items-start gap-3"
                   >
                     <AgentAvatar avatar={profileToAvatarConfig(headerAgent)} size="sm" className="mt-0.5" />
-                    <div className="min-w-0 flex-1 space-y-3">
-                      <div className="flex items-center gap-2 text-xs text-zinc-500">
+                    <div className="min-w-0 flex-1 space-y-2.5">
+                      <div className="flex items-center gap-2 text-[12px] text-zinc-500">
                         <span className="font-semibold text-zinc-900 dark:text-zinc-100">{headerAgent.name}</span>
                         <span>·</span>
                         <span data-testid="task-status" className={statusClass}>{statusText}</span>
@@ -1021,14 +1127,14 @@ export function AgentWorkspaceView({
           {streamFilter !== 'mcp' && job && !turns.some((t) => t.task_id === job.id) && (
             <div data-testid="conversation-turn" className="space-y-4">
               <div className="flex justify-end">
-                <div className="max-w-[82%] rounded-2xl border border-zinc-200 bg-zinc-100 px-4 py-2.5 text-[15px] leading-relaxed text-zinc-900 dark:border-white/[0.08] dark:bg-[#17171d] dark:text-zinc-100">
+                <div className="max-w-[82%] rounded-2xl bg-zinc-100 px-4 py-2.5 text-[13px] leading-relaxed text-zinc-900 dark:bg-zinc-800/80 dark:text-zinc-100">
                   {job.instruction}
                 </div>
               </div>
 
-              <div data-testid="task-card" data-task-id={job.id} className="flex items-start gap-3.5">
+              <div data-testid="task-card" data-task-id={job.id} className="flex items-start gap-3">
                 <AgentAvatar avatar={profileToAvatarConfig(headerAgent)} size="sm" className="mt-0.5" />
-                <div className="min-w-0 flex-1 space-y-3">
+                <div className="min-w-0 flex-1 space-y-2.5">
                   {renderJobDetails()}
                   {job.report?.summary && (
                     <MarkdownContent
@@ -1044,9 +1150,9 @@ export function AgentWorkspaceView({
             </div>
           )}
 
-          {/* External MCP Conversation History (Grouped into clean Pipeline + Trace + Changed Files Turns) */}
+          {/* External MCP Conversation History */}
           {streamFilter !== 'chat' && (groupedMcpTurns.length > 0 || Boolean(activeMcpThread) || streamFilter === 'mcp') && (
-            <div className="space-y-6 pt-2" data-testid="mcp-chat-history-stream">
+            <div className="space-y-5 pt-2" data-testid="mcp-chat-history-stream">
               <TimelineMarker
                 label={
                   activeMcpThread
@@ -1054,20 +1160,21 @@ export function AgentWorkspaceView({
                     : tr('External MCP Agent Activity', 'ประวัติการทำงานจาก MCP ภายนอก')
                 }
                 badge={`${groupedMcpTurns.length} ${tr('turns', 'รอบ')} · ${mcpLabelCount} ${tr('calls', 'คำสั่ง')}`}
-                tone="purple"
+                tone="zinc"
               />
               {groupedMcpTurns.length === 0 ? (
-                <div
+                <p
                   data-testid="mcp-empty-state"
-                  className="rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/70 px-6 py-10 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/40 dark:text-zinc-400"
+                  className="py-10 text-center text-[13px] text-zinc-500 dark:text-zinc-400"
                 >
                   {loadingMcpThread
                     ? tr('Loading MCP thread…', 'กำลังโหลดแชท MCP…')
                     : tr('Waiting for Gemini to call this agent…', 'รอ Gemini เรียกใช้ agent นี้…')}
-                </div>
+                </p>
               ) : (
                 groupedMcpTurns.map((group, idx) => {
                   const callAgent = findAgentMeta(group.agentId, group.agentName);
+                  const lastCallId = group.calls[group.calls.length - 1]?.id || '';
                   return (
                     <McpGroupedTurnCard
                       key={group.id}
@@ -1076,6 +1183,8 @@ export function AgentWorkspaceView({
                       agent={callAgent}
                       allAgents={allTeam}
                       isLatest={(!activeMcpThread || isCurrentMcpThread) && idx === groupedMcpTurns.length - 1}
+                      isManuallyClosed={Boolean(lastCallId && closedMcpCallIds.has(lastCallId))}
+                      onEndRound={handleEndMcpRound}
                       onOpenFile={onOpenFile}
                       onSelectAgent={onSelectAgent}
                       onOpenInspector={onOpenInspector}
@@ -1096,7 +1205,7 @@ export function AgentWorkspaceView({
           <button
             type="button"
             onClick={() => scrollToBottom(true)}
-            className="pointer-events-auto absolute right-4 bottom-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-zinc-700 shadow-lg backdrop-blur-xs transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            className="pointer-events-auto absolute right-4 bottom-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white/95 px-3 py-1.5 text-[12px] font-medium text-zinc-700 shadow-lg backdrop-blur-xs transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
             <ChevronDown className="size-3.5 text-sky-400" />
             <span>{tr('Scroll to latest', 'เลื่อนลงล่างสุด')}</span>
@@ -1108,7 +1217,7 @@ export function AgentWorkspaceView({
       <div className="border-t border-zinc-200/70 bg-white px-4 py-3 sm:px-6 dark:border-zinc-800/70 dark:bg-[#0c0c0f]">
         <div className="relative mx-auto max-w-3xl">
           {showMentionMenu && (
-            <div className="absolute bottom-full left-0 mb-2 w-72 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-2xl dark:border-zinc-800 dark:bg-[#14151b]">
+            <div className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl dark:border-zinc-800 dark:bg-[#14151b]">
               {allTeam.map((ag) => {
                 const agActivity = getAgentActivity(ag.id);
                 return (
@@ -1116,7 +1225,7 @@ export function AgentWorkspaceView({
                     key={ag.id}
                     type="button"
                     onClick={() => insertMention(ag)}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12px] hover:bg-zinc-100 dark:hover:bg-zinc-800"
                   >
                     <AgentAvatar
                       avatar={profileToAvatarConfig(ag)}
@@ -1126,7 +1235,7 @@ export function AgentWorkspaceView({
                     />
                     <div className="min-w-0">
                       <p className="truncate font-semibold text-zinc-900 dark:text-white">@{ag.name}</p>
-                      <p className="truncate text-[10.5px] text-zinc-500">{ag.role || ag.provider || 'Agent'}</p>
+                      <p className="truncate text-[11px] text-zinc-500">{ag.role || ag.provider || 'Agent'}</p>
                     </div>
                   </button>
                 );
@@ -1137,13 +1246,13 @@ export function AgentWorkspaceView({
           {attachedFiles.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1.5">
               {attachedFiles.map((f) => (
-                <span key={f} className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 font-mono text-[11px] text-zinc-200">
+                <span key={f} className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 font-mono text-[11px] text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200">
                   <Paperclip className="size-3" /> {f}
                   <button
                     type="button"
                     aria-label={`Remove ${f}`}
                     onClick={() => setAttachedFiles((prev) => prev.filter((item) => item !== f))}
-                    className="ml-0.5 rounded-full p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                    className="ml-0.5 rounded-full p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-white"
                   >
                     <X className="size-2.5" />
                   </button>
@@ -1154,7 +1263,7 @@ export function AgentWorkspaceView({
 
           <form
             onSubmit={handleSubmit}
-            className="rounded-2xl border border-zinc-200 bg-zinc-50 p-2.5 transition-colors focus-within:border-blue-500/60 dark:border-white/[0.1] dark:bg-[#13141a]"
+            className="rounded-2xl border border-zinc-200 bg-zinc-50 p-2.5 transition-colors focus-within:border-sky-500/60 dark:border-white/[0.1] dark:bg-[#13141a]"
           >
             <textarea
               data-testid="composer-input"
@@ -1172,7 +1281,7 @@ export function AgentWorkspaceView({
                   ? tr('Steer the running CEO & team live (Enter to steer)...', 'พิมพ์สั่งแทรก/ปรับทิศทางทีมที่กำลังรันอยู่ได้ทันที...')
                   : tr('Ask the CEO & Agent Team to build, refactor, or verify (@ to tag an agent)...', 'สั่งงานทีม CEO แก้โค้ด สร้างฟีเจอร์ หรือพิมพ์ @ เพื่อแท็ก Agent...')
               }
-              className="w-full resize-none bg-transparent px-1.5 text-[15px] leading-relaxed text-zinc-900 placeholder:text-zinc-500 focus:outline-none dark:text-zinc-100"
+              className="w-full resize-none bg-transparent px-1.5 text-[13px] leading-relaxed text-zinc-900 placeholder:text-zinc-500 focus:outline-none dark:text-zinc-100"
             />
             <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
               <div className="flex items-center gap-2">
@@ -1182,7 +1291,7 @@ export function AgentWorkspaceView({
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
                     isTeamMode
-                      ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+                      ? 'border-sky-500/35 bg-sky-500/12 text-sky-600 dark:text-sky-300'
                       : 'border-zinc-200 bg-white text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
                   )}
                 >
@@ -1199,7 +1308,7 @@ export function AgentWorkspaceView({
                   <button
                     type="button"
                     onClick={() => void onCancelJob(job.id)}
-                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 text-xs font-medium text-rose-400 hover:bg-rose-500/20"
+                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 text-[12px] font-medium text-rose-500 hover:bg-rose-500/20 dark:text-rose-400"
                   >
                     <RotateCcw className="size-3" />
                     <span>{tr('Stop', 'หยุด')}</span>
@@ -1210,7 +1319,7 @@ export function AgentWorkspaceView({
                   data-testid="composer-send-btn"
                   disabled={!draft.trim() || sending}
                   aria-label="Send message"
-                  className="grid size-8 place-items-center rounded-xl bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-35 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
+                  className="grid size-8 place-items-center rounded-xl bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-35 dark:bg-sky-500 dark:hover:bg-sky-400"
                 >
                   <ArrowUp className="size-4" />
                 </button>

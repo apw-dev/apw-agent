@@ -8,13 +8,13 @@ import { MarkdownContent } from "./components/MarkdownMessage";
 import { McpServerView } from "./components/McpServerView";
 import { NewAgentView } from "./components/NewAgentView";
 import { ReviewPanel } from "./components/ReviewPanel";
-import { MCP_TURN_WINDOW_MS, McpConversationTurnCard, McpGroupedTurnCard, groupMcpCallsIntoTurns } from "./components/RichAgentTraceCard";
+import { MCP_MAYBE_DONE_AFTER_MS, MCP_TURN_WINDOW_MS, McpConversationTurnCard, McpGroupedTurnCard, groupMcpCallsIntoTurns } from "./components/RichAgentTraceCard";
 import { TeamActivityPanel } from "./components/TeamActivityPanel";
 import { WorkflowGraphView } from "./components/WorkflowGraphView";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import { deriveAgentActivity, jobStatusToActivity, type AgentActivity } from "./lib/agentActivity";
 import { parseUnifiedDiff } from "./lib/diff";
-import type { AgentProfile, AgentTemplate, MCPThread, SessionSummary, TaskEvent, TaskJob } from "./lib/api";
+import type { AgentProfile, AgentTemplate, MCPCallLog, MCPThread, SessionSummary, TaskEvent, TaskJob } from "./lib/api";
 
 describe("APW Desktop", () => {
   it("renders frameless 3D clay avatars without box frames", () => {
@@ -452,8 +452,13 @@ describe("APW Desktop", () => {
       />
     );
     expect(screen.getByTestId("mcp-grouped-turn")).toBeInTheDocument();
-    expect(screen.getByText("2/2")).toBeInTheDocument();
+    const summaryToggle = screen.getByTestId("mcp-turn-summary-toggle");
+    expect(summaryToggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByTestId("mcp-files-changed-bar")).toBeInTheDocument();
+    expect(screen.queryByText("2/2")).not.toBeInTheDocument();
+
+    fireEvent.click(summaryToggle);
+    expect(screen.getByText("2/2")).toBeInTheDocument();
     expect(screen.getAllByText("+12").length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText("-4").length).toBeGreaterThanOrEqual(2);
   });
@@ -599,7 +604,11 @@ describe("APW Desktop", () => {
     expect(screen.getByTestId("mcp-files-changed-bar")).toBeInTheDocument();
     expect(screen.getByText("ดู Diff")).toBeInTheDocument();
     expect(screen.getByText("คัดลอกสรุป")).toBeInTheDocument();
+    const summaryToggle = screen.getByTestId("mcp-turn-summary-toggle");
+    expect(summaryToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("2/2")).not.toBeInTheDocument();
 
+    fireEvent.click(summaryToggle);
     const progressCounter = screen.getByText("2/2");
     const traceRow = screen.getByText("Ran patch_file on src/App.tsx");
     const filesBar = screen.getByTestId("mcp-files-changed-bar");
@@ -607,13 +616,13 @@ describe("APW Desktop", () => {
     expect(traceRow.compareDocumentPosition(filesBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("keeps latest MCP card live in waiting-for-Gemini state when last call finished 60s ago", () => {
+  it("keeps latest MCP card live in waiting-for-Gemini state when last call finished 30s ago", () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-12-08T14:01:00Z"));
+    vi.setSystemTime(new Date("2026-12-08T14:00:30Z"));
     try {
       const groups = groupMcpCallsIntoTurns([
         {
-          id: "c-wait-60",
+          id: "c-wait-30",
           timestamp: "2026-12-08T14:00:00Z",
           agent_id: "ui",
           agent_name: "UI",
@@ -638,13 +647,15 @@ describe("APW Desktop", () => {
         />
       );
 
-      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("รอ Gemini 60s");
+      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("รอ Gemini 30s");
       const liveFooter = screen.getByTestId("mcp-live-footer");
       expect(liveFooter).toBeInTheDocument();
       const waitingSpan = screen.getByTestId("mcp-waiting-gemini");
       expect(waitingSpan).toBeInTheDocument();
-      expect(waitingSpan).toHaveTextContent("รอ Gemini… (60s)");
-      expect(within(liveFooter).getAllByText("รอ Gemini… (60s)")).toHaveLength(2);
+      expect(waitingSpan).toHaveTextContent("รอ Gemini… (30s)");
+      expect(within(liveFooter).getAllByText("รอ Gemini… (30s)")).toHaveLength(2);
+      expect(screen.queryByTestId("mcp-maybe-done")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-end-round-btn")).not.toBeInTheDocument();
       expect(screen.queryByText(/แก้ไขไฟล์ทั้งหมด/)).not.toBeInTheDocument();
       expect(screen.queryByTestId("mcp-files-changed-bar")).not.toBeInTheDocument();
       expect(screen.queryByText("คัดลอกสรุป")).not.toBeInTheDocument();
@@ -659,14 +670,14 @@ describe("APW Desktop", () => {
           onOpenInspector={vi.fn()}
         />
       );
-      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("Waiting for Gemini 60s");
-      expect(screen.getByTestId("mcp-waiting-gemini")).toHaveTextContent("Waiting for Gemini (60s)...");
+      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("Waiting for Gemini 30s");
+      expect(screen.getByTestId("mcp-waiting-gemini")).toHaveTextContent("Waiting for Gemini (30s)...");
 
       act(() => {
         vi.advanceTimersByTime(5_000);
       });
-      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("Waiting for Gemini 65s");
-      expect(screen.getByTestId("mcp-waiting-gemini")).toHaveTextContent("Waiting for Gemini (65s)...");
+      expect(screen.getByTestId("mcp-live-status")).toHaveTextContent("Waiting for Gemini 35s");
+      expect(screen.getByTestId("mcp-waiting-gemini")).toHaveTextContent("Waiting for Gemini (35s)...");
     } finally {
       cleanup();
       vi.useRealTimers();
@@ -763,7 +774,8 @@ describe("APW Desktop", () => {
       expect(screen.queryByTestId("mcp-live-footer")).not.toBeInTheDocument();
       expect(screen.queryByTestId("mcp-waiting-gemini")).not.toBeInTheDocument();
       expect(screen.queryByTestId("mcp-live-status")).not.toBeInTheDocument();
-      expect(screen.getAllByText("เสร็จสิ้น")).toHaveLength(2);
+      expect(screen.getAllByText("เสร็จสิ้น")).toHaveLength(1);
+      expect(screen.getByTestId("mcp-turn-summary-toggle")).toHaveAttribute("aria-expanded", "false");
       expect(screen.getByText(/แก้ไขไฟล์ทั้งหมด/)).toBeInTheDocument();
       expect(screen.getByTestId("mcp-files-changed-bar")).toBeInTheDocument();
     } finally {
@@ -772,7 +784,7 @@ describe("APW Desktop", () => {
     }
   });
 
-  it("transitions latest MCP card from thinking (<15s) to waiting (>=15s) to finished (>=180s) on timer", () => {
+  it("transitions latest MCP card from thinking (<15s) to waiting (>=15s) to maybe-done (>=60s) to finished (>=180s) on timer", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-08T14:00:10Z"));
     try {
@@ -815,14 +827,259 @@ describe("APW Desktop", () => {
       expect(screen.getByTestId("mcp-waiting-gemini")).toHaveTextContent("รอ Gemini… (16s)");
 
       act(() => {
-        vi.advanceTimersByTime(164_000);
+        vi.advanceTimersByTime(54_000);
+      });
+      expect(screen.queryByTestId("mcp-waiting-gemini")).not.toBeInTheDocument();
+      expect(screen.getByTestId("mcp-maybe-done")).toHaveTextContent("Gemini อาจเสร็จแล้ว (เงียบ 70s)");
+      expect(screen.getByTestId("mcp-end-round-btn")).toHaveTextContent("จบรอบนี้");
+
+      act(() => {
+        vi.advanceTimersByTime(110_000);
       });
       expect(screen.queryByTestId("mcp-live-footer")).not.toBeInTheDocument();
       expect(screen.queryByTestId("mcp-waiting-gemini")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-maybe-done")).not.toBeInTheDocument();
       expect(screen.queryByTestId("mcp-live-status")).not.toBeInTheDocument();
-      expect(screen.getAllByText("เสร็จสิ้น")).toHaveLength(2);
+      expect(screen.getAllByText("เสร็จสิ้น")).toHaveLength(1);
+      expect(screen.getByTestId("mcp-turn-summary-toggle")).toHaveAttribute("aria-expanded", "false");
       expect(screen.getByText(/แก้ไขไฟล์ทั้งหมด/)).toBeInTheDocument();
     } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes MCP turn immediately on finish_turn, renders markdown summary and file chips while collapsed, and starts a new turn on subsequent calls", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T14:00:08Z"));
+    const onOpenFile = vi.fn();
+    try {
+      const calls: MCPCallLog[] = [
+        {
+          id: "c-f-1",
+          timestamp: "2026-12-08T14:00:00Z",
+          agent_id: "ui",
+          agent_name: "UI",
+          tool: "read_file",
+          status: "done",
+          success: true,
+          duration_ms: 4,
+          file_path: "src/App.tsx",
+        },
+        {
+          id: "c-f-2",
+          timestamp: "2026-12-08T14:00:05Z",
+          agent_id: "ui",
+          agent_name: "UI",
+          tool: "finish_turn",
+          kind: "finish",
+          status: "done",
+          success: true,
+          duration_ms: 1,
+          summary: "Finished header update",
+          output: "## Summary\n\nUpdated **header** cleanly.",
+          files: ["src/App.tsx", "src/index.css"],
+        },
+        {
+          id: "c-f-3",
+          timestamp: "2026-12-08T14:00:10Z",
+          agent_id: "ui",
+          agent_name: "UI",
+          tool: "search_code",
+          status: "done",
+          success: true,
+          duration_ms: 2,
+          prompt_text: "search_code(\"footer\")",
+        },
+      ];
+
+      // Call after finish_turn starts a new turn even within the 180s window
+      const groups = groupMcpCallsIntoTurns(calls);
+      expect(groups).toHaveLength(2);
+      expect(groups[0].calls.map((c) => c.id)).toEqual(["c-f-1", "c-f-2"]);
+      expect(groups[1].calls.map((c) => c.id)).toEqual(["c-f-3"]);
+
+      // Render Turn 1 even with isLatest=true within window -> finished immediately
+      const { rerender } = render(
+        <McpGroupedTurnCard
+          lang="th"
+          group={groups[0]}
+          agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+          allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+          isLatest={true}
+          onOpenFile={onOpenFile}
+        />
+      );
+
+      expect(screen.queryByTestId("mcp-live-footer")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-live-status")).not.toBeInTheDocument();
+      expect(screen.getByTestId("mcp-turn-status")).toHaveTextContent("เสร็จสิ้น");
+
+      // Collapsed summary line works and excludes finish_turn from trace rows
+      const toggle = screen.getByTestId("mcp-turn-summary-toggle");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(toggle).toHaveTextContent("ใช้ 1 คำสั่ง");
+
+      // Final answer block stays visible while collapsed with markdown and files_changed chips
+      const finishBlock = screen.getByTestId("mcp-finish-summary");
+      expect(within(finishBlock).getByText("สรุปจาก Gemini")).toBeInTheDocument();
+      expect(within(finishBlock).getByText("Summary")).toBeInTheDocument();
+      expect(within(finishBlock).getByText("header").tagName).toBe("STRONG");
+      expect(within(finishBlock).getByText("src/index.css")).toBeInTheDocument();
+      fireEvent.click(within(finishBlock).getByText("src/App.tsx"));
+      expect(onOpenFile).toHaveBeenCalledWith("src/App.tsx");
+
+      fireEvent.click(toggle);
+      expect(screen.getByText('Ran read_file("src/App.tsx")')).toBeInTheDocument();
+      expect(screen.queryByText(/finish_turn/)).not.toBeInTheDocument();
+
+      // Partial & failed finish_turn status pills
+      rerender(
+        <McpGroupedTurnCard
+          lang="en"
+          group={{
+            ...groups[0],
+            calls: [
+              calls[0],
+              {
+                ...calls[1],
+                args_preview: JSON.stringify({ status: "partial", summary: "Partial result" }),
+                output: "Partial result",
+              },
+            ],
+          }}
+          agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+          allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+          isLatest={true}
+        />
+      );
+      expect(screen.getByTestId("mcp-turn-status")).toHaveTextContent("Partial");
+      expect(within(screen.getByTestId("mcp-finish-summary")).getByText("Gemini summary")).toBeInTheDocument();
+
+      rerender(
+        <McpGroupedTurnCard
+          lang="en"
+          group={{
+            ...groups[0],
+            calls: [
+              calls[0],
+              {
+                ...calls[1],
+                success: false,
+                args_preview: JSON.stringify({ status: "failed", summary: "Tests failed" }),
+                output: "Tests failed",
+              },
+            ],
+          }}
+          agent={{ id: "ui", name: "UI", role: "UX/UI Designer" }}
+          allAgents={[{ id: "ui", name: "UI", role: "UX/UI Designer" }]}
+          isLatest={true}
+        />
+      );
+      expect(screen.getByTestId("mcp-turn-status")).toHaveTextContent("Failed");
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows maybe-done and End this round button at 70s idle, closes turn on click, persists in sessionStorage, and splits new calls into a new turn", () => {
+    expect(MCP_MAYBE_DONE_AFTER_MS).toBe(60_000);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T14:01:10Z"));
+    window.sessionStorage.clear();
+
+    try {
+      const builder: AgentProfile = { id: "builder", name: "Core Builder", tier: "specialist" };
+      const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+      const thread: MCPThread = {
+        id: "mcpt_manual_1",
+        agent_id: "builder",
+        agent_name: "Core Builder",
+        title: "Idle turn test",
+        started_at: "2026-12-08T14:00:00Z",
+        last_at: "2026-12-08T14:00:00Z",
+        call_count: 1,
+      };
+      const call1: MCPCallLog = {
+        id: "c-idle-1",
+        timestamp: "2026-12-08T14:00:00Z",
+        agent_id: "builder",
+        agent_name: "Core Builder",
+        thread_id: "mcpt_manual_1",
+        tool: "patch_file",
+        status: "done",
+        success: true,
+        duration_ms: 4,
+        file_path: "src/App.tsx",
+        lines_added: 2,
+        lines_removed: 1,
+      };
+
+      const baseProps = {
+        lang: "en" as const,
+        status: null,
+        activeSession: null,
+        turns: [],
+        job: null,
+        events: [],
+        agents: [ceo, builder],
+        hiredAgents: [],
+        leadAgent: ceo,
+        activeAgent: builder,
+        runMode: "execute" as const,
+        isTeamMode: false,
+        onChangeRunMode: vi.fn(),
+        onToggleTeamMode: vi.fn(),
+        onSelectAgent: vi.fn(),
+        onSendMessage: vi.fn().mockResolvedValue(undefined),
+        onCancelJob: vi.fn().mockResolvedValue(undefined),
+        onApplyJob: vi.fn().mockResolvedValue(undefined),
+        onTrustWorkspace: vi.fn().mockResolvedValue(undefined),
+        onSaveEphemeralAgent: vi.fn().mockResolvedValue(undefined),
+        onOpenFile: vi.fn(),
+        onOpenSection: vi.fn(),
+        onOpenInspector: vi.fn(),
+        mcpThreads: [thread],
+        mcpCurrentThreads: { builder: "mcpt_manual_1" },
+      };
+
+      const { rerender } = render(<AgentWorkspaceView {...baseProps} mcpCalls={[call1]} />);
+
+      expect(screen.getByTestId("mcp-maybe-done")).toHaveTextContent("Gemini may be done (70s idle)");
+      const endBtn = screen.getByTestId("mcp-end-round-btn");
+      expect(endBtn).toHaveTextContent("End this round");
+
+      fireEvent.click(endBtn);
+
+      expect(screen.queryByTestId("mcp-live-footer")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-maybe-done")).not.toBeInTheDocument();
+      expect(screen.getByTestId("mcp-turn-status")).toHaveTextContent("Done");
+      expect(screen.getByTestId("mcp-turn-summary-toggle")).toHaveAttribute("aria-expanded", "false");
+      expect(window.sessionStorage.getItem("apw_mcp_closed_turns:mcpt_manual_1")).toBe(JSON.stringify(["c-idle-1"]));
+
+      // New call arriving within 180s after manual close starts a new live turn
+      const call2: MCPCallLog = {
+        id: "c-idle-2",
+        timestamp: "2026-12-08T14:01:05Z",
+        agent_id: "builder",
+        agent_name: "Core Builder",
+        thread_id: "mcpt_manual_1",
+        tool: "read_file",
+        status: "done",
+        success: true,
+        duration_ms: 2,
+        file_path: "src/index.css",
+      };
+      rerender(<AgentWorkspaceView {...baseProps} mcpCalls={[call2, call1]} />);
+
+      const turns = screen.getAllByTestId("mcp-grouped-turn");
+      expect(turns).toHaveLength(2);
+      expect(within(turns[0]).getByTestId("mcp-turn-status")).toHaveTextContent("Done");
+      expect(within(turns[1]).getByTestId("mcp-live-status")).toBeInTheDocument();
+      expect(within(turns[1]).getByText('Ran read_file("src/index.css")')).toBeInTheDocument();
+    } finally {
+      window.sessionStorage.clear();
       cleanup();
       vi.useRealTimers();
     }
@@ -1876,9 +2133,10 @@ describe("APW Desktop", () => {
     ]);
 
     const newRow = document.querySelector('[data-mcp-thread-id="mcpt_new"]') as HTMLElement;
+    expect(newRow).toHaveAttribute("title", "UI Designer · 15 calls");
     expect(within(newRow).getByText("MCP")).toBeInTheDocument();
     expect(within(newRow).getByText("Polish sidebar badges")).toBeInTheDocument();
-    expect(within(newRow).getByText("UI Designer · 15 calls")).toBeInTheDocument();
+    expect(within(newRow).queryByText("UI Designer · 15 calls")).not.toBeInTheDocument();
     expect(within(newRow).queryByTestId("delete-session-btn")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText("Filter threads & agents..."), { target: { value: "sidebar" } });
@@ -2063,7 +2321,10 @@ describe("APW Desktop", () => {
       expect(onSelectSection).toHaveBeenCalledWith("new-agent");
 
       const footer = within(sidebar).getByTestId("sidebar-footer");
-      const mcpBtn = within(footer).getByTestId("sidebar-mcp-nav-btn");
+      expect(within(footer).queryByTestId("sidebar-mcp-nav-btn")).not.toBeInTheDocument();
+      expect(within(footer).queryByTestId("sidebar-traffic-nav-btn")).not.toBeInTheDocument();
+
+      const mcpBtn = within(sidebar).getByTestId("sidebar-mcp-nav-btn");
       expect(mcpBtn).toHaveAttribute("title", "ตั้งค่า Gemini MCP");
       expect(mcpBtn).toHaveAttribute("aria-label", "ตั้งค่า Gemini MCP");
       expect(within(mcpBtn).getByText("MCP")).toBeInTheDocument();
@@ -2071,7 +2332,7 @@ describe("APW Desktop", () => {
       fireEvent.click(mcpBtn);
       expect(onSelectSection).toHaveBeenCalledWith("mcp");
 
-      const trafficBtn = within(footer).getByTestId("sidebar-traffic-nav-btn");
+      const trafficBtn = within(sidebar).getByTestId("sidebar-traffic-nav-btn");
       expect(trafficBtn).toHaveAttribute("title", "ทราฟฟิก & Token");
       expect(trafficBtn).toHaveAttribute("aria-label", "ทราฟฟิก & Token");
       expect(within(trafficBtn).getByText("ทราฟฟิก")).toBeInTheDocument();
@@ -2363,9 +2624,11 @@ describe("APW Desktop", () => {
         />
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "3D Pod" }));
+      fireEvent.click(screen.getByTestId("workspace-more-menu"));
+      fireEvent.click(within(screen.getByTestId("workspace-more-popover")).getByRole("menuitem", { name: "3D Pod" }));
       expect(onOpenSection).toHaveBeenCalledWith("visual");
-      fireEvent.click(screen.getByRole("button", { name: "กราฟ" }));
+      fireEvent.click(screen.getByTestId("workspace-more-menu"));
+      fireEvent.click(within(screen.getByTestId("workspace-more-popover")).getByRole("menuitem", { name: "กราฟ" }));
       expect(onOpenSection).toHaveBeenCalledWith("graph");
     } finally {
       cleanup();
@@ -2430,13 +2693,12 @@ describe("APW Desktop", () => {
         expect(screen.getByText(/สร้าง Agent ใหม่ในทีม|New Agent Studio/)).toBeInTheDocument();
       });
 
-      const footer = within(sidebar).getByTestId("sidebar-footer");
-      fireEvent.click(within(footer).getByTestId("sidebar-mcp-nav-btn"));
+      fireEvent.click(within(sidebar).getByTestId("sidebar-mcp-nav-btn"));
       await waitFor(() => {
         expect(screen.getByTestId("mcp-server-view")).toBeInTheDocument();
       });
 
-      fireEvent.click(within(footer).getByTestId("sidebar-traffic-nav-btn"));
+      fireEvent.click(within(sidebar).getByTestId("sidebar-traffic-nav-btn"));
       await waitFor(() => {
         expect(screen.getByTestId("traffic-kpi-grid")).toBeInTheDocument();
       });
@@ -2446,7 +2708,8 @@ describe("APW Desktop", () => {
         expect(screen.getByTestId("composer-input")).toBeInTheDocument();
       });
 
-      fireEvent.click(screen.getByRole("button", { name: /กราฟ|Graph/ }));
+      fireEvent.click(screen.getByTestId("workspace-more-menu"));
+      fireEvent.click(within(screen.getByTestId("workspace-more-popover")).getByRole("menuitem", { name: /กราฟ|Graph/ }));
       await waitFor(() => {
         expect(screen.getByText(/แผนภาพขั้นตอนงานจริง|Live Execution Graph/)).toBeInTheDocument();
       });

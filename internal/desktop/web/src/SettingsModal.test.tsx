@@ -207,9 +207,9 @@ describe("SettingsModal CEO tab", () => {
       const ceoCard = screen.getByTestId("ceo-agent-card-ceo");
       expect(builtinCard).toHaveTextContent("Built-in CEO Orchestrator");
       expect(builtinCard).toHaveTextContent("Uses the primary CEO model below");
-      expect(builtinCard).not.toHaveClass("bg-amber-500/10");
+      expect(builtinCard).not.toHaveClass("bg-sky-500/10");
       expect(builtinCard).toHaveAttribute("aria-pressed", "false");
-      expect(ceoCard).toHaveClass("bg-amber-500/10");
+      expect(ceoCard).toHaveClass("bg-sky-500/10");
       expect(builtinCard.compareDocumentPosition(ceoCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
       expect(screen.getByText("CEO Orchestrator")).toBeInTheDocument();
@@ -250,7 +250,7 @@ describe("SettingsModal CEO tab", () => {
 
       expect(screen.queryByTestId("ceo-show-all-agents")).not.toBeInTheDocument();
       const builtinCard = screen.getByTestId("ceo-builtin-card");
-      expect(builtinCard).toHaveClass("border-amber-500/50", "bg-amber-500/10");
+      expect(builtinCard).toHaveClass("border-sky-500/40", "bg-sky-500/10");
       expect(builtinCard).toHaveAttribute("aria-pressed", "true");
       expect(builtinCard).toHaveTextContent("CEO ของระบบ (CEO Orchestrator)");
       expect(builtinCard).toHaveTextContent("ใช้โมเดลหลักของ CEO ด้านล่าง");
@@ -370,8 +370,8 @@ describe("SettingsModal CEO tab", () => {
       await waitFor(() => {
         expect(postedBodies).toContain(JSON.stringify({ action: "clear_lead" }));
         expect(screen.getByTestId("ceo-builtin-card")).toHaveAttribute("aria-pressed", "true");
-        expect(screen.getByTestId("ceo-builtin-card")).toHaveClass("bg-amber-500/10");
-        expect(screen.getByTestId("ceo-agent-card-sec")).not.toHaveClass("bg-amber-500/10");
+        expect(screen.getByTestId("ceo-builtin-card")).toHaveClass("bg-sky-500/10");
+        expect(screen.getByTestId("ceo-agent-card-sec")).not.toHaveClass("bg-sky-500/10");
       });
     } finally {
       cleanup();

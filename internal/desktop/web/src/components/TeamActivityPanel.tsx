@@ -313,22 +313,23 @@ export function TeamActivityPanel({
     return null;
   }
 
+  const badgeCls = 'bg-zinc-200/70 text-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-400';
   const badgeMeta: Record<ActivityBadgeKind, { label: string; cls: string }> = {
     hire: {
       label: tr('Auto-hired', 'จ้างชั่วคราว'),
-      cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
+      cls: badgeCls,
     },
     consult: {
       label: tr('Consulted', 'ปรึกษา'),
-      cls: 'bg-purple-500/15 text-purple-600 dark:text-purple-300',
+      cls: badgeCls,
     },
     worker: {
       label: tr('Worker', 'ทำงานย่อย'),
-      cls: 'bg-sky-500/15 text-sky-600 dark:text-sky-300',
+      cls: badgeCls,
     },
     verify: {
       label: tr('Verify', 'ตรวจ'),
-      cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+      cls: badgeCls,
     },
   };
 
@@ -343,24 +344,21 @@ export function TeamActivityPanel({
   };
 
   return (
-    <div
-      data-testid="team-activity-panel"
-      className="overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-50/80 dark:border-white/[0.08] dark:bg-[#13141a]"
-    >
+    <div data-testid="team-activity-panel">
       <button
         type="button"
         data-testid="team-activity-toggle"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs transition-colors hover:bg-zinc-100/80 dark:hover:bg-white/[0.03]"
+        className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[12px] transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
       >
         <div className="flex min-w-0 items-center gap-2">
-          <Users className="size-3.5 shrink-0 text-sky-400" />
-          <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+          <Users className="size-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" />
+          <span className="truncate font-medium text-zinc-800 dark:text-zinc-200">
             {tr('Team activity', 'ทีมทำอะไรอยู่')}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+        <div className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
           <span data-testid="team-activity-counts">
             {tr(
               `hired ${hiredCount} · consulted ${consultedCount} · workers ${workersCount}`,
@@ -374,7 +372,7 @@ export function TeamActivityPanel({
       {expanded && (
         <div
           data-testid="team-activity-rows"
-          className="divide-y divide-zinc-200/70 border-t border-zinc-200/80 dark:divide-white/[0.05] dark:border-white/[0.06]"
+          className="mt-1 ml-2 divide-y divide-zinc-200/70 border-l border-zinc-200 pl-3 dark:divide-zinc-800/70 dark:border-zinc-800"
         >
           {rows.map((row) => {
             const b = badgeMeta[row.badge];
@@ -382,16 +380,16 @@ export function TeamActivityPanel({
               <div
                 key={row.key}
                 data-testid="team-activity-row"
-                className="flex items-center justify-between gap-2.5 px-4 py-2 text-xs"
+                className="flex items-center justify-between gap-2.5 py-1.5 text-[12px]"
               >
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <AgentAvatar avatar={profileToAvatarConfig(row.agent)} size="xs" />
-                  <span className="shrink-0 font-semibold text-zinc-900 dark:text-zinc-100">
+                  <span className="shrink-0 font-medium text-zinc-900 dark:text-zinc-100">
                     {row.agent.name}
                   </span>
                   <span
                     data-testid="team-activity-badge"
-                    className={cn('shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold', b.cls)}
+                    className={cn('shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium', b.cls)}
                   >
                     {b.label}
                   </span>
@@ -412,7 +410,7 @@ export function TeamActivityPanel({
                       />
                     ) : (
                       <CheckCircle2
-                        className="size-3.5 text-emerald-400"
+                        className="size-3.5 text-emerald-500 dark:text-emerald-400"
                         aria-label={tr('Done', 'เสร็จสิ้น')}
                       />
                     )}
@@ -428,7 +426,7 @@ export function TeamActivityPanel({
                     data-testid="team-activity-save-agent"
                     disabled={Boolean(savingIds[row.agent.id])}
                     onClick={() => void handleSaveEphemeral(row.agent)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-600 hover:bg-emerald-500/30 disabled:opacity-50 dark:text-emerald-300"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-600 hover:bg-sky-500/25 disabled:opacity-50 dark:text-sky-300"
                   >
                     <UserPlus className="size-3" />
                     <span>{tr('Save', 'บันทึก')}</span>

@@ -249,7 +249,13 @@ export default function App() {
   });
   const [section, setSection] = React.useState<WorkspaceSection>('workspace');
   const [sidebarOpen, setSidebarOpen] = React.useState(true);
-  const [inspectorOpen, setInspectorOpen] = React.useState(true);
+  const [inspectorOpen, setInspectorOpen] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('apw_inspector_open') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [sidebarWidth, setSidebarWidth] = React.useState(304);
   const [inspectorWidth, setInspectorWidth] = React.useState(400);
 
@@ -295,6 +301,83 @@ export default function App() {
   const lastBoundSessionRef = React.useRef('');
   const [applyingJobId, setApplyingJobId] = React.useState<string | null>(null);
   const [applyError, setApplyError] = React.useState<string>('');
+  const dismissedDiffKeyRef = React.useRef('');
+  const dismissedApprovalKeyRef = React.useRef('');
+
+  const currentPendingApprovalKey = React.useMemo(
+    () => (approvals?.pending || []).map((a) => a.id).sort().join(','),
+    [approvals?.pending]
+  );
+
+  const currentDiffKey = React.useMemo(() => {
+    if (!activeJob) return '';
+    const hasDiff =
+      Boolean(activeJob.report?.diff?.trim()) ||
+      (activeJob.report?.modified_files?.length ?? 0) > 0;
+    if (!hasDiff || activeJob.report?.applied) return '';
+    return `${activeJob.id}:${activeJob.report?.diff?.length || 0}:${activeJob.report?.modified_files?.length || 0}`;
+  }, [activeJob]);
+
+  const currentDiffKeyRef = React.useRef(currentDiffKey);
+  const currentPendingApprovalKeyRef = React.useRef(currentPendingApprovalKey);
+
+  React.useEffect(() => {
+    currentDiffKeyRef.current = currentDiffKey;
+  }, [currentDiffKey]);
+
+  React.useEffect(() => {
+    currentPendingApprovalKeyRef.current = currentPendingApprovalKey;
+  }, [currentPendingApprovalKey]);
+
+  const setInspectorPreference = React.useCallback((next: boolean) => {
+    setInspectorOpen(next);
+    try {
+      localStorage.setItem('apw_inspector_open', next ? 'true' : 'false');
+    } catch {}
+    if (!next) {
+      if (currentDiffKeyRef.current) dismissedDiffKeyRef.current = currentDiffKeyRef.current;
+      if (currentPendingApprovalKeyRef.current) {
+        dismissedApprovalKeyRef.current = currentPendingApprovalKeyRef.current;
+      }
+    }
+  }, []);
+
+  const toggleInspector = React.useCallback(() => {
+    setInspectorOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('apw_inspector_open', next ? 'true' : 'false');
+      } catch {}
+      if (!next) {
+        if (currentDiffKeyRef.current) dismissedDiffKeyRef.current = currentDiffKeyRef.current;
+        if (currentPendingApprovalKeyRef.current) {
+          dismissedApprovalKeyRef.current = currentPendingApprovalKeyRef.current;
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  React.useEffect(() => {
+    if (!currentPendingApprovalKey) {
+      dismissedApprovalKeyRef.current = '';
+      return;
+    }
+    if (currentPendingApprovalKey !== dismissedApprovalKeyRef.current) {
+      setInspectorOpen(true);
+    }
+  }, [currentPendingApprovalKey]);
+
+  React.useEffect(() => {
+    if (!currentDiffKey) return;
+    let savedPref: string | null = null;
+    try {
+      savedPref = localStorage.getItem('apw_inspector_open');
+    } catch {}
+    if (savedPref !== 'false' && currentDiffKey !== dismissedDiffKeyRef.current) {
+      setInspectorOpen(true);
+    }
+  }, [currentDiffKey]);
 
   const updateActiveSessionId = React.useCallback((id: string) => {
     activeSessionIdRef.current = id;
@@ -744,7 +827,7 @@ export default function App() {
         setSidebarOpen((v) => !v);
       } else if (e.key.toLowerCase() === 'i') {
         e.preventDefault();
-        setInspectorOpen((v) => !v);
+        toggleInspector();
       } else if (e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
@@ -759,7 +842,7 @@ export default function App() {
       window.removeEventListener('dragover', preventDrag);
       window.removeEventListener('drop', preventDrag);
     };
-  }, [loadAll]);
+  }, [loadAll, toggleInspector]);
 
   // Compute effective Lead CEO Agent and Ephemeral Auto-Hired Agents from live report/events
   const leadAgent = React.useMemo<AgentProfile>(() => {
@@ -841,13 +924,13 @@ export default function App() {
   );
 
   const handleOpenFile = React.useCallback(async (path: string) => {
-    setInspectorOpen(true);
+    setInspectorPreference(true);
     setSelectedFilePath(path);
     const res = await getAPI<{ content?: string }>(`/api/file?path=${encodeURIComponent(path)}`);
     if (res.ok && res.data) {
       setSelectedFileContent(res.data.content || '');
     }
-  }, []);
+  }, [setInspectorPreference]);
 
   const handleRunSearch = async (q: string) => {
     setSearchQuery(q);
@@ -1113,7 +1196,7 @@ export default function App() {
           >
             <PanelLeft className="size-4" />
           </button>
-          <span className="font-mono text-xs font-semibold tracking-tight text-zinc-800 dark:text-zinc-200">
+          <span className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-200">
             APW Desktop
           </span>
         </div>
@@ -1121,12 +1204,12 @@ export default function App() {
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
-          className="hidden sm:flex h-7 w-72 items-center justify-between rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-500 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400"
+          className="hidden sm:flex h-7 w-72 items-center justify-between rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-500 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400"
         >
           <span className="inline-flex items-center gap-1.5">
             <Search className="size-3" /> Search codebase...
           </span>
-          <kbd className="font-mono text-[10px]">Ctrl+K</kbd>
+          <kbd className="font-mono text-[11px]">Ctrl+K</kbd>
         </button>
 
         <div className="flex items-center gap-1.5">
@@ -1147,7 +1230,7 @@ export default function App() {
                 onClick={() => setUiScale(k)}
                 className={`rounded-md px-1.5 py-0.5 font-semibold transition-colors ${
                   uiScale === k
-                    ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                    ? 'bg-zinc-800 text-white dark:bg-zinc-200 dark:text-zinc-950'
                     : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
                 }`}
               >
@@ -1164,11 +1247,20 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setInspectorOpen((v) => !v)}
+            data-testid="inspector-toggle-btn"
+            onClick={toggleInspector}
             title="Toggle Review & File Panel (Ctrl+I)"
-            className="grid size-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800"
+            className="relative grid size-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800"
           >
             <PanelRight className="size-4" />
+            {!inspectorOpen && (Boolean(currentPendingApprovalKey) || Boolean(currentDiffKey)) && (
+              <span
+                aria-hidden="true"
+                className={`absolute top-1 right-1 size-1.5 rounded-full ${
+                  currentPendingApprovalKey ? 'bg-amber-400' : 'bg-sky-400'
+                }`}
+              />
+            )}
           </button>
         </div>
       </header>
@@ -1318,7 +1410,7 @@ export default function App() {
               onSaveEphemeralAgent={handleSaveEphemeralAgent}
               onOpenFile={(p) => void handleOpenFile(p)}
               onOpenSection={setSection}
-              onOpenInspector={() => setInspectorOpen(true)}
+              onOpenInspector={() => setInspectorPreference(true)}
               terminalState={terminalState}
               terminalBusy={terminalBusy}
               onStartTerminal={handleStartTerminal}
@@ -1531,7 +1623,7 @@ export default function App() {
               onStopTerminal={handleStopTerminal}
               onRefreshTerminal={refreshTerminal}
               onOpenURL={(u) => void openExternalURL(u)}
-              onClose={() => setInspectorOpen(false)}
+              onClose={() => setInspectorPreference(false)}
             />
           </div>
         )}
@@ -1566,7 +1658,7 @@ export default function App() {
                   }}
                   className="block w-full rounded-xl px-3 py-2 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
                 >
-                  <p className="font-mono font-semibold text-blue-400">{m.file}{m.line ? `:${m.line}` : ''}</p>
+                  <p className="font-mono font-semibold text-sky-600 dark:text-sky-400">{m.file}{m.line ? `:${m.line}` : ''}</p>
                   <p className="truncate text-zinc-600 dark:text-zinc-300">{m.text}</p>
                 </button>
               ))}
