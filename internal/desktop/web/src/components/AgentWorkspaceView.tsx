@@ -12,6 +12,7 @@ import {
   MoreHorizontal,
   Paperclip,
   Play,
+  PlugZap,
   Plus,
   RotateCcw,
   Settings2,
@@ -44,7 +45,7 @@ import {
   type TurnView,
 } from '../lib/api';
 import { deriveAgentActivity, formatAgentActivityLabel, RUNNING_TASK_STATUSES, type AgentActivity } from '../lib/agentActivity';
-import type { LangMode, RunMode, WorkspaceSection } from '../types/workspace';
+import type { HistorySelection, LangMode, RunMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 import { MarkdownContent } from './MarkdownMessage';
 import { TeamActivityPanel } from './TeamActivityPanel';
@@ -127,8 +128,10 @@ export function AgentWorkspaceView({
   mcpThreads = [],
   mcpCurrentThreads = {},
   selectedMcpThreadId = '',
+  historySelection,
   mcpFocusSeq = 0,
   onNewMcpThread,
+  onSelectMcpThread,
   streamFilter: streamFilterProp,
   onChangeStreamFilter,
   highlightedTaskId = '',
@@ -170,8 +173,10 @@ export function AgentWorkspaceView({
   mcpThreads?: MCPThread[];
   mcpCurrentThreads?: Record<string, string>;
   selectedMcpThreadId?: string;
+  historySelection?: HistorySelection;
   mcpFocusSeq?: number;
   onNewMcpThread?: (agentId: string) => Promise<MCPThread | null | void> | void;
+  onSelectMcpThread?: (thread: MCPThread) => void;
   streamFilter?: 'all' | 'chat' | 'mcp';
   onChangeStreamFilter?: (f: 'all' | 'chat' | 'mcp') => void;
   highlightedTaskId?: string;
@@ -267,6 +272,11 @@ export function AgentWorkspaceView({
   const justSentRef = React.useRef(false);
   const [showScrollToBottom, setShowScrollToBottom] = React.useState(false);
 
+  const isMcpView =
+    historySelection !== undefined
+      ? historySelection?.kind === 'mcp'
+      : Boolean(selectedMcpThreadId) || streamFilter === 'mcp';
+
   React.useEffect(() => {
     if (mcpFocusSeq > prevMcpFocusSeqRef.current) {
       prevMcpFocusSeqRef.current = mcpFocusSeq;
@@ -286,7 +296,7 @@ export function AgentWorkspaceView({
         break;
       }
     }
-  }, [highlightedTaskId, job?.id, turns.length, streamFilter]);
+  }, [highlightedTaskId, job?.id, turns.length, streamFilter, isMcpView]);
 
   React.useEffect(() => {
     if (selectedMcpThreadId !== prevSelectedMcpThreadIdRef.current) {
@@ -357,9 +367,9 @@ export function AgentWorkspaceView({
     [mcpCalls, activeMcpThread]
   );
   const shouldFetchOlderThread = Boolean(
-    activeMcpThread &&
+    isMcpView &&
+      activeMcpThread &&
       !isCurrentMcpThread &&
-      (Boolean(selectedMcpThreadId) || streamFilter === 'mcp') &&
       (Boolean(currentThreadIdForAgent) || !hasMatchingRecentMcpCalls)
   );
 
@@ -612,9 +622,64 @@ export function AgentWorkspaceView({
     return { focus, checklist, teamFeed };
   }, [events, job?.report?.checklist, leadAgent.name]);
 
+  const liveMcpCall = React.useMemo(() => {
+    return (
+      mcpCalls.find((c) => {
+        const st = (c.status || '').trim().toLowerCase();
+        return st === 'running' || st === 'in_progress';
+      }) || null
+    );
+  }, [mcpCalls]);
+
+  const liveMcpThread = React.useMemo<MCPThread | null>(() => {
+    if (!liveMcpCall) return null;
+    if (liveMcpCall.thread_id) {
+      const byId = effectiveMcpThreads.find((t) => t.id === liveMcpCall.thread_id);
+      if (byId) return byId;
+      return {
+        id: liveMcpCall.thread_id,
+        agent_id: liveMcpCall.agent_id || leadAgent.id,
+        agent_name: liveMcpCall.agent_name || liveMcpCall.agent_id || leadAgent.name,
+        title: liveMcpCall.prompt_text || liveMcpCall.summary || (lang === 'th' ? 'แชท MCP' : 'MCP chat'),
+        started_at: liveMcpCall.timestamp || '',
+        last_at: liveMcpCall.timestamp || '',
+        call_count: 1,
+      };
+    }
+    const callAgentId = (liveMcpCall.agent_id || '').trim();
+    if (callAgentId) {
+      const lower = callAgentId.toLowerCase();
+      let mappedThreadId = mcpCurrentThreads[callAgentId] || '';
+      if (!mappedThreadId) {
+        for (const [k, v] of Object.entries(mcpCurrentThreads)) {
+          if (k.toLowerCase() === lower && v) {
+            mappedThreadId = v;
+            break;
+          }
+        }
+      }
+      if (mappedThreadId) {
+        const byMapped = effectiveMcpThreads.find((t) => t.id === mappedThreadId);
+        if (byMapped) return byMapped;
+      }
+      const byAgent = effectiveMcpThreads.find((t) => t.agent_id.toLowerCase() === lower);
+      if (byAgent) return byAgent;
+    }
+    if (effectiveMcpThreads[0]) return effectiveMcpThreads[0];
+    return {
+      id: '',
+      agent_id: callAgentId || leadAgent.id,
+      agent_name: liveMcpCall.agent_name || callAgentId || leadAgent.name,
+      title: liveMcpCall.prompt_text || liveMcpCall.summary || (lang === 'th' ? 'แชท MCP' : 'MCP chat'),
+      started_at: liveMcpCall.timestamp || '',
+      last_at: liveMcpCall.timestamp || '',
+      call_count: 1,
+    };
+  }, [liveMcpCall, effectiveMcpThreads, mcpCurrentThreads, leadAgent.id, leadAgent.name, lang]);
+
   const latestMcp = filteredMcpCalls[filteredMcpCalls.length - 1];
   const latestStreamLen = events.length > 0 ? (events[events.length - 1]?.message?.length || 0) : 0;
-  const scrollSignature = `${turns.length}|${events.length}|${latestStreamLen}|${job?.id || ''}|${job?.status || ''}|${streamFilter}|${filteredMcpCalls.length}|${latestMcp?.id || ''}|${latestMcp?.status || ''}|${latestMcp?.output?.length || 0}`;
+  const scrollSignature = `${turns.length}|${events.length}|${latestStreamLen}|${job?.id || ''}|${job?.status || ''}|${isMcpView ? 'mcp' : 'chat'}|${filteredMcpCalls.length}|${latestMcp?.id || ''}|${latestMcp?.status || ''}|${latestMcp?.output?.length || 0}`;
 
   const scrollToBottom = React.useCallback((smooth = false, useSentinel = false) => {
     const el = scrollContainerRef.current;
@@ -725,7 +790,7 @@ export function AgentWorkspaceView({
     const items: MergedStreamItem[] = [];
     let order = 0;
 
-    if (streamFilter !== 'chat') {
+    if (isMcpView) {
       for (let i = 0; i < groupedMcpTurns.length; i += 1) {
         const group = groupedMcpTurns[i];
         const sortMs =
@@ -741,9 +806,7 @@ export function AgentWorkspaceView({
           mcpIdx: i,
         });
       }
-    }
-
-    if (streamFilter !== 'mcp') {
+    } else {
       for (let i = 0; i < turns.length; i += 1) {
         const t = turns[i];
         const matchedJob =
@@ -782,7 +845,7 @@ export function AgentWorkspaceView({
 
     items.sort((a, b) => a.sortMs - b.sortMs || a.order - b.order);
     return items;
-  }, [streamFilter, groupedMcpTurns, turns, job, jobs]);
+  }, [isMcpView, groupedMcpTurns, turns, job, jobs]);
 
   const renderJobDetails = () => {
     if (!job || isCancelledStatus(job.status)) return null;
@@ -1375,50 +1438,65 @@ export function AgentWorkspaceView({
         className="relative flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 sm:px-6"
       >
         <div className="mx-auto w-full max-w-3xl min-w-0 space-y-5">
-          {/* Stream Filter & Ghost New MCP Chat Control */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {(mcpCalls.length > 0 || effectiveMcpThreads.length > 0 || Boolean(activeMcpThread) || streamFilter !== 'all') ? (
-              <div className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 text-[11px] dark:bg-zinc-900">
-                {(
-                  [
-                    ['all', tr('All', 'ทั้งหมด')],
-                    ['chat', tr('Chat', 'แชท')],
-                    ['mcp', `MCP (${mcpLabelCount})`],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    data-testid={`stream-filter-${key}`}
-                    onClick={() => setStreamFilter(key)}
-                    className={cn(
-                      'rounded-md px-2 py-0.5 font-medium transition-colors',
-                      streamFilter === key
-                        ? 'bg-zinc-800 text-white'
-                        : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <span />
-            )}
+          {/* MCP thread controls (only in MCP thread view) */}
+          {isMcpView && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                data-testid="mcp-thread-count-label"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-2.5 py-1 text-[11px] font-medium text-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+              >
+                <PlugZap className="size-3 text-zinc-500 dark:text-zinc-400" />
+                <span>MCP ({mcpLabelCount})</span>
+              </span>
 
-            <button
-              type="button"
-              data-testid="new-mcp-chat-btn"
-              disabled={creatingMcpThread}
-              onClick={() => void handleNewMcpThreadClick()}
-              className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
+              <button
+                type="button"
+                data-testid="new-mcp-chat-btn"
+                disabled={creatingMcpThread}
+                onClick={() => void handleNewMcpThreadClick()}
+                className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
+              >
+                <Plus className="size-3" />
+                <span>{tr('New MCP chat', 'แชท MCP ใหม่')}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Unobtrusive live MCP activity pill when viewing a session */}
+          {!isMcpView && liveMcpCall && (
+            <div
+              data-testid="mcp-live-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/90 px-3 py-2 text-[12px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-200"
             >
-              <Plus className="size-3" />
-              <span>{tr('New MCP chat', 'แชท MCP ใหม่')}</span>
-            </button>
-          </div>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="size-2 shrink-0 rounded-full bg-sky-400 animate-pulse" aria-hidden="true" />
+                <span className="truncate font-medium">
+                  {tr('Gemini is working via MCP', 'Gemini กำลังทำงานผ่าน MCP')}
+                </span>
+                {(liveMcpCall.agent_name || liveMcpCall.agent_id) && (
+                  <span className="hidden truncate text-[11px] text-zinc-500 sm:inline dark:text-zinc-400">
+                    · {liveMcpCall.agent_name || liveMcpCall.agent_id}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="mcp-live-open-btn"
+                onClick={() => {
+                  if (liveMcpThread && onSelectMcpThread) {
+                    onSelectMcpThread(liveMcpThread);
+                  } else {
+                    setStreamFilter('mcp');
+                  }
+                }}
+                className="shrink-0 rounded-lg bg-zinc-200/80 px-2.5 py-1 text-[11px] font-medium text-zinc-800 transition-colors hover:bg-zinc-300/80 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+              >
+                {tr('Open', 'เปิดดู')}
+              </button>
+            </div>
+          )}
 
-          {streamFilter !== 'mcp' && mergedStreamItems.length === 0 && !loadingMcpThread && (
+          {!isMcpView && mergedStreamItems.length === 0 && (
             <div data-testid="workspace-empty-state" className="flex min-h-[38vh] items-center justify-center text-center">
               <p className="text-[13px] text-zinc-500 dark:text-zinc-400">
                 {tr('Type a message below to start working with your AI team.', 'พิมพ์คำสั่งด้านล่างเพื่อเริ่มทำงานกับทีมผู้ช่วย AI')}
@@ -1562,7 +1640,7 @@ export function AgentWorkspaceView({
               );
             };
 
-            if (streamFilter === 'mcp') {
+            if (isMcpView) {
               return (
                 <div className="space-y-5 pt-2" data-testid="mcp-chat-history-stream">
                   <TimelineMarker

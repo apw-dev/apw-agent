@@ -243,6 +243,20 @@ function getReviewableDiffKey(job: TaskJob | null | undefined): string {
   return `${job.id}:${job.report?.diff?.length || 0}:${job.report?.modified_files?.length || 0}`;
 }
 
+function isLeadAgentEntry(
+  agentId: string,
+  agentsList: AgentProfile[],
+  leadId: string
+): boolean {
+  const rawAgent = (agentId || '').trim();
+  const lowerAgent = rawAgent.toLowerCase();
+  if (!rawAgent) return true;
+  const fallbackLeadId = (leadId || 'ceo').toLowerCase();
+  if (lowerAgent === fallbackLeadId || lowerAgent === 'ceo') return true;
+  const matched = agentsList.find((a) => a.id.toLowerCase() === lowerAgent);
+  return Boolean(matched && (matched.is_lead || matched.tier === 'ceo' || matched.tier === 'lead'));
+}
+
 function resolveSessionModeAndAgent(
   session: SessionSummary | null | undefined,
   agentsList: AgentProfile[],
@@ -257,12 +271,7 @@ function resolveSessionModeAndAgent(
   const matched = rawAgent
     ? agentsList.find((a) => a.id.toLowerCase() === lowerAgent)
     : undefined;
-  const isLeadAgent =
-    !rawAgent ||
-    lowerAgent === fallbackLeadId.toLowerCase() ||
-    (matched
-      ? Boolean(matched.is_lead || matched.tier === 'ceo' || matched.tier === 'lead')
-      : lowerAgent === 'ceo');
+  const isLeadAgent = isLeadAgentEntry(rawAgent, agentsList, fallbackLeadId);
 
   if (session.kind === 'group' || isLeadAgent) {
     return { isTeamMode: true, agentId: fallbackLeadId };
@@ -1071,35 +1080,78 @@ export default function App() {
   const handleNewChat = async (agentId?: string) => {
     setApplyError('');
     setSection('workspace');
+    const trimmedId = (agentId || '').trim();
     const wasViewingMcp = historySelectionRef.current?.kind === 'mcp';
-    const nextTeamMode = agentId ? false : wasViewingMcp ? true : isTeamMode;
-    const nextAgentId = agentId || (nextTeamMode ? leadAgent.id : activeAgentId || leadAgent.id);
+
+    let nextTeamMode: boolean;
+    let nextAgentId: string;
+
+    if (trimmedId) {
+      const matched = agents.find((a) => a.id.toLowerCase() === trimmedId.toLowerCase());
+      const isLeadTarget = isLeadAgentEntry(trimmedId, agents, leadAgent.id);
+      nextTeamMode = isLeadTarget;
+      nextAgentId = isLeadTarget ? leadAgent.id : matched?.id || trimmedId;
+    } else {
+      nextTeamMode = wasViewingMcp ? true : isTeamMode;
+      nextAgentId = nextTeamMode ? leadAgent.id : activeAgentId || leadAgent.id;
+    }
+
     const res = await postAPI<{ id: string }>('/api/sessions', {
       kind: nextTeamMode ? 'group' : 'direct',
       agent: nextAgentId,
       reuse_empty: true,
     });
     if (res.ok && res.data?.id) {
-      if (agentId) {
-        setIsTeamMode(false);
-        setActiveAgentId(agentId);
-      } else if (wasViewingMcp) {
-        setIsTeamMode(true);
-        setActiveAgentId(leadAgent.id);
-      }
+      const newSessionId = res.data.id;
+      setIsTeamMode(nextTeamMode);
+      setActiveAgentId(nextAgentId);
       setSelectedMcpThreads({});
       setStreamFilter('all');
-      if (res.data.id !== activeSessionIdRef.current) {
+      if (newSessionId !== activeSessionIdRef.current) {
         activeSessionDetailRef.current = null;
         setActiveSessionDetail(null);
         lastBoundSessionRef.current = '';
       }
-      updateHistorySelection({ kind: 'session', id: res.data.id });
+      updateHistorySelection({ kind: 'session', id: newSessionId });
       applyActiveJobUpdate(() => null);
       setEvents([]);
+      const optimisticSession: SessionSummary = {
+        id: newSessionId,
+        updated_at: new Date().toISOString(),
+        turn_count: 0,
+        last_instruction: '',
+        kind: nextTeamMode ? 'group' : 'direct',
+        agent: nextTeamMode ? '' : nextAgentId,
+      };
+      setSessions((prev) => (prev.some((s) => s.id === newSessionId) ? prev : [optimisticSession, ...prev]));
       await loadAll();
+      setSessions((prev) => {
+        const idx = prev.findIndex((s) => s.id === newSessionId);
+        if (idx === -1) return [optimisticSession, ...prev];
+        const existing = prev[idx];
+        if (!existing.kind && !existing.agent) {
+          const next = [...prev];
+          next[idx] = { ...existing, kind: optimisticSession.kind, agent: optimisticSession.agent };
+          return next;
+        }
+        return prev;
+      });
     }
   };
+
+  const handleSelectMcpThread = React.useCallback(
+    (thread: MCPThread) => {
+      const agentId = thread.agent_id || leadAgent.id;
+      setActiveAgentId(agentId);
+      setIsTeamMode(false);
+      setSelectedMcpThreads(thread.id ? { [agentId]: thread.id } : {});
+      updateHistorySelection({ kind: 'mcp', id: thread.id });
+      setStreamFilter('mcp');
+      setMcpFocusSeq((n) => n + 1);
+      setSection('workspace');
+    },
+    [leadAgent.id, updateHistorySelection]
+  );
 
   const handleSendMessage = async (text: string) => {
     // Steer running job live if active
@@ -1456,6 +1508,7 @@ export default function App() {
               status={status}
               projects={projects}
               leadAgent={leadAgent}
+              agents={agents}
               sessions={sessions}
               historySelection={historySelection}
               activeSessionId={activeSessionId}
@@ -1511,16 +1564,7 @@ export default function App() {
               mcpRunning={Boolean(mcpStatus?.running)}
               mcpThreads={mcpStatus?.threads || []}
               activeMcpThreadId={activeMcpThreadId}
-              onSelectMcpThread={(thread) => {
-                const agentId = thread.agent_id || leadAgent.id;
-                setActiveAgentId(agentId);
-                setIsTeamMode(false);
-                setSelectedMcpThreads({ [agentId]: thread.id });
-                updateHistorySelection({ kind: 'mcp', id: thread.id });
-                setStreamFilter('mcp');
-                setMcpFocusSeq((n) => n + 1);
-                setSection('workspace');
-              }}
+              onSelectMcpThread={handleSelectMcpThread}
               jobs={allJobs}
               activeJobId={activeJob?.id}
               onSelectJob={(j) => {
@@ -1669,8 +1713,10 @@ export default function App() {
               mcpThreads={mcpStatus?.threads || []}
               mcpCurrentThreads={mcpStatus?.current_threads || {}}
               selectedMcpThreadId={selectedMcpThreadId}
+              historySelection={historySelection}
               mcpFocusSeq={mcpFocusSeq}
               onNewMcpThread={handleNewMcpThread}
+              onSelectMcpThread={handleSelectMcpThread}
               streamFilter={streamFilter}
               onChangeStreamFilter={setStreamFilter}
               highlightedTaskId={highlightedTaskId}
@@ -1707,6 +1753,7 @@ export default function App() {
               leadAgentId={leadAgentId}
               providers={models?.providers || []}
               defaultProvider={models?.lead_provider || models?.architect || ''}
+              onChatWithAgent={(agentId) => void handleNewChat(agentId)}
               onNewAgent={() => {
                 setEditingAgent(null);
                 setAgentDraft(null);

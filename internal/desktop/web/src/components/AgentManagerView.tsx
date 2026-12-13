@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Bookmark, Copy, Crown, Plus, Settings2, Trash2, UserPlus, Users } from 'lucide-react';
+import { Bookmark, Copy, Crown, MessageSquare, Plus, Settings2, Trash2, UserPlus, Users } from 'lucide-react';
 import { Button, cn } from '../framework/primitives';
 import {
   deleteAgentTemplate,
@@ -36,6 +36,7 @@ export function AgentManagerView({
   onUseBuiltinCEO,
   onDeleteAgent,
   onUseTemplate,
+  onChatWithAgent,
 }: {
   lang: LangMode;
   agents: AgentProfile[];
@@ -49,6 +50,7 @@ export function AgentManagerView({
   onUseBuiltinCEO: () => Promise<void> | void;
   onDeleteAgent: (id: string) => Promise<{ ok: boolean; message: string } | void> | void;
   onUseTemplate: (tpl: AgentTemplate) => void;
+  onChatWithAgent?: (agentId: string) => void;
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
 
@@ -510,6 +512,18 @@ export function AgentManagerView({
               <div className="flex shrink-0 items-center gap-2">
                 <Button
                   type="button"
+                  variant="accent"
+                  size="sm"
+                  data-testid="agent-chat-btn"
+                  data-agent-id="ceo"
+                  disabled={busyAgentId === '__builtin_ceo__'}
+                  onClick={() => onChatWithAgent?.('ceo')}
+                >
+                  <MessageSquare className="size-3.5" />
+                  <span>{tr('Chat', 'คุยกับ agent นี้')}</span>
+                </Button>
+                <Button
+                  type="button"
                   variant="secondary"
                   size="sm"
                   data-testid="agent-manager-use-builtin-ceo"
@@ -582,6 +596,18 @@ export function AgentManagerView({
                     </div>
 
                     <div className="flex flex-wrap shrink-0 items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="accent"
+                        size="sm"
+                        data-testid="agent-chat-btn"
+                        data-agent-id={ag.id}
+                        disabled={busy}
+                        onClick={() => onChatWithAgent?.(ag.id)}
+                      >
+                        <MessageSquare className="size-3.5" />
+                        <span>{tr('Chat', 'คุยกับ agent นี้')}</span>
+                      </Button>
                       <Button
                         type="button"
                         variant="ghost"

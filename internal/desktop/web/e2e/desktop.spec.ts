@@ -445,3 +445,334 @@ test("Sidebar history clears MCP view and switches sessions when MCP thread is p
   await deleteSessionById(page, sessionBId);
   expect(problems, problems.join("\n")).toEqual([]);
 });
+
+test("New chat after viewing an MCP thread shows no MCP turn content and live MCP banner opens thread", async ({ page }) => {
+  const problems = trackPageProblems(page);
+
+  const seededThread = {
+    id: "mcpt_e2e_newchat",
+    agent_id: "ceo",
+    agent_name: "CEO Orchestrator",
+    title: "MCP e2e seeded",
+    started_at: "2026-12-13T08:00:00Z",
+    last_at: "2026-12-13T08:05:00Z",
+    call_count: 1,
+  };
+  let mcpCallRunning = false;
+
+  await page.route(
+    (url: URL) => url.pathname === "/api/mcp" || url.pathname.startsWith("/api/mcp/"),
+    async (route) => {
+      const reqUrl = new URL(route.request().url());
+      if (reqUrl.pathname === "/api/mcp/stream") {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body: "",
+        });
+        return;
+      }
+      const calls = [
+        {
+          id: "c_e2e_newchat_1",
+          timestamp: "2026-12-13T08:05:00Z",
+          agent_id: "ceo",
+          agent_name: "CEO Orchestrator",
+          thread_id: "mcpt_e2e_newchat",
+          tool: mcpCallRunning ? "search_code" : "finish_turn",
+          kind: mcpCallRunning ? "search" : "finish",
+          status: mcpCallRunning ? "running" : "done",
+          success: true,
+          duration_ms: mcpCallRunning ? 0 : 12,
+          output: mcpCallRunning ? "" : "สรุปจาก Gemini: e2e mcp turn sentinel",
+          files: ["src/e2e_newchat_sentinel.ts"],
+        },
+      ];
+      if (reqUrl.pathname === "/api/mcp/thread") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            thread: seededThread,
+            calls,
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          running: false,
+          port: 0,
+          configured_port: 18790,
+          tunnel_running: false,
+          cloudflared_installed: false,
+          require_auth: false,
+          token: "",
+          auto_start: false,
+          agents: [],
+          tools: [],
+          recent_calls: calls,
+          threads: [seededThread],
+          current_threads: { ceo: "mcpt_e2e_newchat" },
+        }),
+      });
+    }
+  );
+
+  await page.goto("/");
+  await expect(page.getByTestId("app-shell")).toBeVisible();
+
+  const sidebar = page.getByTestId("workspace-sidebar");
+  const main = page.locator("main");
+
+  const mcpRow = sidebar.locator('[data-testid="mcp-thread-item"][data-mcp-thread-id="mcpt_e2e_newchat"]');
+  await expect(mcpRow).toBeVisible();
+  await expect(mcpRow.getByTestId("history-row-who")).toHaveText("MCP · CEO Orchestrator");
+
+  await mcpRow.click();
+  await assertOnlySelectedRow(sidebar, mcpRow);
+  await expect(page.getByTestId("mcp-chat-history-stream")).toBeVisible();
+  await expect(main).toContainText("e2e mcp turn sentinel");
+  await expect(main).toContainText("src/e2e_newchat_sentinel.ts");
+
+  await page.getByTestId("new-conversation-btn").click();
+  const activeSession = sidebar.locator('[data-testid="session-item"][data-active="true"]');
+  await assertOnlySelectedRow(sidebar, activeSession);
+  const newSessionId = await activeSession.getAttribute("data-session-id");
+  expect(newSessionId).toBeTruthy();
+
+  await expect(activeSession.getByTestId("history-row-who")).toHaveText(/CEO \+ team|CEO \+ ทีม/);
+  await expect(page.getByTestId("workspace-empty-state")).toBeVisible();
+  await expect(page.getByTestId("mcp-chat-history-stream")).toHaveCount(0);
+  await expect(page.getByTestId("mcp-grouped-turn")).toHaveCount(0);
+  await expect(page.getByTestId("mcp-finish-summary")).toHaveCount(0);
+  await expect(page.getByTestId("mcp-live-banner")).toHaveCount(0);
+  await expect(main).not.toContainText("e2e mcp turn sentinel");
+  await expect(main).not.toContainText("src/e2e_newchat_sentinel.ts");
+
+  // When an MCP call is live while on a session, show mcp-live-banner and allow opening the MCP thread.
+  mcpCallRunning = true;
+  await page.reload();
+  await expect(page.getByTestId("mcp-live-banner")).toBeVisible();
+  await page.getByTestId("mcp-live-open-btn").click();
+  await assertOnlySelectedRow(sidebar, mcpRow);
+  await expect(page.getByTestId("mcp-chat-history-stream")).toBeVisible();
+  await expect(page.getByTestId("mcp-live-banner")).toHaveCount(0);
+
+  await deleteSessionById(page, newSessionId!);
+  expect(problems, problems.join("\n")).toEqual([]);
+});
+
+test("Agents page chat button and new-chat menu open agent workspace and history rows show who-lines", async ({ page }) => {
+  const problems = trackPageProblems(page);
+
+  const builderAgent = {
+    id: "builder",
+    name: "Core Builder",
+    role: "Go Engineer",
+    tier: "specialist",
+    avatar: "cube",
+    expression: "happy",
+    color: "#38BDF8",
+  };
+  const mcpThread = {
+    id: "mcpt_e2e_who",
+    agent_id: "builder",
+    agent_name: "Core Builder",
+    title: "MCP builder task",
+    started_at: "2026-12-13T07:00:00Z",
+    last_at: "2026-12-13T07:05:00Z",
+    call_count: 1,
+  };
+
+  let seq = 0;
+  let sessions: Array<{
+    id: string;
+    updated_at: string;
+    turn_count: number;
+    last_instruction: string;
+    kind: "direct" | "group";
+    agent: string;
+  }> = [];
+
+  await page.route(
+    (url: URL) => url.pathname === "/api/agents",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ agents: [builderAgent], lead_agent_id: "" }),
+      });
+    }
+  );
+
+  await page.route(
+    (url: URL) => url.pathname === "/api/sessions" || url.pathname.startsWith("/api/sessions/"),
+    async (route) => {
+      const req = route.request();
+      const reqUrl = new URL(req.url());
+      const method = req.method().toUpperCase();
+
+      if (reqUrl.pathname === "/api/sessions" && method === "GET") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(sessions),
+        });
+        return;
+      }
+      if (reqUrl.pathname === "/api/sessions" && method === "POST") {
+        const body = (req.postDataJSON() || {}) as {
+          kind?: "direct" | "group";
+          agent?: string;
+          reuse_empty?: boolean;
+        };
+        const kind = body.kind || "direct";
+        const agent = kind === "group" ? "" : body.agent || "ceo";
+        if (body.reuse_empty) {
+          const existing = sessions.find(
+            (s) => s.turn_count === 0 && s.kind === kind && (kind === "group" || s.agent === agent)
+          );
+          if (existing) {
+            await route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ id: existing.id }),
+            });
+            return;
+          }
+        }
+        seq += 1;
+        const id = `conv-e2e-agent-${seq}`;
+        sessions = [
+          {
+            id,
+            updated_at: new Date(Date.now() + seq * 1000).toISOString(),
+            turn_count: 0,
+            last_instruction: "",
+            kind,
+            agent,
+          },
+          ...sessions,
+        ];
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ id }),
+        });
+        return;
+      }
+      if (reqUrl.pathname.endsWith("/delete")) {
+        const parts = reqUrl.pathname.split("/");
+        const id = decodeURIComponent(parts[3] || "");
+        sessions = sessions.filter((s) => s.id !== id);
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ id, deleted: true }),
+        });
+        return;
+      }
+      const id = decodeURIComponent(reqUrl.pathname.slice("/api/sessions/".length));
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ id, turns: [] }),
+      });
+    }
+  );
+
+  await page.route(
+    (url: URL) => url.pathname === "/api/mcp" || url.pathname.startsWith("/api/mcp/"),
+    async (route) => {
+      const reqUrl = new URL(route.request().url());
+      if (reqUrl.pathname === "/api/mcp/stream") {
+        await route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+        return;
+      }
+      if (reqUrl.pathname === "/api/mcp/thread") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ thread: mcpThread, calls: [] }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          running: false,
+          port: 0,
+          configured_port: 18790,
+          tunnel_running: false,
+          cloudflared_installed: false,
+          require_auth: false,
+          token: "",
+          auto_start: false,
+          agents: [],
+          tools: [],
+          recent_calls: [],
+          threads: [mcpThread],
+          current_threads: { builder: "mcpt_e2e_who" },
+        }),
+      });
+    }
+  );
+
+  await page.goto("/");
+  await expect(page.getByTestId("app-shell")).toBeVisible();
+
+  await page.getByTestId("sidebar-manage-agents-btn").click();
+  await expect(page.getByTestId("agent-manager")).toBeVisible();
+
+  const ceoChatBtn = page.locator('[data-testid="agent-chat-btn"][data-agent-id="ceo"]');
+  const builderChatBtn = page.locator('[data-testid="agent-chat-btn"][data-agent-id="builder"]');
+  await expect(ceoChatBtn).toBeVisible();
+  await expect(builderChatBtn).toBeVisible();
+
+  // Click Chat on non-lead agent -> lands in workspace in direct mode with Core Builder selected
+  await builderChatBtn.click();
+  await expect(page.getByTestId("workspace-agent-picker")).toContainText("Core Builder");
+  await expect(page.locator("main")).toContainText(/Direct Mode|คุยเดี่ยว/);
+
+  const sidebar = page.getByTestId("workspace-sidebar");
+  const builderSessionRow = sidebar.locator('[data-testid="session-item"][data-active="true"]');
+  await assertOnlySelectedRow(sidebar, builderSessionRow);
+  await expect(builderSessionRow.getByTestId("history-row-who")).toHaveText("Core Builder");
+  const builderSessionId = await builderSessionRow.getAttribute("data-session-id");
+  expect(builderSessionId).toBeTruthy();
+
+  // Use sidebar chevron menu to start a CEO + team session
+  await page.getByTestId("new-chat-agent-menu-btn").click();
+  const agentMenu = page.getByTestId("new-chat-agent-menu");
+  await expect(agentMenu).toBeVisible();
+  const options = agentMenu.getByTestId("new-chat-agent-option");
+  await expect(options).toHaveCount(2);
+  await expect(options.nth(0)).toHaveAttribute("data-agent-id", "ceo");
+  await expect(options.nth(0)).toContainText(/CEO \+ team|CEO \+ ทีม/);
+  await expect(options.nth(1)).toHaveAttribute("data-agent-id", "builder");
+  await expect(options.nth(1)).toContainText("Core Builder");
+  await options.nth(0).click();
+  await expect(agentMenu).toHaveCount(0);
+
+  await expect(page.getByTestId("workspace-agent-picker")).toContainText("CEO Orchestrator + Agent Team");
+  await expect(page.locator("main")).toContainText(/Team Mode: ON|โหมดทีม: เปิด/);
+
+  const ceoSessionRow = sidebar.locator('[data-testid="session-item"][data-active="true"]');
+  await assertOnlySelectedRow(sidebar, ceoSessionRow);
+  await expect(ceoSessionRow).not.toHaveAttribute("data-session-id", builderSessionId!);
+
+  // All history row types display their who-lines clearly
+  await expect(ceoSessionRow.getByTestId("history-row-who")).toHaveText(/CEO \+ team|CEO \+ ทีม/);
+  await expect(
+    sidebar.locator(`[data-testid="session-item"][data-session-id="${builderSessionId}"]`).getByTestId("history-row-who")
+  ).toHaveText("Core Builder");
+  await expect(
+    sidebar.locator('[data-testid="mcp-thread-item"][data-mcp-thread-id="mcpt_e2e_who"]').getByTestId("history-row-who")
+  ).toHaveText("MCP · Core Builder");
+
+  expect(problems, problems.join("\n")).toEqual([]);
+});

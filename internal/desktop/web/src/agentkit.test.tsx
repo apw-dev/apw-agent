@@ -1042,6 +1042,8 @@ describe("APW Desktop", () => {
         onOpenInspector: vi.fn(),
         mcpThreads: [thread],
         mcpCurrentThreads: { builder: "mcpt_manual_1" },
+        historySelection: { kind: "mcp" as const, id: "mcpt_manual_1" },
+        selectedMcpThreadId: "mcpt_manual_1",
       };
 
       const { rerender } = render(<AgentWorkspaceView {...baseProps} mcpCalls={[call1]} />);
@@ -2042,17 +2044,30 @@ describe("APW Desktop", () => {
         ],
       };
 
-      const { rerender } = render(<AgentWorkspaceView {...baseProps} />);
+      const { rerender } = render(
+        <AgentWorkspaceView
+          {...baseProps}
+          historySelection={{ kind: "mcp", id: "mcpt_cur" }}
+          selectedMcpThreadId="mcpt_cur"
+        />
+      );
 
       // Label uses thread.call_count (142), not recent_calls length (2)
-      expect(screen.getByRole("button", { name: "MCP (142)" })).toBeInTheDocument();
+      expect(screen.getByTestId("mcp-chat-history-stream")).toBeInTheDocument();
+      expect(screen.getByTestId("mcp-thread-count-label")).toHaveTextContent("MCP (142)");
       expect(fetchedUrls).not.toContain("/api/mcp/thread?id=mcpt_cur");
 
       // Selecting an older thread fetches via /api/mcp/thread?id=mcpt_old
-      rerender(<AgentWorkspaceView {...baseProps} selectedMcpThreadId="mcpt_old" />);
+      rerender(
+        <AgentWorkspaceView
+          {...baseProps}
+          historySelection={{ kind: "mcp", id: "mcpt_old" }}
+          selectedMcpThreadId="mcpt_old"
+        />
+      );
       await waitFor(() => {
         expect(fetchedUrls).toContain("/api/mcp/thread?id=mcpt_old");
-        expect(screen.getByRole("button", { name: "MCP (42)" })).toBeInTheDocument();
+        expect(screen.getByTestId("mcp-thread-count-label")).toHaveTextContent("MCP (42)");
         expect(screen.getAllByText(/src\/legacy\.go/).length).toBeGreaterThan(0);
       });
 
@@ -2061,7 +2076,7 @@ describe("APW Desktop", () => {
       await waitFor(() => {
         expect(postedBodies).toHaveLength(1);
         expect(JSON.parse(postedBodies[0])).toEqual({ action: "new_thread", agent_id: "builder" });
-        expect(screen.getByRole("button", { name: "MCP (0)" })).toBeInTheDocument();
+        expect(screen.getByTestId("mcp-thread-count-label")).toHaveTextContent("MCP (0)");
         expect(screen.getByText("Waiting for Gemini to call this agent…")).toBeInTheDocument();
       });
     } finally {
@@ -2135,7 +2150,7 @@ describe("APW Desktop", () => {
 
     const newRow = document.querySelector('[data-mcp-thread-id="mcpt_new"]') as HTMLElement;
     expect(newRow).toHaveAttribute("title", "UI Designer · 15 calls");
-    expect(within(newRow).getByText("MCP")).toBeInTheDocument();
+    expect(within(newRow).getByTestId("history-row-who")).toHaveTextContent(/^MCP\s*·\s*UI Designer$/);
     expect(within(newRow).getByText("Polish sidebar badges")).toBeInTheDocument();
     expect(within(newRow).queryByText("UI Designer · 15 calls")).not.toBeInTheDocument();
     expect(within(newRow).queryByTestId("delete-session-btn")).not.toBeInTheDocument();
@@ -2259,12 +2274,13 @@ describe("APW Desktop", () => {
         expect(document.querySelector('[data-mcp-thread-id="mcpt_old_builder"]')).toBeInTheDocument();
       });
       const targetRow = document.querySelector('[data-mcp-thread-id="mcpt_old_builder"]') as HTMLElement;
-      expect(within(targetRow).getByText("MCP")).toBeInTheDocument();
+      expect(within(targetRow).getByTestId("history-row-who")).toHaveTextContent(/^MCP\s*·\s*Core Builder$/);
       expect(within(targetRow).getByText("Fix legacy parser")).toBeInTheDocument();
 
       fireEvent.click(targetRow);
       await waitFor(() => {
-        expect(screen.getByRole("button", { name: "MCP (25)" })).toBeInTheDocument();
+        expect(screen.getByTestId("mcp-chat-history-stream")).toBeInTheDocument();
+        expect(screen.getByTestId("mcp-thread-count-label")).toHaveTextContent("MCP (25)");
         expect(screen.getAllByText(/internal\/parser\.go/).length).toBeGreaterThan(0);
       });
     } finally {
@@ -2750,8 +2766,11 @@ describe("APW Desktop", () => {
         expect(screen.getByText(/แผนภาพขั้นตอนงานจริง|Live Execution Graph/)).toBeInTheDocument();
       });
 
-      // Return to workspace by clicking a history row
-      fireEvent.click(within(sidebar).getByTestId("session-item"));
+      // Return to workspace by clicking a history row (both conv-new and conv-1 remain in sidebar)
+      expect(sidebar.querySelector('[data-testid="session-item"][data-session-id="conv-new"]')).toBeInTheDocument();
+      const existingSessionRow = sidebar.querySelector('[data-testid="session-item"][data-session-id="conv-1"]') as HTMLElement;
+      expect(existingSessionRow).toBeInTheDocument();
+      fireEvent.click(existingSessionRow);
       await waitFor(() => {
         expect(screen.getByTestId("composer-input")).toBeInTheDocument();
       });
@@ -3590,7 +3609,7 @@ describe("APW Desktop", () => {
     }
   });
 
-  it("selecting a worktree job switches to team mode + lead + all filter, opens ReviewPanel without overwriting apw_inspector_open, and scrolls/highlights task card", async () => {
+  it("selecting a worktree job switches to team mode + lead + exits MCP view, opens ReviewPanel without overwriting apw_inspector_open, and scrolls/highlights task card", async () => {
     const diffText = "--- a/internal/store/autonomy.go\n+++ b/internal/store/autonomy.go\n@@ -1 +1 @@\n-oldLimit = 0\n+defaultLimit = 6\n";
     const job1 = {
       id: "task-1",
@@ -3664,9 +3683,31 @@ describe("APW Desktop", () => {
             auto_start: false,
             agents: [],
             tools: [],
-            recent_calls: [{ id: "mc-1", ts: "2026-12-09T00:00:10Z", agent_id: "ceo", agent_name: "CEO Orchestrator", tool: "read_file", status: "ok" }],
-            threads: [],
-            current_threads: {},
+            recent_calls: [
+              {
+                id: "mc-1",
+                timestamp: "2026-12-09T00:00:10Z",
+                agent_id: "ceo",
+                agent_name: "CEO Orchestrator",
+                thread_id: "mcpt_wt_1",
+                tool: "read_file",
+                status: "done",
+                success: true,
+                duration_ms: 4,
+              },
+            ],
+            threads: [
+              {
+                id: "mcpt_wt_1",
+                agent_id: "ceo",
+                agent_name: "CEO Orchestrator",
+                title: "Background MCP inspection",
+                started_at: "2026-12-09T00:00:10Z",
+                last_at: "2026-12-09T00:00:10Z",
+                call_count: 1,
+              },
+            ],
+            current_threads: { ceo: "mcpt_wt_1" },
           }),
           { status: 200 }
         );
@@ -3706,7 +3747,8 @@ describe("APW Desktop", () => {
       fireEvent.click(coderOption!);
       expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("Go Coder");
 
-      fireEvent.click(screen.getByTestId("stream-filter-mcp"));
+      fireEvent.click(document.querySelector('[data-mcp-thread-id="mcpt_wt_1"]') as HTMLElement);
+      expect(screen.getByTestId("mcp-chat-history-stream")).toBeInTheDocument();
       expect(screen.queryByTestId("task-card")).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByTestId("sidebar-traffic-nav-btn"));
@@ -3723,11 +3765,13 @@ describe("APW Desktop", () => {
       await waitFor(() => {
         expect(screen.queryByTestId("parallel-worktree-tasks")).not.toBeInTheDocument();
         expect(screen.getByTestId("review-panel")).toBeInTheDocument();
+        expect(document.querySelector('[data-testid="task-card"][data-task-id="task-1"]')).toBeInTheDocument();
       });
 
       expect(localStorage.getItem("apw_inspector_open")).toBe("false");
       expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("CEO Orchestrator");
-      expect(screen.getByTestId("stream-filter-all")).toHaveClass("bg-zinc-800");
+      expect(screen.queryByTestId("mcp-chat-history-stream")).not.toBeInTheDocument();
+      expect(screen.getByText(/Team Mode: ON|โหมดทีม: เปิด/)).toBeInTheDocument();
       expect(screen.getByTestId("diff-view")).toHaveTextContent("defaultLimit = 6");
 
       const taskCard = document.querySelector('[data-testid="task-card"][data-task-id="task-1"]');
@@ -4021,12 +4065,32 @@ describe("APW Desktop", () => {
     }
   });
 
-  it("merges chat turns/tasks and MCP turns chronologically (oldest -> newest) in 'all' view and scrolls to newest item after sending", async () => {
+  it("orders session chat turns/tasks chronologically without MCP cards, scrolls on send, and orders MCP turns chronologically in MCP view", async () => {
     const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
     const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
     const scrollIntoViewSpy = vi.fn();
     HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
     const onSendMessage = vi.fn().mockResolvedValue(undefined);
+
+    const cronSession: SessionSummary = {
+      id: "sess-cron",
+      updated_at: "2026-12-12T10:15:00Z",
+      turn_count: 2,
+      first_instruction: "Early chat question",
+      last_instruction: "Middle chat question",
+      kind: "group",
+      agent: "",
+    };
+
+    const cronThread: MCPThread = {
+      id: "mcpt_cron",
+      agent_id: "ceo",
+      agent_name: "CEO Orchestrator",
+      title: "Chronological MCP thread",
+      started_at: "2026-12-12T10:00:00Z",
+      last_at: "2026-12-12T10:10:00Z",
+      call_count: 2,
+    };
 
     const mcpCalls: MCPCallLog[] = [
       {
@@ -4034,6 +4098,7 @@ describe("APW Desktop", () => {
         timestamp: "2026-12-12T10:10:00Z",
         agent_id: "ceo",
         agent_name: "CEO Orchestrator",
+        thread_id: "mcpt_cron",
         tool: "read_file",
         status: "done",
         success: true,
@@ -4045,6 +4110,7 @@ describe("APW Desktop", () => {
         timestamp: "2026-12-12T10:00:00Z",
         agent_id: "ceo",
         agent_name: "CEO Orchestrator",
+        thread_id: "mcpt_cron",
         tool: "read_file",
         status: "done",
         success: true,
@@ -4056,6 +4122,15 @@ describe("APW Desktop", () => {
     const turns = [
       {
         index: 1,
+        task_id: "task-early",
+        timestamp: "2026-12-12T10:02:00Z",
+        instruction: "Early chat question",
+        success: true,
+        applied: false,
+        summary: "Early chat answer",
+      },
+      {
+        index: 2,
         task_id: "task-mid",
         timestamp: "2026-12-12T10:05:00Z",
         instruction: "Middle chat question",
@@ -4075,46 +4150,49 @@ describe("APW Desktop", () => {
     };
 
     try {
-      render(
+      const baseProps = {
+        lang: "th" as const,
+        status: null,
+        turns,
+        job: newestJob,
+        jobs: [newestJob],
+        events: [],
+        agents: [ceo],
+        hiredAgents: [],
+        leadAgent: ceo,
+        activeAgent: ceo,
+        runMode: "preview" as const,
+        isTeamMode: true,
+        onChangeRunMode: vi.fn(),
+        onToggleTeamMode: vi.fn(),
+        onSelectAgent: vi.fn(),
+        onSendMessage,
+        onCancelJob: vi.fn().mockResolvedValue(undefined),
+        onApplyJob: vi.fn().mockResolvedValue(undefined),
+        onTrustWorkspace: vi.fn().mockResolvedValue(undefined),
+        onSaveEphemeralAgent: vi.fn().mockResolvedValue(undefined),
+        onOpenFile: vi.fn(),
+        onOpenSection: vi.fn(),
+        onOpenInspector: vi.fn(),
+        mcpCalls,
+        mcpThreads: [cronThread],
+        mcpCurrentThreads: { ceo: "mcpt_cron" },
+      };
+
+      const { rerender } = render(
         <AgentWorkspaceView
-          lang="th"
-          status={null}
-          activeSession={null}
-          turns={turns}
-          job={newestJob}
-          jobs={[newestJob]}
-          events={[]}
-          agents={[ceo]}
-          hiredAgents={[]}
-          leadAgent={ceo}
-          activeAgent={ceo}
-          runMode="preview"
-          isTeamMode={true}
-          onChangeRunMode={vi.fn()}
-          onToggleTeamMode={vi.fn()}
-          onSelectAgent={vi.fn()}
-          onSendMessage={onSendMessage}
-          onCancelJob={vi.fn().mockResolvedValue(undefined)}
-          onApplyJob={vi.fn().mockResolvedValue(undefined)}
-          onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
-          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
-          onOpenFile={vi.fn()}
-          onOpenSection={vi.fn()}
-          onOpenInspector={vi.fn()}
-          mcpCalls={mcpCalls}
-          streamFilter="all"
-          onChangeStreamFilter={vi.fn()}
+          {...baseProps}
+          activeSession={cronSession}
+          historySelection={{ kind: "session", id: "sess-cron" }}
         />
       );
 
-      const streamNodes = Array.from(
-        document.querySelectorAll('[data-testid="mcp-grouped-turn"], [data-testid="conversation-turn"]')
-      );
-      expect(streamNodes).toHaveLength(4);
-      expect(streamNodes[0]).toHaveTextContent("src/older_mcp.ts");
-      expect(streamNodes[1]).toHaveTextContent("Middle chat question");
-      expect(streamNodes[2]).toHaveTextContent("src/newer_mcp.ts");
-      expect(streamNodes[3]).toHaveTextContent("/preview fix governor limit");
+      expect(screen.queryByTestId("mcp-grouped-turn")).not.toBeInTheDocument();
+      const sessionTurnNodes = screen.getAllByTestId("conversation-turn");
+      expect(sessionTurnNodes).toHaveLength(3);
+      expect(sessionTurnNodes[0]).toHaveTextContent("Early chat question");
+      expect(sessionTurnNodes[1]).toHaveTextContent("Middle chat question");
+      expect(sessionTurnNodes[2]).toHaveTextContent("/preview fix governor limit");
 
       scrollIntoViewSpy.mockClear();
       fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "Follow-up task" } });
@@ -4125,6 +4203,25 @@ describe("APW Desktop", () => {
       await waitFor(() => {
         expect(scrollIntoViewSpy).toHaveBeenCalled();
       });
+
+      // Switch to MCP thread view -> renders MCP turns chronologically (oldest -> newest) without session turns
+      rerender(
+        <AgentWorkspaceView
+          {...baseProps}
+          activeSession={null}
+          turns={[]}
+          job={null}
+          jobs={[]}
+          historySelection={{ kind: "mcp", id: "mcpt_cron" }}
+          selectedMcpThreadId="mcpt_cron"
+        />
+      );
+
+      expect(screen.queryByTestId("conversation-turn")).not.toBeInTheDocument();
+      const mcpTurnNodes = screen.getAllByTestId("mcp-grouped-turn");
+      expect(mcpTurnNodes).toHaveLength(2);
+      expect(mcpTurnNodes[0]).toHaveTextContent("src/older_mcp.ts");
+      expect(mcpTurnNodes[1]).toHaveTextContent("src/newer_mcp.ts");
     } finally {
       HTMLElement.prototype.scrollIntoView = origScrollIntoView;
       cleanup();
@@ -4741,7 +4838,9 @@ describe("APW Desktop", () => {
       expect(within(main).queryByText(/src\/mcp_parser\.ts/)).not.toBeInTheDocument();
       expect(within(main).queryByText("Beta unique summary")).not.toBeInTheDocument();
       expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("CEO Orchestrator + Agent Team");
-      expect(screen.getByTestId("stream-filter-all")).toHaveClass("bg-zinc-800");
+      expect(within(main).queryByTestId("stream-filter-all")).not.toBeInTheDocument();
+      expect(within(main).queryByTestId("stream-filter-mcp")).not.toBeInTheDocument();
+      expect(within(main).getByText(/Team Mode: ON|โหมดทีม: เปิด/)).toBeInTheDocument();
 
       // 3. Click session B -> only B highlighted, single agent restored, B's text visible, A's text gone.
       const sessionBRow = sidebar.querySelector('[data-session-id="conv-b"]') as HTMLElement;
@@ -4779,7 +4878,7 @@ describe("APW Desktop", () => {
     }
   });
 
-  it("never auto-highlights current MCP thread in sidebar and keeps session turns visible in 'all' filter even with live CEO MCP calls", async () => {
+  it("never auto-highlights current MCP thread in sidebar, shows mcp-live-banner on live calls, and isolates session turns from MCP stream", async () => {
     const taskA: TaskJob = {
       id: "task-ceo-a",
       session_id: "conv-ceo-a",
@@ -4795,6 +4894,28 @@ describe("APW Desktop", () => {
       mode: "preview",
       status: "preview_ready",
       report: { passed: true, summary: "Beta CEO answer" },
+    };
+
+    const liveMcpCall: MCPCallLog = {
+      id: "mc-ceo-1",
+      timestamp: "2026-12-12T10:06:00Z",
+      agent_id: "ceo",
+      agent_name: "CEO Orchestrator",
+      thread_id: "mcpt_ceo",
+      tool: "read_file",
+      status: "running",
+      success: true,
+      duration_ms: 4,
+      file_path: "src/live_mcp.ts",
+    };
+    const liveMcpThread: MCPThread = {
+      id: "mcpt_ceo",
+      agent_id: "ceo",
+      agent_name: "CEO Orchestrator",
+      title: "Live CEO MCP",
+      started_at: "2026-12-12T10:06:00Z",
+      last_at: "2026-12-12T10:06:00Z",
+      call_count: 1,
     };
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -4844,6 +4965,9 @@ describe("APW Desktop", () => {
       if (url.endsWith("/api/terminal")) {
         return new Response(JSON.stringify({ sessions: [], scripts: [] }), { status: 200 });
       }
+      if (url === "/api/mcp/thread?id=mcpt_ceo") {
+        return new Response(JSON.stringify({ thread: liveMcpThread, calls: [liveMcpCall] }), { status: 200 });
+      }
       if (url.endsWith("/api/mcp")) {
         return new Response(
           JSON.stringify({
@@ -4857,32 +4981,9 @@ describe("APW Desktop", () => {
             auto_start: false,
             agents: [],
             tools: [],
-            recent_calls: [
-              {
-                id: "mc-ceo-1",
-                timestamp: "2026-12-12T10:06:00Z",
-                agent_id: "ceo",
-                agent_name: "CEO Orchestrator",
-                thread_id: "mcpt_ceo",
-                tool: "read_file",
-                status: "done",
-                success: true,
-                duration_ms: 4,
-                file_path: "src/live_mcp.ts",
-              },
-            ],
+            recent_calls: [liveMcpCall],
             current_threads: { ceo: "mcpt_ceo" },
-            threads: [
-              {
-                id: "mcpt_ceo",
-                agent_id: "ceo",
-                agent_name: "CEO Orchestrator",
-                title: "Live CEO MCP",
-                started_at: "2026-12-12T10:06:00Z",
-                last_at: "2026-12-12T10:06:00Z",
-                call_count: 1,
-              },
-            ],
+            threads: [liveMcpThread],
           }),
           { status: 200 }
         );
@@ -4915,28 +5016,32 @@ describe("APW Desktop", () => {
           )
         );
 
-      // On initial load, current_threads.ceo does NOT auto-highlight mcpt_ceo; Alpha CEO answer stays visible alongside live MCP.
+      // On initial load, current_threads.ceo does NOT auto-highlight mcpt_ceo; Alpha CEO answer renders without leaking MCP turns inline, while mcp-live-banner links to the live MCP thread.
       await waitFor(() => {
         expect(within(main).getByText("Alpha CEO answer")).toBeInTheDocument();
-        expect(within(main).getByText(/src\/live_mcp\.ts/)).toBeInTheDocument();
+        expect(within(main).getByTestId("mcp-live-banner")).toBeInTheDocument();
       });
+      expect(within(main).queryByText(/src\/live_mcp\.ts/)).not.toBeInTheDocument();
       expect(getActiveHistoryRows()).toHaveLength(1);
       expect(getActiveHistoryRows()[0]).toHaveAttribute("data-session-id", "conv-ceo-a");
 
-      // Click MCP thread -> only mcpt_ceo highlighted, MCP-only stream shown.
-      fireEvent.click(sidebar.querySelector('[data-mcp-thread-id="mcpt_ceo"]') as HTMLElement);
+      // Open live MCP thread via mcp-live-open-btn -> only mcpt_ceo highlighted and MCP-only stream shown.
+      fireEvent.click(within(main).getByTestId("mcp-live-open-btn"));
       await waitFor(() => {
         expect(within(main).getByTestId("mcp-chat-history-stream")).toBeInTheDocument();
+        expect(within(main).getByText(/src\/live_mcp\.ts/)).toBeInTheDocument();
         expect(within(main).queryByText("Alpha CEO answer")).not.toBeInTheDocument();
+        expect(within(main).queryByTestId("mcp-live-banner")).not.toBeInTheDocument();
       });
       expect(getActiveHistoryRows()).toHaveLength(1);
       expect(getActiveHistoryRows()[0]).toHaveAttribute("data-mcp-thread-id", "mcpt_ceo");
 
-      // Click session A -> only A highlighted and Alpha CEO answer visible again.
+      // Click session A -> only A highlighted and Alpha CEO answer visible again with mcp-live-banner.
       fireEvent.click(sidebar.querySelector('[data-session-id="conv-ceo-a"]') as HTMLElement);
       await waitFor(() => {
         expect(within(main).queryByTestId("mcp-chat-history-stream")).not.toBeInTheDocument();
         expect(within(main).getByText("Alpha CEO answer")).toBeInTheDocument();
+        expect(within(main).getByTestId("mcp-live-banner")).toBeInTheDocument();
       });
       expect(getActiveHistoryRows()).toHaveLength(1);
       expect(getActiveHistoryRows()[0]).toHaveAttribute("data-session-id", "conv-ceo-a");

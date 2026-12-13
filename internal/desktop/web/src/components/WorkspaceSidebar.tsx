@@ -24,12 +24,43 @@ import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+function resolveSessionRowMeta(
+  sess: SessionSummary,
+  agents: AgentProfile[],
+  leadAgent: AgentProfile,
+  tr: (en: string, th: string) => string
+): { who: string; avatarProfile: Partial<AgentProfile> } {
+  const rawAgent = (sess.agent || '').trim();
+  const lowerAgent = rawAgent.toLowerCase();
+  const matched = rawAgent
+    ? agents.find((a) => a.id.toLowerCase() === lowerAgent)
+    : undefined;
+  const isLeadOrCeo =
+    sess.kind === 'group' ||
+    !rawAgent ||
+    lowerAgent === leadAgent.id.toLowerCase() ||
+    lowerAgent === 'ceo' ||
+    Boolean(matched && (matched.is_lead || matched.tier === 'ceo' || matched.tier === 'lead'));
+
+  if (isLeadOrCeo) {
+    return {
+      who: tr('CEO + team', 'CEO + ทีม'),
+      avatarProfile: leadAgent,
+    };
+  }
+  return {
+    who: matched?.name || rawAgent,
+    avatarProfile: matched || { id: rawAgent, name: rawAgent },
+  };
+}
+
 export function WorkspaceSidebar({
   lang,
   section,
   status,
   projects,
   leadAgent,
+  agents = [],
   sessions,
   historySelection,
   activeSessionId,
@@ -54,6 +85,7 @@ export function WorkspaceSidebar({
   status: StatusPayload | null;
   projects: ProjectFolderView[];
   leadAgent: AgentProfile;
+  agents?: AgentProfile[];
   sessions: SessionSummary[];
   historySelection?: HistorySelection;
   activeSessionId: string;
@@ -79,6 +111,8 @@ export function WorkspaceSidebar({
   const projectMenuRef = React.useRef<HTMLDivElement | null>(null);
   const [worktreesMenuOpen, setWorktreesMenuOpen] = React.useState(false);
   const worktreesMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const [newChatMenuOpen, setNewChatMenuOpen] = React.useState(false);
+  const newChatMenuRef = React.useRef<HTMLDivElement | null>(null);
 
   const { activeJobs, finishedJobs, runningCount, readyCount, previewCount } = React.useMemo(() => {
     const active: TaskJob[] = [];
@@ -179,6 +213,26 @@ export function WorkspaceSidebar({
   }, [worktreesMenuOpen]);
 
   React.useEffect(() => {
+    if (!newChatMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (newChatMenuRef.current && !newChatMenuRef.current.contains(e.target as Node)) {
+        setNewChatMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setNewChatMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [newChatMenuOpen]);
+
+  React.useEffect(() => {
     if (activeJobs.length === 0 && !cleanupResult && !cleaningOld) {
       setWorktreesMenuOpen(false);
     }
@@ -244,16 +298,27 @@ export function WorkspaceSidebar({
     ? [...activeJobs, ...finishedJobs].slice(0, MAX_WORKTREES)
     : activeJobs.slice(0, MAX_WORKTREES);
 
+  const nonLeadAgents = React.useMemo(
+    () => agents.filter((ag) => ag.id.toLowerCase() !== leadAgent.id.toLowerCase()),
+    [agents, leadAgent.id]
+  );
+
   const filteredSessions = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!q) return sessions;
-    return sessions.filter(
-      (s) =>
+    return sessions.filter((s) => {
+      const rawAgent = (s.agent || '').trim();
+      const matched = rawAgent
+        ? agents.find((a) => a.id.toLowerCase() === rawAgent.toLowerCase())
+        : undefined;
+      return (
         (s.first_instruction || '').toLowerCase().includes(q) ||
         (s.last_instruction || '').toLowerCase().includes(q) ||
-        (s.agent || '').toLowerCase().includes(q)
-    );
-  }, [sessions, filter]);
+        rawAgent.toLowerCase().includes(q) ||
+        (matched?.name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [sessions, agents, filter]);
 
   const filteredMcpThreads = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -397,16 +462,94 @@ export function WorkspaceSidebar({
 
       {/* Primary Actions & Navigation */}
       <div className="shrink-0 space-y-0.5 border-b border-zinc-200 px-2 py-2 dark:border-zinc-800">
-        <button
-          type="button"
-          data-testid="new-conversation-btn"
-          onClick={() => onNewChat()}
-          title={tr('New CEO Task / Chat (Ctrl+K)', 'เริ่มงานใหม่กับ CEO (Ctrl+K)')}
-          className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium text-sky-600 transition-colors hover:bg-sky-500/10 dark:text-sky-400 dark:hover:bg-sky-500/10"
-        >
-          <Plus className="size-4 shrink-0" />
-          <span className="truncate">{tr('New chat', 'แชทใหม่')}</span>
-        </button>
+        <div ref={newChatMenuRef} className="relative">
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              data-testid="new-conversation-btn"
+              onClick={() => {
+                setNewChatMenuOpen(false);
+                onNewChat();
+              }}
+              title={tr('New CEO Task / Chat (Ctrl+K)', 'เริ่มงานใหม่กับ CEO (Ctrl+K)')}
+              className="flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium text-sky-600 transition-colors hover:bg-sky-500/10 dark:text-sky-400 dark:hover:bg-sky-500/10"
+            >
+              <Plus className="size-4 shrink-0" />
+              <span className="truncate">{tr('New chat', 'แชทใหม่')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="new-chat-agent-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded={newChatMenuOpen}
+              aria-label={tr('Start chat with specific agent', 'เริ่มแชทกับ Agent ที่เลือก')}
+              title={tr('New chat with agent', 'แชทใหม่กับ Agent')}
+              onClick={() => setNewChatMenuOpen((v) => !v)}
+              className={cn(
+                'grid size-8 shrink-0 place-items-center rounded-lg text-sky-600 transition-colors hover:bg-sky-500/10 dark:text-sky-400 dark:hover:bg-sky-500/10',
+                newChatMenuOpen && 'bg-sky-500/10'
+              )}
+            >
+              <ChevronDown className="size-3.5" />
+            </button>
+          </div>
+
+          {newChatMenuOpen && (
+            <div
+              data-testid="new-chat-agent-menu"
+              role="menu"
+              className="absolute left-0 right-0 top-full z-30 mt-1 max-h-72 space-y-0.5 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-lg dark:border-zinc-800 dark:bg-[#141419]"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="new-chat-agent-option"
+                data-agent-id={leadAgent.id}
+                onClick={() => {
+                  setNewChatMenuOpen(false);
+                  onNewChat(leadAgent.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
+              >
+                <AgentAvatar avatar={profileToAvatarConfig(leadAgent)} size="xs" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                    {tr('CEO + team', 'CEO + ทีม')}
+                  </div>
+                  <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {leadAgent.name}
+                  </div>
+                </div>
+              </button>
+              {nonLeadAgents.map((ag) => (
+                <button
+                  key={ag.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid="new-chat-agent-option"
+                  data-agent-id={ag.id}
+                  onClick={() => {
+                    setNewChatMenuOpen(false);
+                    onNewChat(ag.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
+                >
+                  <AgentAvatar avatar={profileToAvatarConfig(ag)} size="xs" />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                      {ag.name}
+                    </div>
+                    {ag.role && (
+                      <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {ag.role}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
@@ -710,6 +853,12 @@ export function WorkspaceSidebar({
                       ? historySelection?.kind === 'mcp' && historySelection.id === t.id
                       : Boolean(activeMcpThreadId && t.id === activeMcpThreadId);
                   const relTime = formatRelativeShort(t.last_at || t.started_at);
+                  const lowerMcpAgent = (t.agent_id || '').trim().toLowerCase();
+                  const mcpAvatarProfile =
+                    (lowerMcpAgent === leadAgent.id.toLowerCase() ? leadAgent : undefined) ||
+                    agents.find((a) => a.id.toLowerCase() === lowerMcpAgent) ||
+                    { id: t.agent_id, name: t.agent_name || t.agent_id };
+                  const mcpWho = `MCP · ${t.agent_name || t.agent_id}`;
                   const tooltip = `${t.agent_name || t.agent_id} · ${t.call_count} ${tr('calls', 'ครั้ง')}`;
                   return (
                     <div
@@ -735,13 +884,19 @@ export function WorkspaceSidebar({
                           : 'hover:bg-zinc-200/45 dark:hover:bg-zinc-800/50'
                       )}
                     >
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        <span className="shrink-0 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                          MCP
-                        </span>
-                        <span className="truncate text-[13px] text-zinc-900 dark:text-zinc-100">
-                          {t.title || tr('MCP chat', 'แชท MCP')}
-                        </span>
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <AgentAvatar avatar={profileToAvatarConfig(mcpAvatarProfile)} size="xs" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] leading-snug text-zinc-900 dark:text-zinc-100">
+                            {t.title || tr('MCP chat', 'แชท MCP')}
+                          </div>
+                          <div
+                            data-testid="history-row-who"
+                            className="truncate text-[11px] leading-snug text-zinc-500 dark:text-zinc-400"
+                          >
+                            {mcpWho}
+                          </div>
+                        </div>
                       </div>
                       {relTime && (
                         <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
@@ -757,7 +912,8 @@ export function WorkspaceSidebar({
                     ? historySelection?.kind === 'session' && historySelection.id === sess.id
                     : sess.id === activeSessionId;
                 const relTime = formatRelativeShort(sess.updated_at);
-                const tooltip = `${sess.kind === 'group' ? 'team-pod' : sess.agent || 'ceo'} · ${sess.turn_count || 0} turns`;
+                const { who, avatarProfile } = resolveSessionRowMeta(sess, agents, leadAgent, tr);
+                const tooltip = `${sess.agent || 'ceo'} · ${sess.turn_count || 0} turns`;
                 return (
                   <div
                     key={sess.id}
@@ -782,9 +938,20 @@ export function WorkspaceSidebar({
                         : 'hover:bg-zinc-200/45 dark:hover:bg-zinc-800/50'
                     )}
                   >
-                    <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-900 dark:text-zinc-100">
-                      {sess.first_instruction || sess.last_instruction || tr('New Conversation', 'บทสนทนาใหม่')}
-                    </span>
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <AgentAvatar avatar={profileToAvatarConfig(avatarProfile)} size="xs" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[13px] leading-snug text-zinc-900 dark:text-zinc-100">
+                          {sess.first_instruction || sess.last_instruction || tr('New Conversation', 'บทสนทนาใหม่')}
+                        </div>
+                        <div
+                          data-testid="history-row-who"
+                          className="truncate text-[11px] leading-snug text-zinc-500 dark:text-zinc-400"
+                        >
+                          {who}
+                        </div>
+                      </div>
+                    </div>
                     <div className="flex shrink-0 items-center gap-1">
                       {relTime && (
                         <span className="text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
