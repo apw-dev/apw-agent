@@ -19,7 +19,7 @@ import { friendlyTaskStatus, isDiscardableStatus, isPreviewStatus, isReadyStatus
 import { RUNNING_TASK_STATUSES } from '../lib/agentActivity';
 import { chooseWorkspace, type ProjectFolderView } from '../lib/shell';
 import { formatRelativeShort } from '../lib/time';
-import type { LangMode, WorkspaceSection } from '../types/workspace';
+import type { HistorySelection, LangMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -31,6 +31,7 @@ export function WorkspaceSidebar({
   projects,
   leadAgent,
   sessions,
+  historySelection,
   activeSessionId,
   onSelectSection,
   onSelectSession,
@@ -54,6 +55,7 @@ export function WorkspaceSidebar({
   projects: ProjectFolderView[];
   leadAgent: AgentProfile;
   sessions: SessionSummary[];
+  historySelection?: HistorySelection;
   activeSessionId: string;
   onSelectSection: (s: WorkspaceSection) => void;
   onSelectSession: (id: string) => void;
@@ -703,7 +705,10 @@ export function WorkspaceSidebar({
               {combinedThreads.map((item) => {
                 if (item.kind === 'mcp') {
                   const t = item.thread;
-                  const active = Boolean(activeMcpThreadId && t.id === activeMcpThreadId);
+                  const active =
+                    historySelection !== undefined
+                      ? historySelection?.kind === 'mcp' && historySelection.id === t.id
+                      : Boolean(activeMcpThreadId && t.id === activeMcpThreadId);
                   const relTime = formatRelativeShort(t.last_at || t.started_at);
                   const tooltip = `${t.agent_name || t.agent_id} · ${t.call_count} ${tr('calls', 'ครั้ง')}`;
                   return (
@@ -711,6 +716,8 @@ export function WorkspaceSidebar({
                       key={`mcp-${t.id}`}
                       data-testid="mcp-thread-item"
                       data-mcp-thread-id={t.id}
+                      data-active={active ? 'true' : undefined}
+                      aria-current={active ? 'true' : undefined}
                       title={tooltip}
                       onClick={() => onSelectMcpThread?.(t)}
                       role="button"
@@ -745,7 +752,10 @@ export function WorkspaceSidebar({
                   );
                 }
                 const sess = item.session;
-                const active = sess.id === activeSessionId;
+                const active =
+                  historySelection !== undefined
+                    ? historySelection?.kind === 'session' && historySelection.id === sess.id
+                    : sess.id === activeSessionId;
                 const relTime = formatRelativeShort(sess.updated_at);
                 const tooltip = `${sess.kind === 'group' ? 'team-pod' : sess.agent || 'ceo'} · ${sess.turn_count || 0} turns`;
                 return (
@@ -753,12 +763,17 @@ export function WorkspaceSidebar({
                     key={sess.id}
                     data-testid="session-item"
                     data-session-id={sess.id}
+                    data-active={active ? 'true' : undefined}
+                    aria-current={active ? 'true' : undefined}
                     title={tooltip}
                     onClick={() => onSelectSession(sess.id)}
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') onSelectSession(sess.id);
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectSession(sess.id);
+                      }
                     }}
                     className={cn(
                       'group flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition-colors',

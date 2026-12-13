@@ -39,7 +39,7 @@ import {
   subscribeNativeEvent,
   type ProjectFolderView,
 } from './lib/shell';
-import type { LangMode, RunMode, ThemeMode, WorkspaceSection } from './types/workspace';
+import type { HistorySelection, LangMode, RunMode, ThemeMode, WorkspaceSection } from './types/workspace';
 import { AgentManagerView } from './components/AgentManagerView';
 import { AgentWorkspaceView } from './components/AgentWorkspaceView';
 import { McpServerView } from './components/McpServerView';
@@ -243,6 +243,48 @@ function getReviewableDiffKey(job: TaskJob | null | undefined): string {
   return `${job.id}:${job.report?.diff?.length || 0}:${job.report?.modified_files?.length || 0}`;
 }
 
+function resolveSessionModeAndAgent(
+  session: SessionSummary | null | undefined,
+  agentsList: AgentProfile[],
+  leadId: string
+): { isTeamMode: boolean; agentId: string } {
+  const fallbackLeadId = leadId || 'ceo';
+  if (!session) {
+    return { isTeamMode: true, agentId: fallbackLeadId };
+  }
+  const rawAgent = (session.agent || '').trim();
+  const lowerAgent = rawAgent.toLowerCase();
+  const matched = rawAgent
+    ? agentsList.find((a) => a.id.toLowerCase() === lowerAgent)
+    : undefined;
+  const isLeadAgent =
+    !rawAgent ||
+    lowerAgent === fallbackLeadId.toLowerCase() ||
+    (matched
+      ? Boolean(matched.is_lead || matched.tier === 'ceo' || matched.tier === 'lead')
+      : lowerAgent === 'ceo');
+
+  if (session.kind === 'group' || isLeadAgent) {
+    return { isTeamMode: true, agentId: fallbackLeadId };
+  }
+  return { isTeamMode: false, agentId: matched?.id || rawAgent };
+}
+
+function findAgentMcpThreadId(
+  mcpStatus: MCPStatusPayload | null | undefined,
+  agentId: string
+): string {
+  const trimmed = (agentId || '').trim();
+  if (!trimmed || !mcpStatus) return '';
+  const lower = trimmed.toLowerCase();
+  const curMap = mcpStatus.current_threads || {};
+  if (curMap[trimmed]) return curMap[trimmed];
+  for (const [k, v] of Object.entries(curMap)) {
+    if (k.toLowerCase() === lower && v) return v;
+  }
+  return (mcpStatus.threads || []).find((t) => t.agent_id.toLowerCase() === lower)?.id || '';
+}
+
 export default function App() {
   const [lang, setLang] = React.useState<LangMode>(() => {
     try { return (localStorage.getItem('apw_lang') as LangMode) || 'th'; } catch { return 'th'; }
@@ -278,7 +320,9 @@ export default function App() {
   const [projects, setProjects] = React.useState<ProjectFolderView[]>([]);
 
   const [sessions, setSessions] = React.useState<SessionSummary[]>([]);
-  const [activeSessionId, setActiveSessionId] = React.useState<string>('');
+  const [historySelection, setHistorySelection] = React.useState<HistorySelection>(null);
+  const activeSessionId = historySelection?.kind === 'session' ? historySelection.id : '';
+  const activeMcpThreadId = historySelection?.kind === 'mcp' ? historySelection.id : '';
   const [activeSessionDetail, setActiveSessionDetail] = React.useState<SessionDetailView | null>(null);
   const [activeAgentId, setActiveAgentId] = React.useState<string>('ceo');
   const [isTeamMode, setIsTeamMode] = React.useState(true);
@@ -306,8 +350,11 @@ export default function App() {
   });
   const unmountedRef = React.useRef(false);
   const approvalsSeqRef = React.useRef(0);
+  const historySelectionRef = React.useRef<HistorySelection>(historySelection);
   const activeSessionIdRef = React.useRef(activeSessionId);
   const activeSessionDetailRef = React.useRef<SessionDetailView | null>(activeSessionDetail);
+  const agentsRef = React.useRef<AgentProfile[]>(agents);
+  const leadAgentIdRef = React.useRef<string>(leadAgentId);
   const allJobsRef = React.useRef<TaskJob[]>(allJobs);
   const activeJobRef = React.useRef<TaskJob | null>(activeJob);
   const activeJobIdRef = React.useRef<string>(activeJob?.id || '');
@@ -406,9 +453,10 @@ export default function App() {
     maybeAutoOpenInspectorForDiffKey(currentDiffKey);
   }, [currentDiffKey, maybeAutoOpenInspectorForDiffKey]);
 
-  const updateActiveSessionId = React.useCallback((id: string) => {
-    activeSessionIdRef.current = id;
-    setActiveSessionId(id);
+  const updateHistorySelection = React.useCallback((next: HistorySelection) => {
+    historySelectionRef.current = next;
+    activeSessionIdRef.current = next?.kind === 'session' ? next.id : '';
+    setHistorySelection(next);
   }, []);
 
   const applyMcpStatus = React.useCallback((next: MCPStatusPayload | null | undefined) => {
@@ -424,8 +472,17 @@ export default function App() {
   }, []);
 
   React.useEffect(() => {
-    activeSessionIdRef.current = activeSessionId;
-  }, [activeSessionId]);
+    historySelectionRef.current = historySelection;
+    activeSessionIdRef.current = historySelection?.kind === 'session' ? historySelection.id : '';
+  }, [historySelection]);
+
+  React.useEffect(() => {
+    agentsRef.current = agents;
+  }, [agents]);
+
+  React.useEffect(() => {
+    leadAgentIdRef.current = leadAgentId;
+  }, [leadAgentId]);
 
   React.useEffect(() => {
     activeSessionDetailRef.current = activeSessionDetail;
@@ -564,17 +621,31 @@ export default function App() {
     ]);
     if (st.ok && st.data) setStatus(st.data);
     if (md.ok && md.data) setModels(md.data);
+    let loadedAgents = agentsRef.current;
+    let loadedLeadId = leadAgentIdRef.current;
     if (ag.ok && ag.data) {
-      setAgents(ag.data.agents || []);
-      setLeadAgentId(ag.data.lead_agent_id || '');
+      loadedAgents = ag.data.agents || [];
+      loadedLeadId = ag.data.lead_agent_id || '';
+      agentsRef.current = loadedAgents;
+      leadAgentIdRef.current = loadedLeadId;
+      setAgents(loadedAgents);
+      setLeadAgentId(loadedLeadId);
     }
+    const effectiveLeadId =
+      loadedLeadId ||
+      loadedAgents.find((a) => a.is_lead || a.tier === 'ceo' || a.tier === 'lead')?.id ||
+      DEFAULT_CEO_AGENT.id;
+
     let targetSessionId = activeSessionIdRef.current;
     if (ss.ok && ss.data) {
       const list = Array.isArray(ss.data) ? ss.data : (ss.data.sessions || []);
       setSessions(list);
-      if (!targetSessionId && list.length > 0) {
+      if (!historySelectionRef.current && list.length > 0) {
         targetSessionId = list[0].id;
-        updateActiveSessionId(targetSessionId);
+        updateHistorySelection({ kind: 'session', id: targetSessionId });
+        const nextMode = resolveSessionModeAndAgent(list[0], loadedAgents, effectiveLeadId);
+        setIsTeamMode(nextMode.isTeamMode);
+        setActiveAgentId(nextMode.agentId);
       }
     }
     if (filesRes.ok && filesRes.data?.files) {
@@ -611,11 +682,14 @@ export default function App() {
               null
             );
           }
+          if (historySelectionRef.current?.kind === 'mcp') {
+            return prev;
+          }
           return list[0];
         });
       }
     }
-  }, [applyActiveJobUpdate, fetchLatestApprovals, updateActiveSessionId]);
+  }, [applyActiveJobUpdate, fetchLatestApprovals, updateHistorySelection]);
 
   React.useEffect(() => {
     void loadAll();
@@ -673,6 +747,7 @@ export default function App() {
   React.useEffect(() => {
     if (!activeSessionId) {
       lastBoundSessionRef.current = '';
+      activeSessionDetailRef.current = null;
       setActiveSessionDetail(null);
       return;
     }
@@ -938,6 +1013,8 @@ export default function App() {
   }, [agents, hiredAgents, activeAgentId, leadAgent, mcpStatus?.agents, mcpStatus?.threads]);
 
   const selectedMcpThreadId = React.useMemo(() => {
+    if (historySelection?.kind !== 'mcp') return '';
+    if (historySelection.id) return historySelection.id;
     const direct = selectedMcpThreads[activeAgent.id];
     if (direct) return direct;
     const lower = activeAgent.id.toLowerCase();
@@ -945,20 +1022,7 @@ export default function App() {
       if (k.toLowerCase() === lower && v) return v;
     }
     return '';
-  }, [selectedMcpThreads, activeAgent.id]);
-
-  const currentMcpThreadId = React.useMemo(() => {
-    const map = mcpStatus?.current_threads || {};
-    const direct = map[activeAgent.id];
-    if (direct) return direct;
-    const lower = activeAgent.id.toLowerCase();
-    for (const [k, v] of Object.entries(map)) {
-      if (k.toLowerCase() === lower && v) return v;
-    }
-    return '';
-  }, [mcpStatus?.current_threads, activeAgent.id]);
-
-  const activeMcpThreadId = selectedMcpThreadId || currentMcpThreadId;
+  }, [historySelection, selectedMcpThreads, activeAgent.id]);
 
   const activeSession = React.useMemo(
     () => sessions.find((s) => s.id === activeSessionId) || null,
@@ -1007,13 +1071,30 @@ export default function App() {
   const handleNewChat = async (agentId?: string) => {
     setApplyError('');
     setSection('workspace');
+    const wasViewingMcp = historySelectionRef.current?.kind === 'mcp';
+    const nextTeamMode = agentId ? false : wasViewingMcp ? true : isTeamMode;
+    const nextAgentId = agentId || (nextTeamMode ? leadAgent.id : activeAgentId || leadAgent.id);
     const res = await postAPI<{ id: string }>('/api/sessions', {
-      kind: isTeamMode ? 'group' : 'direct',
-      agent: agentId || leadAgent.id,
+      kind: nextTeamMode ? 'group' : 'direct',
+      agent: nextAgentId,
       reuse_empty: true,
     });
     if (res.ok && res.data?.id) {
-      updateActiveSessionId(res.data.id);
+      if (agentId) {
+        setIsTeamMode(false);
+        setActiveAgentId(agentId);
+      } else if (wasViewingMcp) {
+        setIsTeamMode(true);
+        setActiveAgentId(leadAgent.id);
+      }
+      setSelectedMcpThreads({});
+      setStreamFilter('all');
+      if (res.data.id !== activeSessionIdRef.current) {
+        activeSessionDetailRef.current = null;
+        setActiveSessionDetail(null);
+        lastBoundSessionRef.current = '';
+      }
+      updateHistorySelection({ kind: 'session', id: res.data.id });
       applyActiveJobUpdate(() => null);
       setEvents([]);
       await loadAll();
@@ -1040,9 +1121,14 @@ export default function App() {
       });
       if (created.ok && created.data?.id) {
         sessId = created.data.id;
-        updateActiveSessionId(sessId);
+        setSelectedMcpThreads({});
+        activeSessionDetailRef.current = null;
+        setActiveSessionDetail(null);
+        lastBoundSessionRef.current = '';
+        updateHistorySelection({ kind: 'session', id: sessId });
       }
     }
+    setStreamFilter((f) => (f === 'mcp' ? 'all' : f));
 
     const reqId = `req-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
     const runRes = await postAPI<TaskJob>('/api/run', {
@@ -1198,7 +1284,11 @@ export default function App() {
     if (!res.ok || !res.data?.thread) return null;
     const created = res.data.thread;
     const key = created.agent_id || agentId;
-    setSelectedMcpThreads((prev) => ({ ...prev, [key]: created.id }));
+    setSelectedMcpThreads({ [key]: created.id });
+    setActiveAgentId(key);
+    setIsTeamMode(false);
+    updateHistorySelection({ kind: 'mcp', id: created.id });
+    setStreamFilter('mcp');
     lastMcpJsonRef.current = '';
     setMcpStatus((prev) => {
       if (!prev) {
@@ -1229,7 +1319,7 @@ export default function App() {
       };
     });
     return created;
-  }, []);
+  }, [updateHistorySelection]);
 
   const handleSaveEphemeralAgent = async (ag: AgentProfile) => {
     const res = await postAPI<AgentsPayload>('/api/agents', {
@@ -1367,6 +1457,7 @@ export default function App() {
               projects={projects}
               leadAgent={leadAgent}
               sessions={sessions}
+              historySelection={historySelection}
               activeSessionId={activeSessionId}
               onSelectSection={(s) => {
                 if (s === 'new-agent') {
@@ -1378,17 +1469,43 @@ export default function App() {
               }}
               onSelectSession={(id) => {
                 setApplyError('');
-                const changed = id !== activeSessionId;
-                updateActiveSessionId(id);
-                if (changed) {
+                const prevSelection = historySelectionRef.current;
+                const sameSessionSelected = prevSelection?.kind === 'session' && prevSelection.id === id;
+                const targetSession = sessions.find((s) => s.id === id);
+                const nextMode = resolveSessionModeAndAgent(targetSession, agents, leadAgent.id);
+
+                setSelectedMcpThreads({});
+                setIsTeamMode(nextMode.isTeamMode);
+                setActiveAgentId(nextMode.agentId);
+                setStreamFilter('all');
+                updateHistorySelection({ kind: 'session', id });
+
+                if (!sameSessionSelected) {
+                  if (activeSessionDetailRef.current?.id !== id) {
+                    activeSessionDetailRef.current = null;
+                    setActiveSessionDetail(null);
+                  }
+                  lastBoundSessionRef.current = '';
                   const matched = allJobs.find((j) => j.session_id === id) || null;
+                  if ((matched?.id || '') !== activeJobIdRef.current) {
+                    setEvents([]);
+                  }
                   applyActiveJobUpdate(() => matched);
-                  if (!matched) setEvents([]);
                 }
                 setSection('workspace');
               }}
               onDeleteSession={(id) => {
-                void postAPI(`/api/sessions/${encodeURIComponent(id)}/delete`, {}).then(() => loadAll());
+                void postAPI(`/api/sessions/${encodeURIComponent(id)}/delete`, {}).then((res) => {
+                  if (res.ok && historySelectionRef.current?.kind === 'session' && historySelectionRef.current.id === id) {
+                    updateHistorySelection(null);
+                    activeSessionDetailRef.current = null;
+                    setActiveSessionDetail(null);
+                    lastBoundSessionRef.current = '';
+                    applyActiveJobUpdate(() => null);
+                    setEvents([]);
+                  }
+                  return loadAll();
+                });
               }}
               onNewChat={(agId) => void handleNewChat(agId)}
               mcpRunning={Boolean(mcpStatus?.running)}
@@ -1398,7 +1515,9 @@ export default function App() {
                 const agentId = thread.agent_id || leadAgent.id;
                 setActiveAgentId(agentId);
                 setIsTeamMode(false);
-                setSelectedMcpThreads((prev) => ({ ...prev, [agentId]: thread.id }));
+                setSelectedMcpThreads({ [agentId]: thread.id });
+                updateHistorySelection({ kind: 'mcp', id: thread.id });
+                setStreamFilter('mcp');
                 setMcpFocusSeq((n) => n + 1);
                 setSection('workspace');
               }}
@@ -1406,9 +1525,25 @@ export default function App() {
               activeJobId={activeJob?.id}
               onSelectJob={(j) => {
                 setApplyError('');
+                setSelectedMcpThreads({});
                 setIsTeamMode(true);
                 setActiveAgentId(leadAgent.id);
                 setStreamFilter('all');
+                if (j.session_id) {
+                  if (j.session_id !== activeSessionIdRef.current) {
+                    if (activeSessionDetailRef.current?.id !== j.session_id) {
+                      activeSessionDetailRef.current = null;
+                      setActiveSessionDetail(null);
+                    }
+                    lastBoundSessionRef.current = '';
+                  }
+                  updateHistorySelection({ kind: 'session', id: j.session_id });
+                } else {
+                  updateHistorySelection(null);
+                }
+                if (j.id !== activeJobIdRef.current) {
+                  setEvents([]);
+                }
                 applyActiveJobUpdate((prev) => {
                   if (prev && prev.id === j.id) {
                     const merged = mergeTaskJob(prev, j);
@@ -1416,7 +1551,6 @@ export default function App() {
                   }
                   return j;
                 });
-                if (j.session_id) updateActiveSessionId(j.session_id);
                 setSection('workspace');
                 setInspectorOpen(true);
                 setHighlightedTaskId(j.id);
@@ -1463,7 +1597,11 @@ export default function App() {
               status={status}
               activeSession={activeSession}
               sessions={sessions}
-              turns={activeSessionDetail?.turns || []}
+              turns={
+                activeSessionDetail && activeSessionDetail.id === activeSessionId
+                  ? activeSessionDetail.turns || []
+                  : []
+              }
               job={activeJob}
               jobs={allJobs}
               events={events}
@@ -1486,6 +1624,16 @@ export default function App() {
                 const isLead = ag.id === leadAgent.id || Boolean(ag.is_lead);
                 if (!isLead) {
                   setIsTeamMode(false);
+                }
+                if (historySelectionRef.current?.kind === 'mcp') {
+                  const nextThreadId = findAgentMcpThreadId(mcpStatus, ag.id);
+                  if (nextThreadId) {
+                    setSelectedMcpThreads({ [ag.id]: nextThreadId });
+                    updateHistorySelection({ kind: 'mcp', id: nextThreadId });
+                  } else {
+                    setSelectedMcpThreads({});
+                    updateHistorySelection(null);
+                  }
                 }
               }}
               onSendMessage={handleSendMessage}
@@ -1668,12 +1816,20 @@ export default function App() {
                 if (agentId) {
                   setActiveAgentId(agentId);
                   setIsTeamMode(false);
-                  setSelectedMcpThreads((prev) => {
-                    if (!prev[agentId]) return prev;
-                    const next = { ...prev };
-                    delete next[agentId];
-                    return next;
-                  });
+                  const nextThreadId = findAgentMcpThreadId(mcpStatus, agentId);
+                  if (nextThreadId) {
+                    setSelectedMcpThreads({ [agentId]: nextThreadId });
+                    updateHistorySelection({ kind: 'mcp', id: nextThreadId });
+                    setStreamFilter('mcp');
+                    setMcpFocusSeq((n) => n + 1);
+                  } else {
+                    setSelectedMcpThreads((prev) => {
+                      if (!prev[agentId]) return prev;
+                      const next = { ...prev };
+                      delete next[agentId];
+                      return next;
+                    });
+                  }
                 }
                 setSection('workspace');
               }}

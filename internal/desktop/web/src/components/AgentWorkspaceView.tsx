@@ -260,6 +260,7 @@ export function AgentWorkspaceView({
   const [loadingMcpThread, setLoadingMcpThread] = React.useState(false);
   const prevMcpFocusSeqRef = React.useRef(mcpFocusSeq);
   const prevSelectedMcpThreadIdRef = React.useRef(selectedMcpThreadId);
+  const prevActiveSessionIdRef = React.useRef(activeSession?.id || '');
   const endRef = React.useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const pinnedToBottomRef = React.useRef(true);
@@ -295,6 +296,16 @@ export function AgentWorkspaceView({
       }
     }
   }, [selectedMcpThreadId, localCreatedThread]);
+
+  React.useEffect(() => {
+    const curSessionId = activeSession?.id || '';
+    if (curSessionId !== prevActiveSessionIdRef.current) {
+      prevActiveSessionIdRef.current = curSessionId;
+      if (curSessionId && localCreatedThread) {
+        setLocalCreatedThread(null);
+      }
+    }
+  }, [activeSession?.id, localCreatedThread]);
 
   React.useEffect(() => {
     if (localCreatedThread && mcpThreads.some((t) => t.id === localCreatedThread.id)) {
@@ -348,6 +359,7 @@ export function AgentWorkspaceView({
   const shouldFetchOlderThread = Boolean(
     activeMcpThread &&
       !isCurrentMcpThread &&
+      (Boolean(selectedMcpThreadId) || streamFilter === 'mcp') &&
       (Boolean(currentThreadIdForAgent) || !hasMatchingRecentMcpCalls)
   );
 

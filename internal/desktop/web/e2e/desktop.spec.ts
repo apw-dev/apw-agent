@@ -222,3 +222,226 @@ test("Desktop React UI completion gate: load -> new conversation -> review -> pr
 
   expect(problems, problems.join("\n")).toEqual([]);
 });
+
+function trackPageProblems(page: import("@playwright/test").Page): string[] {
+  const problems: string[] = [];
+  page.on("pageerror", (err) => problems.push("pageerror: " + err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") problems.push(`console: ${msg.text()} (${msg.location().url})`);
+  });
+  page.on("response", (res) => {
+    if (res.status() >= 400) {
+      problems.push(`HTTP ${res.status()} ${res.request().method()} ${new URL(res.url()).pathname}`);
+    }
+  });
+  return problems;
+}
+
+async function assertOnlySelectedRow(
+  sidebar: import("@playwright/test").Locator,
+  row: import("@playwright/test").Locator
+) {
+  const activeRows = sidebar.locator(
+    '[data-testid="session-item"][data-active="true"], [data-testid="mcp-thread-item"][data-active="true"]'
+  );
+  const ariaCurrentRows = sidebar.locator(
+    '[data-testid="session-item"][aria-current="true"], [data-testid="mcp-thread-item"][aria-current="true"]'
+  );
+  await expect(activeRows).toHaveCount(1);
+  await expect(ariaCurrentRows).toHaveCount(1);
+  await expect(row).toHaveAttribute("data-active", "true");
+  await expect(row).toHaveAttribute("aria-current", "true");
+}
+
+async function createPreviewSession(
+  page: import("@playwright/test").Page,
+  instruction: string,
+  previousSessionId?: string | null
+): Promise<string> {
+  const sidebar = page.getByTestId("workspace-sidebar");
+  const main = page.locator("main");
+
+  await page.getByTestId("new-conversation-btn").click();
+  const activeSession = sidebar.locator('[data-testid="session-item"][data-active="true"]');
+  await expect(activeSession).toHaveCount(1);
+  if (previousSessionId) {
+    await expect(activeSession).not.toHaveAttribute("data-session-id", previousSessionId);
+  }
+  const sessionId = await activeSession.getAttribute("data-session-id");
+  expect(sessionId).toBeTruthy();
+
+  await page.getByTestId("workspace-more-menu").click();
+  const popover = page.getByTestId("workspace-more-popover");
+  await expect(popover).toBeVisible();
+  await popover.getByTestId("run-mode-select").selectOption("preview");
+  await page.getByTestId("workspace-more-menu").click();
+  await expect(popover).toHaveCount(0);
+
+  await page.getByTestId("composer-input").fill(instruction);
+  await page.getByTestId("composer-send-btn").click();
+  await expect(main).toContainText(instruction);
+  await expect(main).toContainText("Preview ready: governor keeps configured limits.");
+  return sessionId!;
+}
+
+async function deleteSessionById(page: import("@playwright/test").Page, sessionId: string) {
+  const row = page.getByTestId("workspace-sidebar").locator(`[data-testid="session-item"][data-session-id="${sessionId}"]`);
+  await row.hover();
+  await row.getByTestId("delete-session-btn").click();
+  await expect(row).toHaveCount(0);
+}
+
+test("Sidebar history maintains single highlight and switches view between MCP thread and sessions", async ({ page }) => {
+  const problems = trackPageProblems(page);
+
+  await page.goto("/");
+  await expect(page.getByTestId("app-shell")).toBeVisible();
+
+  const sidebar = page.getByTestId("workspace-sidebar");
+  const main = page.locator("main");
+
+  const sessionAId = await createPreviewSession(page, "/preview alpha task");
+  const sessionBId = await createPreviewSession(page, "/preview beta task", sessionAId);
+
+  const sessionARow = sidebar.locator(`[data-testid="session-item"][data-session-id="${sessionAId}"]`);
+  const sessionBRow = sidebar.locator(`[data-testid="session-item"][data-session-id="${sessionBId}"]`);
+  await assertOnlySelectedRow(sidebar, sessionBRow);
+  await expect(main).toContainText("/preview beta task");
+  await expect(main).not.toContainText("/preview alpha task");
+
+  const mcpThreads = sidebar.getByTestId("mcp-thread-item");
+  if ((await mcpThreads.count()) > 0) {
+    const firstMcp = mcpThreads.first();
+    await firstMcp.click();
+    await assertOnlySelectedRow(sidebar, firstMcp);
+    await expect(sidebar.locator('[data-testid="session-item"][data-active="true"]')).toHaveCount(0);
+    await expect(page.getByTestId("mcp-chat-history-stream")).toBeVisible();
+    await expect(main).not.toContainText("/preview alpha task");
+    await expect(main).not.toContainText("/preview beta task");
+  }
+
+  await sessionARow.click();
+  await assertOnlySelectedRow(sidebar, sessionARow);
+  await expect(sidebar.locator('[data-testid="mcp-thread-item"][data-active="true"]')).toHaveCount(0);
+  await expect(page.getByTestId("mcp-chat-history-stream")).toHaveCount(0);
+  await expect(main).toContainText("/preview alpha task");
+  await expect(main).not.toContainText("/preview beta task");
+
+  await sessionBRow.click();
+  await assertOnlySelectedRow(sidebar, sessionBRow);
+  await expect(main).toContainText("/preview beta task");
+  await expect(main).not.toContainText("/preview alpha task");
+
+  await deleteSessionById(page, sessionAId);
+  await deleteSessionById(page, sessionBId);
+  expect(problems, problems.join("\n")).toEqual([]);
+});
+
+test("Sidebar history clears MCP view and switches sessions when MCP thread is present", async ({ page }) => {
+  const problems = trackPageProblems(page);
+
+  const seededThread = {
+    id: "mcpt_e2e_1",
+    agent_id: "ceo",
+    agent_name: "CEO Orchestrator",
+    title: "MCP e2e thread",
+    started_at: "2026-12-12T09:00:00Z",
+    last_at: "2026-12-12T09:05:00Z",
+    call_count: 1,
+  };
+  await page.route(
+    (url: URL) => url.pathname === "/api/mcp" || url.pathname.startsWith("/api/mcp/"),
+    async (route) => {
+      const reqUrl = new URL(route.request().url());
+      if (reqUrl.pathname === "/api/mcp/stream") {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body: "",
+        });
+        return;
+      }
+      if (reqUrl.pathname === "/api/mcp/thread") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            thread: seededThread,
+            calls: [
+              {
+                id: "c_e2e_1",
+                timestamp: "2026-12-12T09:05:00Z",
+                agent_id: "ceo",
+                agent_name: "CEO Orchestrator",
+                thread_id: "mcpt_e2e_1",
+                tool: "read_file",
+                status: "done",
+                success: true,
+                duration_ms: 4,
+                file_path: "src/e2e_mcp_target.ts",
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          running: false,
+          port: 0,
+          configured_port: 18790,
+          tunnel_running: false,
+          cloudflared_installed: false,
+          require_auth: false,
+          token: "",
+          auto_start: false,
+          agents: [],
+          tools: [],
+          recent_calls: [],
+          threads: [seededThread],
+          current_threads: {},
+        }),
+      });
+    }
+  );
+
+  await page.goto("/");
+  await expect(page.getByTestId("app-shell")).toBeVisible();
+
+  const sidebar = page.getByTestId("workspace-sidebar");
+  const main = page.locator("main");
+
+  const sessionAId = await createPreviewSession(page, "/preview alpha task");
+  const sessionBId = await createPreviewSession(page, "/preview beta task", sessionAId);
+
+  const mcpRow = sidebar.locator('[data-testid="mcp-thread-item"][data-mcp-thread-id="mcpt_e2e_1"]');
+  await expect(mcpRow).toBeVisible();
+  await mcpRow.click();
+
+  await assertOnlySelectedRow(sidebar, mcpRow);
+  await expect(page.getByTestId("mcp-chat-history-stream")).toBeVisible();
+  await expect(main).toContainText("src/e2e_mcp_target.ts");
+  await expect(main).not.toContainText("/preview alpha task");
+  await expect(main).not.toContainText("/preview beta task");
+
+  const sessionARow = sidebar.locator(`[data-testid="session-item"][data-session-id="${sessionAId}"]`);
+  await sessionARow.click();
+  await assertOnlySelectedRow(sidebar, sessionARow);
+  await expect(mcpRow).not.toHaveAttribute("data-active", "true");
+  await expect(page.getByTestId("mcp-chat-history-stream")).toHaveCount(0);
+  await expect(main).not.toContainText("src/e2e_mcp_target.ts");
+  await expect(main).toContainText("/preview alpha task");
+  await expect(main).not.toContainText("/preview beta task");
+
+  const sessionBRow = sidebar.locator(`[data-testid="session-item"][data-session-id="${sessionBId}"]`);
+  await sessionBRow.click();
+  await assertOnlySelectedRow(sidebar, sessionBRow);
+  await expect(main).toContainText("/preview beta task");
+  await expect(main).not.toContainText("/preview alpha task");
+
+  await deleteSessionById(page, sessionAId);
+  await deleteSessionById(page, sessionBId);
+  expect(problems, problems.join("\n")).toEqual([]);
+});

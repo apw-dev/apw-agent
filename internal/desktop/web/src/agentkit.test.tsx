@@ -4503,4 +4503,455 @@ describe("APW Desktop", () => {
       cleanup();
     }
   });
+
+  it("keeps single sidebar selection and switches center content across MCP thread, session A, session B, and new chat", async () => {
+    let sessionList: SessionSummary[] = [
+      {
+        id: "conv-a",
+        updated_at: "2026-12-12T10:10:00Z",
+        turn_count: 1,
+        first_instruction: "Alpha session task",
+        last_instruction: "Alpha session task",
+        kind: "group",
+      },
+      {
+        id: "conv-b",
+        updated_at: "2026-12-12T10:05:00Z",
+        turn_count: 1,
+        first_instruction: "Beta session task",
+        last_instruction: "Beta session task",
+        kind: "direct",
+        agent: "builder",
+      },
+    ];
+    const taskA: TaskJob = {
+      id: "task-a",
+      session_id: "conv-a",
+      instruction: "Alpha session task",
+      mode: "preview",
+      status: "preview_ready",
+      report: { passed: true, summary: "Alpha unique summary" },
+    };
+    const taskB: TaskJob = {
+      id: "task-b",
+      session_id: "conv-b",
+      instruction: "Beta session task",
+      mode: "preview",
+      status: "preview_ready",
+      report: { passed: true, summary: "Beta unique summary" },
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(
+          JSON.stringify({
+            agents: [
+              { id: "ceo", name: "CEO Orchestrator", is_lead: true },
+              { id: "builder", name: "Core Builder", tier: "specialist", role: "Coder" },
+            ],
+            lead_agent_id: "ceo",
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/sessions") && init?.method === "POST") {
+        const newSess: SessionSummary = {
+          id: "conv-new",
+          updated_at: "2026-12-12T10:20:00Z",
+          turn_count: 0,
+          last_instruction: "",
+          kind: "group",
+        };
+        sessionList = [newSess, ...sessionList.filter((s) => s.id !== "conv-new")];
+        return new Response(JSON.stringify({ id: "conv-new" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(JSON.stringify(sessionList), { status: 200 });
+      }
+      if (url.startsWith("/api/sessions/conv-a")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-a",
+            turns: [
+              {
+                index: 1,
+                task_id: "task-a",
+                timestamp: "2026-12-12T10:10:00Z",
+                instruction: "Alpha session task",
+                success: true,
+                applied: false,
+                summary: "Alpha unique summary",
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-b")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-b",
+            turns: [
+              {
+                index: 1,
+                task_id: "task-b",
+                timestamp: "2026-12-12T10:05:00Z",
+                instruction: "Beta session task",
+                success: true,
+                applied: false,
+                summary: "Beta unique summary",
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-new")) {
+        return new Response(JSON.stringify({ id: "conv-new", turns: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/terminal")) {
+        return new Response(JSON.stringify({ sessions: [], scripts: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/mcp")) {
+        return new Response(
+          JSON.stringify({
+            running: false,
+            port: 0,
+            configured_port: 18790,
+            tunnel_running: false,
+            cloudflared_installed: false,
+            require_auth: true,
+            token: "tok",
+            auto_start: false,
+            agents: [],
+            tools: [],
+            recent_calls: [
+              {
+                id: "mc-1",
+                timestamp: "2026-12-12T10:08:00Z",
+                agent_id: "builder",
+                agent_name: "Core Builder",
+                thread_id: "mcpt_1",
+                tool: "read_file",
+                status: "done",
+                success: true,
+                duration_ms: 5,
+                file_path: "src/mcp_parser.ts",
+              },
+            ],
+            current_threads: { builder: "mcpt_1" },
+            threads: [
+              {
+                id: "mcpt_1",
+                agent_id: "builder",
+                agent_name: "Core Builder",
+                title: "Inspect MCP parser",
+                started_at: "2026-12-12T10:08:00Z",
+                last_at: "2026-12-12T10:08:00Z",
+                call_count: 1,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "/v1/tasks") {
+        return new Response(JSON.stringify([taskA, taskB]), { status: 200 });
+      }
+      if (url === "/v1/tasks/task-a") {
+        return new Response(JSON.stringify(taskA), { status: 200 });
+      }
+      if (url === "/v1/tasks/task-b") {
+        return new Response(JSON.stringify(taskB), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/") && url.endsWith("/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      const sidebar = await screen.findByTestId("workspace-sidebar");
+      const main = document.querySelector("main") as HTMLElement;
+
+      const getActiveHistoryRows = () =>
+        Array.from(
+          sidebar.querySelectorAll<HTMLElement>(
+            '[data-testid="session-item"][data-active="true"], [data-testid="mcp-thread-item"][data-active="true"]'
+          )
+        );
+      const getAriaCurrentRows = () =>
+        Array.from(
+          sidebar.querySelectorAll<HTMLElement>(
+            '[data-testid="session-item"][aria-current="true"], [data-testid="mcp-thread-item"][aria-current="true"]'
+          )
+        );
+
+      await waitFor(() => {
+        expect(within(main).getByText("Alpha unique summary")).toBeInTheDocument();
+      });
+      expect(getActiveHistoryRows()).toHaveLength(1);
+      expect(getActiveHistoryRows()[0]).toHaveAttribute("data-session-id", "conv-a");
+      expect(getAriaCurrentRows()).toHaveLength(1);
+      expect(getAriaCurrentRows()[0]).toHaveAttribute("data-session-id", "conv-a");
+
+      // 1. Click MCP thread -> only MCP row highlighted and MCP stream shown.
+      const mcpRow = sidebar.querySelector('[data-mcp-thread-id="mcpt_1"]') as HTMLElement;
+      expect(mcpRow).toBeInTheDocument();
+      fireEvent.click(mcpRow);
+
+      await waitFor(() => {
+        expect(within(main).getByTestId("mcp-chat-history-stream")).toBeInTheDocument();
+        expect(within(main).getByText(/src\/mcp_parser\.ts/)).toBeInTheDocument();
+      });
+      expect(getActiveHistoryRows()).toHaveLength(1);
+      expect(getActiveHistoryRows()[0]).toHaveAttribute("data-mcp-thread-id", "mcpt_1");
+      expect(getAriaCurrentRows()).toHaveLength(1);
+      expect(within(main).queryByText("Alpha unique summary")).not.toBeInTheDocument();
+      expect(within(main).queryByText("Beta unique summary")).not.toBeInTheDocument();
+      expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("Core Builder");
+
+      // 2. Click session A -> only A highlighted, team/CEO restored, and A's turns visible (not replaced by MCP).
+      const sessionARow = sidebar.querySelector('[data-session-id="conv-a"]') as HTMLElement;
+      fireEvent.click(sessionARow);
+
+      await waitFor(() => {
+        expect(within(main).getByText("Alpha session task")).toBeInTheDocument();
+        expect(within(main).getByText("Alpha unique summary")).toBeInTheDocument();
+      });
+      expect(getActiveHistoryRows()).toHaveLength(1);
+      expect(getActiveHistoryRows()[0]).toHaveAttribute("data-session-id", "conv-a");
+      expect(getAriaCurrentRows()).toHaveLength(1);
+      expect(within(main).queryByTestId("mcp-chat-history-stream")).not.toBeInTheDocument();
+      expect(within(main).queryByText(/src\/mcp_parser\.ts/)).not.toBeInTheDocument();
+      expect(within(main).queryByText("Beta unique summary")).not.toBeInTheDocument();
+      expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("CEO Orchestrator + Agent Team");
+      expect(screen.getByTestId("stream-filter-all")).toHaveClass("bg-zinc-800");
+
+      // 3. Click session B -> only B highlighted, single agent restored, B's text visible, A's text gone.
+      const sessionBRow = sidebar.querySelector('[data-session-id="conv-b"]') as HTMLElement;
+      fireEvent.click(sessionBRow);
+
+      await waitFor(() => {
+        expect(within(main).getByText("Beta session task")).toBeInTheDocument();
+        expect(within(main).getByText("Beta unique summary")).toBeInTheDocument();
+      });
+      expect(getActiveHistoryRows()).toHaveLength(1);
+      expect(getActiveHistoryRows()[0]).toHaveAttribute("data-session-id", "conv-b");
+      expect(getAriaCurrentRows()).toHaveLength(1);
+      expect(within(main).queryByText("Alpha session task")).not.toBeInTheDocument();
+      expect(within(main).queryByText("Alpha unique summary")).not.toBeInTheDocument();
+      expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("Core Builder");
+
+      // 4. Click MCP thread again, then + New chat -> selects only the new session in team mode.
+      fireEvent.click(mcpRow);
+      await waitFor(() => {
+        expect(within(main).getByTestId("mcp-chat-history-stream")).toBeInTheDocument();
+      });
+      fireEvent.click(within(sidebar).getByTestId("new-conversation-btn"));
+
+      await waitFor(() => {
+        expect(sidebar.querySelector('[data-session-id="conv-new"]')).toBeInTheDocument();
+        expect(within(main).getByTestId("workspace-empty-state")).toBeInTheDocument();
+      });
+      expect(getActiveHistoryRows()).toHaveLength(1);
+      expect(getActiveHistoryRows()[0]).toHaveAttribute("data-session-id", "conv-new");
+      expect(getAriaCurrentRows()).toHaveLength(1);
+      expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("CEO Orchestrator + Agent Team");
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("never auto-highlights current MCP thread in sidebar and keeps session turns visible in 'all' filter even with live CEO MCP calls", async () => {
+    const taskA: TaskJob = {
+      id: "task-ceo-a",
+      session_id: "conv-ceo-a",
+      instruction: "Alpha CEO task",
+      mode: "preview",
+      status: "preview_ready",
+      report: { passed: true, summary: "Alpha CEO answer" },
+    };
+    const taskB: TaskJob = {
+      id: "task-ceo-b",
+      session_id: "conv-ceo-b",
+      instruction: "Beta CEO task",
+      mode: "preview",
+      status: "preview_ready",
+      report: { passed: true, summary: "Beta CEO answer" },
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/status")) {
+        return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/models")) {
+        return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/agents")) {
+        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+      }
+      if (url.endsWith("/api/sessions")) {
+        return new Response(
+          JSON.stringify([
+            { id: "conv-ceo-a", updated_at: "2026-12-12T10:12:00Z", turn_count: 1, first_instruction: "Alpha CEO task", last_instruction: "Alpha CEO task", kind: "group" },
+            { id: "conv-ceo-b", updated_at: "2026-12-12T10:02:00Z", turn_count: 1, first_instruction: "Beta CEO task", last_instruction: "Beta CEO task", kind: "group" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-ceo-a")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-ceo-a",
+            turns: [{ index: 1, task_id: "task-ceo-a", timestamp: "2026-12-12T10:12:00Z", instruction: "Alpha CEO task", success: true, applied: false, summary: "Alpha CEO answer" }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-ceo-b")) {
+        return new Response(
+          JSON.stringify({
+            id: "conv-ceo-b",
+            turns: [{ index: 1, task_id: "task-ceo-b", timestamp: "2026-12-12T10:02:00Z", instruction: "Beta CEO task", success: true, applied: false, summary: "Beta CEO answer" }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/approvals")) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/files")) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/terminal")) {
+        return new Response(JSON.stringify({ sessions: [], scripts: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/mcp")) {
+        return new Response(
+          JSON.stringify({
+            running: false,
+            port: 0,
+            configured_port: 18790,
+            tunnel_running: false,
+            cloudflared_installed: false,
+            require_auth: true,
+            token: "tok",
+            auto_start: false,
+            agents: [],
+            tools: [],
+            recent_calls: [
+              {
+                id: "mc-ceo-1",
+                timestamp: "2026-12-12T10:06:00Z",
+                agent_id: "ceo",
+                agent_name: "CEO Orchestrator",
+                thread_id: "mcpt_ceo",
+                tool: "read_file",
+                status: "done",
+                success: true,
+                duration_ms: 4,
+                file_path: "src/live_mcp.ts",
+              },
+            ],
+            current_threads: { ceo: "mcpt_ceo" },
+            threads: [
+              {
+                id: "mcpt_ceo",
+                agent_id: "ceo",
+                agent_name: "CEO Orchestrator",
+                title: "Live CEO MCP",
+                started_at: "2026-12-12T10:06:00Z",
+                last_at: "2026-12-12T10:06:00Z",
+                call_count: 1,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "/v1/tasks") {
+        return new Response(JSON.stringify([taskA, taskB]), { status: 200 });
+      }
+      if (url === "/v1/tasks/task-ceo-a") {
+        return new Response(JSON.stringify(taskA), { status: 200 });
+      }
+      if (url === "/v1/tasks/task-ceo-b") {
+        return new Response(JSON.stringify(taskB), { status: 200 });
+      }
+      if (url.startsWith("/v1/tasks/") && url.endsWith("/events")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<App />);
+      const sidebar = await screen.findByTestId("workspace-sidebar");
+      const main = document.querySelector("main") as HTMLElement;
+
+      const getActiveHistoryRows = () =>
+        Array.from(
+          sidebar.querySelectorAll<HTMLElement>(
+            '[data-testid="session-item"][data-active="true"], [data-testid="mcp-thread-item"][data-active="true"]'
+          )
+        );
+
+      // On initial load, current_threads.ceo does NOT auto-highlight mcpt_ceo; Alpha CEO answer stays visible alongside live MCP.
+      await waitFor(() => {
+        expect(within(main).getByText("Alpha CEO answer")).toBeInTheDocument();
+        expect(within(main).getByText(/src\/live_mcp\.ts/)).toBeInTheDocument();
+      });
+      expect(getActiveHistoryRows()).toHaveLength(1);
+      expect(getActiveHistoryRows()[0]).toHaveAttribute("data-session-id", "conv-ceo-a");
+
+      // Click MCP thread -> only mcpt_ceo highlighted, MCP-only stream shown.
+      fireEvent.click(sidebar.querySelector('[data-mcp-thread-id="mcpt_ceo"]') as HTMLElement);
+      await waitFor(() => {
+        expect(within(main).getByTestId("mcp-chat-history-stream")).toBeInTheDocument();
+        expect(within(main).queryByText("Alpha CEO answer")).not.toBeInTheDocument();
+      });
+      expect(getActiveHistoryRows()).toHaveLength(1);
+      expect(getActiveHistoryRows()[0]).toHaveAttribute("data-mcp-thread-id", "mcpt_ceo");
+
+      // Click session A -> only A highlighted and Alpha CEO answer visible again.
+      fireEvent.click(sidebar.querySelector('[data-session-id="conv-ceo-a"]') as HTMLElement);
+      await waitFor(() => {
+        expect(within(main).queryByTestId("mcp-chat-history-stream")).not.toBeInTheDocument();
+        expect(within(main).getByText("Alpha CEO answer")).toBeInTheDocument();
+      });
+      expect(getActiveHistoryRows()).toHaveLength(1);
+      expect(getActiveHistoryRows()[0]).toHaveAttribute("data-session-id", "conv-ceo-a");
+
+      // Click session B -> only B highlighted, Beta CEO answer visible, Alpha CEO answer gone.
+      fireEvent.click(sidebar.querySelector('[data-session-id="conv-ceo-b"]') as HTMLElement);
+      await waitFor(() => {
+        expect(within(main).getByText("Beta CEO answer")).toBeInTheDocument();
+        expect(within(main).queryByText("Alpha CEO answer")).not.toBeInTheDocument();
+      });
+      expect(getActiveHistoryRows()).toHaveLength(1);
+      expect(getActiveHistoryRows()[0]).toHaveAttribute("data-session-id", "conv-ceo-b");
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
 });
