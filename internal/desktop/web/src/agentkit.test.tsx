@@ -1406,6 +1406,11 @@ describe("APW Desktop", () => {
     try {
       render(<App />);
       await waitFor(() => {
+        expect(screen.getByTestId("sidebar-worktrees-row")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTestId("sidebar-worktrees-row"));
+      await waitFor(() => {
         expect(screen.getAllByTestId("worktree-task-item")).toHaveLength(2);
       });
 
@@ -1433,8 +1438,11 @@ describe("APW Desktop", () => {
         expect(diffEl).toHaveTextContent("defaultLimit = 6");
         const selectedCard = document.querySelector('[data-testid="task-card"][data-task-id="task-1"] [data-testid="review-diff-btn"]');
         expect(selectedCard).toBeInTheDocument();
-        expect(task1WorktreeBtn).toHaveClass("bg-sky-500/12");
       }
+
+      fireEvent.click(screen.getByTestId("sidebar-worktrees-row"));
+      const reopenedTask1Btn = screen.getAllByTestId("worktree-task-item").find((el) => el.textContent?.includes("First diff job"));
+      expect(reopenedTask1Btn).toHaveClass("bg-sky-500/12");
     } finally {
       vi.useRealTimers();
       cleanup();
@@ -2103,20 +2111,13 @@ describe("APW Desktop", () => {
         section="workspace"
         status={null}
         projects={[]}
-        agents={[ceo, uiAgent]}
-        hiredAgents={[]}
         leadAgent={ceo}
         sessions={sessions}
         activeSessionId=""
-        activeAgentId="ceo"
         onSelectSection={vi.fn()}
         onSelectSession={vi.fn()}
         onDeleteSession={vi.fn()}
         onNewChat={vi.fn()}
-        onStartTeamChat={vi.fn()}
-        onSelectAgent={vi.fn()}
-        onEditAgent={vi.fn()}
-        onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
         onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
         onOpenSettings={vi.fn()}
         mcpThreads={mcpThreads}
@@ -2272,7 +2273,7 @@ describe("APW Desktop", () => {
     }
   });
 
-  it("declutters WorkspaceSidebar navigation, moves new-agent to team header, and moves MCP and Traffic to footer", () => {
+  it("declutters WorkspaceSidebar v3 navigation without team list or workspace nav button, keeping Agents/MCP/Traffic/Settings", () => {
     const onSelectSection = vi.fn();
     const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
 
@@ -2283,20 +2284,13 @@ describe("APW Desktop", () => {
           section="workspace"
           status={null}
           projects={[]}
-          agents={[ceo]}
-          hiredAgents={[]}
           leadAgent={ceo}
           sessions={[]}
           activeSessionId=""
-          activeAgentId="ceo"
           onSelectSection={onSelectSection}
           onSelectSession={vi.fn()}
           onDeleteSession={vi.fn()}
           onNewChat={vi.fn()}
-          onStartTeamChat={vi.fn()}
-          onSelectAgent={vi.fn()}
-          onEditAgent={vi.fn()}
-          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
           onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
           onOpenSettings={vi.fn()}
           mcpRunning={true}
@@ -2304,21 +2298,24 @@ describe("APW Desktop", () => {
       );
 
       const sidebar = screen.getByTestId("workspace-sidebar");
-      const workspaceBtn = within(sidebar).getByTestId("sidebar-workspace-nav-btn");
-      expect(workspaceBtn).toHaveTextContent("หน้าแชทผู้ช่วย");
-      expect(workspaceBtn).toHaveClass("w-full");
-      expect(within(sidebar).getByTestId("new-conversation-btn")).toBeInTheDocument();
-
+      expect(within(sidebar).queryByTestId("sidebar-workspace-nav-btn")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("sidebar-team-section")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("sidebar-team-list")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("sidebar-agent-row")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("sidebar-new-agent-btn")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("หน้าแชทผู้ช่วย")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("ทีม Agent")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText("โหมดทีม")).not.toBeInTheDocument();
       expect(within(sidebar).queryByText("ห้องทำงานทีม 3D")).not.toBeInTheDocument();
       expect(within(sidebar).queryByText("แผนภาพงาน")).not.toBeInTheDocument();
       expect(within(sidebar).queryByText("Team Room 3D")).not.toBeInTheDocument();
       expect(within(sidebar).queryByText("Workflow")).not.toBeInTheDocument();
-      expect(within(sidebar).queryByText("เพิ่มผู้ช่วยใหม่")).not.toBeInTheDocument();
 
-      const newAgentBtn = within(sidebar).getByTestId("sidebar-new-agent-btn");
-      expect(newAgentBtn).toHaveAttribute("title", "เพิ่มผู้ช่วยใหม่");
-      fireEvent.click(newAgentBtn);
-      expect(onSelectSection).toHaveBeenCalledWith("new-agent");
+      expect(within(sidebar).getByTestId("new-conversation-btn")).toBeInTheDocument();
+      const agentsBtn = within(sidebar).getByTestId("sidebar-manage-agents-btn");
+      expect(agentsBtn).toHaveTextContent("จัดการ Agent");
+      fireEvent.click(agentsBtn);
+      expect(onSelectSection).toHaveBeenCalledWith("agents");
 
       const footer = within(sidebar).getByTestId("sidebar-footer");
       expect(within(footer).queryByTestId("sidebar-mcp-nav-btn")).not.toBeInTheDocument();
@@ -2346,27 +2343,20 @@ describe("APW Desktop", () => {
           section="mcp"
           status={null}
           projects={[]}
-          agents={[ceo]}
-          hiredAgents={[]}
           leadAgent={ceo}
           sessions={[]}
           activeSessionId=""
-          activeAgentId="ceo"
           onSelectSection={onSelectSection}
           onSelectSession={vi.fn()}
           onDeleteSession={vi.fn()}
           onNewChat={vi.fn()}
-          onStartTeamChat={vi.fn()}
-          onSelectAgent={vi.fn()}
-          onEditAgent={vi.fn()}
-          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
           onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
           onOpenSettings={vi.fn()}
           mcpRunning={false}
         />
       );
 
-      expect(screen.getByTestId("sidebar-new-agent-btn")).toHaveAttribute("title", "New Assistant");
+      expect(screen.getByTestId("sidebar-manage-agents-btn")).toHaveTextContent("Agents");
       const enMcpBtn = screen.getByTestId("sidebar-mcp-nav-btn");
       expect(enMcpBtn).toHaveAttribute("title", "Gemini MCP settings");
       expect(enMcpBtn).toHaveAttribute("aria-label", "Gemini MCP settings");
@@ -2384,28 +2374,24 @@ describe("APW Desktop", () => {
     }
   });
 
-  it("collapses parallel worktrees by default with only finished jobs, auto-expands when running or active, and reveals finished via show-all", () => {
+  it("hides worktrees row with no active jobs, shows summary row with running/ready jobs, opens popover with show-all and new parallel task", () => {
     const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
+    const onSelectJob = vi.fn();
+    const onNewChat = vi.fn();
     const baseProps = {
       section: "workspace" as const,
       status: null,
       projects: [],
-      agents: [ceo],
-      hiredAgents: [],
       leadAgent: ceo,
       sessions: [],
       activeSessionId: "",
-      activeAgentId: "ceo",
       onSelectSection: vi.fn(),
       onSelectSession: vi.fn(),
       onDeleteSession: vi.fn(),
-      onNewChat: vi.fn(),
-      onStartTeamChat: vi.fn(),
-      onSelectAgent: vi.fn(),
-      onEditAgent: vi.fn(),
-      onSaveEphemeralAgent: vi.fn().mockResolvedValue(undefined),
+      onNewChat,
       onSwitchWorkspace: vi.fn().mockResolvedValue(undefined),
       onOpenSettings: vi.fn(),
+      onSelectJob,
     };
 
     const finishedOk: TaskJob = { id: "job-done", instruction: "Done task", mode: "execute", status: "succeeded" };
@@ -2414,32 +2400,24 @@ describe("APW Desktop", () => {
     const readyJob: TaskJob = { id: "job-ready", instruction: "Ready task", mode: "execute", status: "ready_to_apply" };
 
     try {
-      // 1. Only finished jobs -> collapsed by default
-      render(
-        <WorkspaceSidebar
-          {...baseProps}
-          lang="th"
-          jobs={[finishedOk, finishedFail]}
-        />
-      );
-      const section = screen.getByTestId("parallel-worktree-tasks");
-      const toggle = within(section).getByTestId("worktrees-toggle");
-      expect(toggle).toHaveTextContent("งานขนาน (0)");
-      expect(toggle).toHaveAttribute("aria-expanded", "false");
-      expect(within(section).getByText("เพิ่มงานขนาน")).toBeInTheDocument();
-      expect(within(section).queryAllByTestId("worktree-task-item")).toHaveLength(0);
-      expect(within(section).queryByTestId("worktrees-show-all")).not.toBeInTheDocument();
-
-      // Expand manually -> shows show-all button, then reveals finished jobs
-      fireEvent.click(toggle);
-      expect(toggle).toHaveAttribute("aria-expanded", "true");
-      const showAllTh = within(section).getByTestId("worktrees-show-all");
-      expect(showAllTh).toHaveTextContent("ดูทั้งหมด (2)");
-      fireEvent.click(showAllTh);
-      expect(within(section).getAllByTestId("worktree-task-item")).toHaveLength(2);
+      // 1. No jobs or only finished jobs -> nothing shown about worktrees
+      render(<WorkspaceSidebar {...baseProps} lang="th" jobs={[]} />);
+      expect(screen.queryByTestId("sidebar-worktrees-row")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("parallel-worktree-tasks")).not.toBeInTheDocument();
       cleanup();
 
-      // 2. Running job present -> auto-expanded showing active jobs, and show-all reveals finished jobs
+      render(<WorkspaceSidebar {...baseProps} lang="th" jobs={[finishedOk, finishedFail]} />);
+      expect(screen.queryByTestId("sidebar-worktrees-row")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("parallel-worktree-tasks")).not.toBeInTheDocument();
+      cleanup();
+
+      // 2. Ready-only active job -> row shows "รอ apply"
+      render(<WorkspaceSidebar {...baseProps} lang="th" jobs={[readyJob, finishedOk]} />);
+      expect(screen.getByTestId("sidebar-worktrees-row")).toHaveTextContent("งานขนาน · 1 รอ apply");
+      expect(screen.queryByTestId("parallel-worktree-tasks")).not.toBeInTheDocument();
+      cleanup();
+
+      // 3. Running + ready + finished jobs -> row shows summary, clicking opens popover with active jobs & show-all
       render(
         <WorkspaceSidebar
           {...baseProps}
@@ -2447,32 +2425,39 @@ describe("APW Desktop", () => {
           jobs={[runningJob, readyJob, finishedOk]}
         />
       );
-      const enSection = screen.getByTestId("parallel-worktree-tasks");
-      const enToggle = within(enSection).getByTestId("worktrees-toggle");
-      expect(enToggle).toHaveTextContent("Parallel Worktrees (2)");
-      expect(enToggle).toHaveAttribute("aria-expanded", "true");
-      expect(within(enSection).getAllByTestId("worktree-task-item")).toHaveLength(2);
-      expect(within(enSection).getByText("Running task")).toBeInTheDocument();
-      expect(within(enSection).getByText("Ready task")).toBeInTheDocument();
-      expect(within(enSection).queryByText("Done task")).not.toBeInTheDocument();
+      const rowBtn = screen.getByTestId("sidebar-worktrees-row");
+      expect(rowBtn).toHaveTextContent("Parallel tasks · 1 running, 1 ready");
+      expect(screen.queryByTestId("parallel-worktree-tasks")).not.toBeInTheDocument();
 
-      const showAllEn = within(enSection).getByTestId("worktrees-show-all");
+      fireEvent.click(rowBtn);
+      const popover = screen.getByTestId("parallel-worktree-tasks");
+      expect(within(popover).getAllByTestId("worktree-task-item")).toHaveLength(2);
+      expect(within(popover).getByText("Running task")).toBeInTheDocument();
+      expect(within(popover).getByText("Ready task")).toBeInTheDocument();
+      expect(within(popover).queryByText("Done task")).not.toBeInTheDocument();
+
+      const showAllEn = within(popover).getByTestId("worktrees-show-all");
       expect(showAllEn).toHaveTextContent("Show all (3)");
       fireEvent.click(showAllEn);
-      expect(within(enSection).getAllByTestId("worktree-task-item")).toHaveLength(3);
-      expect(within(enSection).getByText("Done task")).toBeInTheDocument();
-      cleanup();
+      expect(within(popover).getAllByTestId("worktree-task-item")).toHaveLength(3);
+      expect(within(popover).getByText("Done task")).toBeInTheDocument();
 
-      // 3. ActiveJobId in list -> auto-expanded even without running job
-      render(
-        <WorkspaceSidebar
-          {...baseProps}
-          lang="en"
-          jobs={[finishedOk]}
-          activeJobId="job-done"
-        />
-      );
-      expect(screen.getByTestId("worktrees-toggle")).toHaveAttribute("aria-expanded", "true");
+      // Selecting a job calls onSelectJob and closes popover
+      fireEvent.click(within(popover).getByText("Ready task"));
+      expect(onSelectJob).toHaveBeenCalledWith(readyJob);
+      expect(screen.queryByTestId("parallel-worktree-tasks")).not.toBeInTheDocument();
+
+      // Reopen and trigger "+ New parallel task"
+      fireEvent.click(rowBtn);
+      fireEvent.click(within(screen.getByTestId("parallel-worktree-tasks")).getByTestId("worktrees-new-btn"));
+      expect(onNewChat).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("parallel-worktree-tasks")).not.toBeInTheDocument();
+
+      // Escape closes popover
+      fireEvent.click(rowBtn);
+      expect(screen.getByTestId("parallel-worktree-tasks")).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByTestId("parallel-worktree-tasks")).not.toBeInTheDocument();
       cleanup();
 
       // 4. Caps visible worktree items at 10 when showing all
@@ -2485,19 +2470,23 @@ describe("APW Desktop", () => {
       render(
         <WorkspaceSidebar
           {...baseProps}
-          lang="en"
-          jobs={manyFinished}
+          lang="th"
+          jobs={[runningJob, ...manyFinished]}
         />
       );
-      fireEvent.click(screen.getByTestId("worktrees-toggle"));
-      fireEvent.click(screen.getByTestId("worktrees-show-all"));
-      expect(screen.getAllByTestId("worktree-task-item")).toHaveLength(10);
+      const thRowBtn = screen.getByTestId("sidebar-worktrees-row");
+      expect(thRowBtn).toHaveTextContent("งานขนาน · 1 กำลังทำ");
+      fireEvent.click(thRowBtn);
+      const thPopover = screen.getByTestId("parallel-worktree-tasks");
+      expect(within(thPopover).getByText("+ งานขนานใหม่")).toBeInTheDocument();
+      fireEvent.click(within(thPopover).getByTestId("worktrees-show-all"));
+      expect(within(thPopover).getAllByTestId("worktree-task-item")).toHaveLength(10);
     } finally {
       cleanup();
     }
   });
 
-  it("removes recent-projects block from sidebar body and switches projects via header project-menu", () => {
+  it("removes recent-projects block from sidebar body and whole project header row opens project-menu", () => {
     const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
     const onSwitchWorkspace = vi.fn().mockResolvedValue(undefined);
     const chooseWorkspaceSpy = vi.fn().mockResolvedValue(undefined);
@@ -2515,21 +2504,31 @@ describe("APW Desktop", () => {
     const baseProps = {
       lang: "th" as const,
       section: "workspace" as const,
-      status: null,
-      agents: [ceo],
-      hiredAgents: [],
+      status: {
+        brain1_name: "ceo",
+        brain1_state: "ready",
+        brain1_latency_ms: 10,
+        brain2_name: "worker",
+        brain2_state: "ready",
+        daemon_running: true,
+        daemon_pid: 1,
+        skills_loaded: 0,
+        workspace: "D:/Mycelium",
+        stack: "go",
+        trusted: true,
+        sandbox_mode: "worktree",
+        instructions_loaded: false,
+        instructions_path: "",
+        instructions_lines: 0,
+        instructions_size: 0,
+      },
       leadAgent: ceo,
       sessions: [],
       activeSessionId: "",
-      activeAgentId: "ceo",
       onSelectSection: vi.fn(),
       onSelectSession: vi.fn(),
       onDeleteSession: vi.fn(),
       onNewChat: vi.fn(),
-      onStartTeamChat: vi.fn(),
-      onSelectAgent: vi.fn(),
-      onEditAgent: vi.fn(),
-      onSaveEphemeralAgent: vi.fn().mockResolvedValue(undefined),
       onSwitchWorkspace,
       onOpenSettings: vi.fn(),
     };
@@ -2551,8 +2550,9 @@ describe("APW Desktop", () => {
       expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
       expect(within(sidebar).queryByText("Beta")).not.toBeInTheDocument();
 
-      const folderBtn = within(sidebar).getByTestId("project-menu-trigger");
-      fireEvent.click(folderBtn);
+      const projectTrigger = within(sidebar).getByTestId("project-menu-trigger");
+      expect(projectTrigger).toHaveTextContent("Mycelium");
+      fireEvent.click(projectTrigger);
       const menu = within(sidebar).getByTestId("project-menu");
       expect(within(menu).getByText("Alpha").closest("button")).toHaveAttribute("data-active", "true");
       expect(within(menu).getByText("Beta")).toBeInTheDocument();
@@ -2563,19 +2563,19 @@ describe("APW Desktop", () => {
       expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
 
       // Outside click closes the menu
-      fireEvent.click(folderBtn);
+      fireEvent.click(projectTrigger);
       expect(within(sidebar).getByTestId("project-menu")).toBeInTheDocument();
       fireEvent.mouseDown(document.body);
       expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
 
       // Clicking a project switches workspace and closes the menu
-      fireEvent.click(folderBtn);
+      fireEvent.click(projectTrigger);
       fireEvent.click(within(within(sidebar).getByTestId("project-menu")).getByText("Beta"));
       expect(onSwitchWorkspace).toHaveBeenCalledWith("D:/Beta");
       expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
 
       // Clicking "Open folder… (Ctrl+O)" triggers chooseWorkspace
-      fireEvent.click(folderBtn);
+      fireEvent.click(projectTrigger);
       fireEvent.click(within(within(sidebar).getByTestId("project-menu")).getByText("เปิดโฟลเดอร์… (Ctrl+O)"));
       expect(chooseWorkspaceSpy).toHaveBeenCalledTimes(1);
       expect(within(sidebar).queryByTestId("project-menu")).not.toBeInTheDocument();
@@ -2591,7 +2591,7 @@ describe("APW Desktop", () => {
     }
   });
 
-  it("opens new-agent, MCP, Traffic, and header 3D Pod/Graph sections and returns to workspace from App sidebar", async () => {
+  it("opens new-agent and agents from header agent picker, MCP/Traffic from sidebar, switches agent in App, and returns to workspace via history/new chat", async () => {
     const onOpenSection = vi.fn();
     const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
 
@@ -2634,7 +2634,7 @@ describe("APW Desktop", () => {
       cleanup();
     }
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/api/status")) {
         return new Response(JSON.stringify({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }), { status: 200 });
@@ -2643,10 +2643,30 @@ describe("APW Desktop", () => {
         return new Response(JSON.stringify({ architect: "gpt-6", reflex: "gpt-6", providers: [] }), { status: 200 });
       }
       if (url.endsWith("/api/agents")) {
-        return new Response(JSON.stringify({ agents: [{ id: "ceo", name: "CEO Orchestrator", is_lead: true }], lead_agent_id: "ceo" }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            agents: [
+              { id: "ceo", name: "CEO Orchestrator", is_lead: true },
+              { id: "ui", name: "UI Designer", tier: "specialist", role: "Frontend" },
+            ],
+            lead_agent_id: "ceo",
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/sessions") && init?.method === "POST") {
+        return new Response(JSON.stringify({ id: "conv-new" }), { status: 200 });
       }
       if (url.endsWith("/api/sessions")) {
-        return new Response(JSON.stringify([]), { status: 200 });
+        return new Response(
+          JSON.stringify([
+            { id: "conv-1", updated_at: "2026-12-12T10:00:00Z", turn_count: 1, first_instruction: "Existing thread", last_instruction: "Existing thread", kind: "group" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith("/api/sessions/conv-1") || url.startsWith("/api/sessions/conv-new")) {
+        return new Response(JSON.stringify({ id: "conv-1", turns: [] }), { status: 200 });
       }
       if (url.endsWith("/api/approvals")) {
         return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
@@ -2682,13 +2702,28 @@ describe("APW Desktop", () => {
       render(<App />);
       await waitFor(() => {
         expect(screen.getByTestId("workspace-sidebar")).toBeInTheDocument();
+        expect(screen.getByTestId("workspace-agent-picker")).toBeInTheDocument();
       });
 
       const sidebar = screen.getByTestId("workspace-sidebar");
+      expect(within(sidebar).queryByTestId("sidebar-workspace-nav-btn")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("sidebar-team-list")).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId("sidebar-new-agent-btn")).not.toBeInTheDocument();
       expect(within(sidebar).queryByText(/ห้องทำงานทีม 3D|Team Room 3D/)).not.toBeInTheDocument();
       expect(within(sidebar).queryByText(/แผนภาพงาน|Workflow/)).not.toBeInTheDocument();
 
-      fireEvent.click(within(sidebar).getByTestId("sidebar-new-agent-btn"));
+      // Switch active agent from header agent picker
+      fireEvent.click(screen.getByTestId("workspace-agent-picker"));
+      const pickerMenu = screen.getByTestId("workspace-agent-picker-menu");
+      const options = within(pickerMenu).getAllByRole("option");
+      expect(options[0]).toHaveAttribute("data-agent-id", "ceo");
+      expect(options[1]).toHaveAttribute("data-agent-id", "ui");
+      fireEvent.click(options[1]);
+      expect(screen.getByTestId("workspace-agent-picker")).toHaveTextContent("UI Designer");
+
+      // Open new-agent from header agent picker
+      fireEvent.click(screen.getByTestId("workspace-agent-picker"));
+      fireEvent.click(within(screen.getByTestId("workspace-agent-picker-menu")).getByTestId("workspace-agent-picker-new"));
       await waitFor(() => {
         expect(screen.getByText(/สร้าง Agent ใหม่ในทีม|New Agent Studio/)).toBeInTheDocument();
       });
@@ -2703,7 +2738,8 @@ describe("APW Desktop", () => {
         expect(screen.getByTestId("traffic-kpi-grid")).toBeInTheDocument();
       });
 
-      fireEvent.click(within(sidebar).getByTestId("sidebar-workspace-nav-btn"));
+      // Return to workspace via New chat button
+      fireEvent.click(within(sidebar).getByTestId("new-conversation-btn"));
       await waitFor(() => {
         expect(screen.getByTestId("composer-input")).toBeInTheDocument();
       });
@@ -2714,7 +2750,8 @@ describe("APW Desktop", () => {
         expect(screen.getByText(/แผนภาพขั้นตอนงานจริง|Live Execution Graph/)).toBeInTheDocument();
       });
 
-      fireEvent.click(within(sidebar).getByTestId("sidebar-workspace-nav-btn"));
+      // Return to workspace by clicking a history row
+      fireEvent.click(within(sidebar).getByTestId("session-item"));
       await waitFor(() => {
         expect(screen.getByTestId("composer-input")).toBeInTheDocument();
       });
@@ -3231,7 +3268,6 @@ describe("APW Desktop", () => {
   it("opens agents section via sidebar-manage-agents-btn with no agent delete buttons in sidebar, and wires Duplicate/Delete end-to-end in App", async () => {
     const onSelectSection = vi.fn();
     const ceo: AgentProfile = { id: "ceo", name: "CEO Orchestrator", is_lead: true };
-    const qa: AgentProfile = { id: "qa", name: "QA Specialist", tier: "specialist", role: "Testing" };
 
     try {
       render(
@@ -3240,20 +3276,13 @@ describe("APW Desktop", () => {
           section="workspace"
           status={null}
           projects={[]}
-          agents={[ceo, qa]}
-          hiredAgents={[]}
           leadAgent={ceo}
           sessions={[]}
           activeSessionId=""
-          activeAgentId="ceo"
           onSelectSection={onSelectSection}
           onSelectSession={vi.fn()}
           onDeleteSession={vi.fn()}
           onNewChat={vi.fn()}
-          onStartTeamChat={vi.fn()}
-          onSelectAgent={vi.fn()}
-          onEditAgent={vi.fn()}
-          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
           onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
           onOpenSettings={vi.fn()}
         />

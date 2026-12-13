@@ -964,6 +964,7 @@ export default function App() {
 
   const handleNewChat = async (agentId?: string) => {
     setApplyError('');
+    setSection('workspace');
     const res = await postAPI<{ id: string }>('/api/sessions', {
       kind: isTeamMode ? 'group' : 'direct',
       agent: agentId || leadAgent.id,
@@ -973,7 +974,6 @@ export default function App() {
       updateActiveSessionId(res.data.id);
       setActiveJob(null);
       setEvents([]);
-      setSection('workspace');
       await loadAll();
     }
   };
@@ -1196,9 +1196,14 @@ export default function App() {
           >
             <PanelLeft className="size-4" />
           </button>
-          <span className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-200">
+          <button
+            type="button"
+            data-testid="app-title-home-btn"
+            onClick={() => setSection('workspace')}
+            className="rounded-md px-1.5 py-0.5 text-[13px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
             APW Desktop
-          </span>
+          </button>
         </div>
 
         <button
@@ -1274,12 +1279,9 @@ export default function App() {
               section={section}
               status={status}
               projects={projects}
-              agents={agents}
-              hiredAgents={hiredAgents}
               leadAgent={leadAgent}
               sessions={sessions}
               activeSessionId={activeSessionId}
-              activeAgentId={activeAgent.id}
               onSelectSection={(s) => {
                 if (s === 'new-agent') {
                   setEditingAgent(null);
@@ -1303,27 +1305,6 @@ export default function App() {
                 void postAPI(`/api/sessions/${encodeURIComponent(id)}/delete`, {}).then(() => loadAll());
               }}
               onNewChat={(agId) => void handleNewChat(agId)}
-              onStartTeamChat={() => {
-                setIsTeamMode(true);
-                void handleNewChat(leadAgent.id);
-              }}
-              onSelectAgent={(ag) => {
-                setActiveAgentId(ag.id);
-                setSection('workspace');
-              }}
-              onEditAgent={(ag) => {
-                setEditingAgent(ag);
-                setAgentDraft(null);
-                setReturnSection(section === 'agents' ? 'agents' : 'workspace');
-                setSection('new-agent');
-              }}
-              onOpenAgentMCP={(ag) => {
-                setHighlightMcpAgentId(ag.id);
-                setSection('mcp');
-                void getAPI<MCPStatusPayload>('/api/mcp').then((r) => {
-                  if (r.ok && r.data) setMcpStatus(r.data);
-                });
-              }}
               mcpRunning={Boolean(mcpStatus?.running)}
               mcpThreads={mcpStatus?.threads || []}
               activeMcpThreadId={activeMcpThreadId}
@@ -1349,7 +1330,6 @@ export default function App() {
                 if (j.session_id) updateActiveSessionId(j.session_id);
                 setSection('workspace');
               }}
-              onSaveEphemeralAgent={handleSaveEphemeralAgent}
               onSwitchWorkspace={async (dir) => {
                 await openWorkspaceDir(dir);
                 await loadAll();
@@ -1392,8 +1372,20 @@ export default function App() {
               runMode={runMode}
               isTeamMode={isTeamMode}
               onChangeRunMode={setRunMode}
-              onToggleTeamMode={() => setIsTeamMode((v) => !v)}
-              onSelectAgent={(ag) => setActiveAgentId(ag.id)}
+              onToggleTeamMode={() => {
+                setIsTeamMode((v) => {
+                  const next = !v;
+                  if (next) setActiveAgentId(leadAgent.id);
+                  return next;
+                });
+              }}
+              onSelectAgent={(ag) => {
+                setActiveAgentId(ag.id);
+                const isLead = ag.id === leadAgent.id || Boolean(ag.is_lead);
+                if (!isLead) {
+                  setIsTeamMode(false);
+                }
+              }}
               onSendMessage={handleSendMessage}
               onCancelJob={async (id) => {
                 await postAPI(`/v1/tasks/${id}/cancel`, {});
@@ -1409,7 +1401,14 @@ export default function App() {
               }}
               onSaveEphemeralAgent={handleSaveEphemeralAgent}
               onOpenFile={(p) => void handleOpenFile(p)}
-              onOpenSection={setSection}
+              onOpenSection={(s) => {
+                if (s === 'new-agent') {
+                  setEditingAgent(null);
+                  setAgentDraft(null);
+                  setReturnSection('workspace');
+                }
+                setSection(s);
+              }}
               onOpenInspector={() => setInspectorPreference(true)}
               terminalState={terminalState}
               terminalBusy={terminalBusy}

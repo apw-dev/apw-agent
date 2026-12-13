@@ -33,6 +33,21 @@ test("Desktop React UI completion gate: load -> new conversation -> review -> pr
   await page.getByTestId("new-conversation-btn").click();
   await expect(page.getByTestId("session-item")).toHaveCount(1);
 
+  // Simplified v3 sidebar: no team list, no workspace nav row, and worktrees row hidden without active jobs.
+  await expect(page.getByTestId("sidebar-workspace-nav-btn")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-team-list")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-worktrees-row")).toHaveCount(0);
+
+  // Header agent picker opens listbox popover and closes on Escape.
+  await page.getByTestId("workspace-agent-picker").click();
+  const agentPickerMenu = page.getByTestId("workspace-agent-picker-menu");
+  await expect(agentPickerMenu).toBeVisible();
+  await expect(agentPickerMenu.getByRole("listbox")).toBeVisible();
+  await expect(agentPickerMenu.getByTestId("workspace-agent-picker-manage")).toBeVisible();
+  await expect(agentPickerMenu.getByTestId("workspace-agent-picker-new")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(agentPickerMenu).toHaveCount(0);
+
   const selectRunMode = async (mode: "execute" | "preview" | "review" | "unverified") => {
     await page.getByTestId("workspace-more-menu").click();
     const popover = page.getByTestId("workspace-more-popover");
@@ -92,6 +107,16 @@ test("Desktop React UI completion gate: load -> new conversation -> review -> pr
   await page.waitForResponse(
     (res) => new URL(res.url()).pathname === `/v1/tasks/${execTaskId}` && res.status() === 200
   );
+
+  // While a job is active, the compact worktrees row appears in the sidebar and opens its popover.
+  const worktreesRow = page.getByTestId("sidebar-worktrees-row");
+  await expect(worktreesRow).toBeVisible();
+  await worktreesRow.click();
+  const worktreesPopover = page.getByTestId("parallel-worktree-tasks");
+  await expect(worktreesPopover).toBeVisible();
+  await expect(worktreesPopover.getByTestId("worktree-task-item").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(worktreesPopover).toHaveCount(0);
 
   // React UI has no Resume button; drive cancel -> resume via same-origin fetch using the page's apw-token.
   const transitioned = await page.evaluate(async (taskId) => {

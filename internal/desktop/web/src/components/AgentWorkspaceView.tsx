@@ -1,6 +1,7 @@
 import * as React from 'react';
 import {
   ArrowUp,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -13,6 +14,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -162,6 +164,10 @@ export function AgentWorkspaceView({
   }, [job?.id, isRunning]);
   const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
   const moreMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const [agentPickerOpen, setAgentPickerOpen] = React.useState(false);
+  const agentPickerRef = React.useRef<HTMLDivElement | null>(null);
+  const agentPickerBtnRef = React.useRef<HTMLButtonElement | null>(null);
+  const agentPickerListboxRef = React.useRef<HTMLDivElement | null>(null);
   React.useEffect(() => {
     if (!moreMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
@@ -181,6 +187,26 @@ export function AgentWorkspaceView({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [moreMenuOpen]);
+  React.useEffect(() => {
+    if (!agentPickerOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (agentPickerRef.current && !agentPickerRef.current.contains(e.target as Node)) {
+        setAgentPickerOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAgentPickerOpen(false);
+        agentPickerBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [agentPickerOpen]);
   const [showAllFeed, setShowAllFeed] = React.useState(false);
   const [streamFilter, setStreamFilter] = React.useState<'all' | 'chat' | 'mcp'>('all');
   const [creatingMcpThread, setCreatingMcpThread] = React.useState(false);
@@ -374,16 +400,35 @@ export function AgentWorkspaceView({
     [filteredMcpCalls, closedMcpCallIds]
   );
 
-  const allTeam = React.useMemo(() => {
-    const out: AgentProfile[] = [leadAgent];
+  const { allTeam, pickerEntries } = React.useMemo(() => {
+    const permanent: AgentProfile[] = [];
+    const ephemeral: AgentProfile[] = [];
     const seen = new Set<string>([leadAgent.id]);
-    for (const ag of [...agents, ...hiredAgents]) {
-      if (!seen.has(ag.id)) {
-        seen.add(ag.id);
-        out.push(ag);
+    const permanentIds = new Set<string>([leadAgent.id]);
+    for (const ag of agents) {
+      if (seen.has(ag.id)) continue;
+      seen.add(ag.id);
+      if (ag.ephemeral) {
+        ephemeral.push(ag);
+      } else {
+        permanentIds.add(ag.id);
+        permanent.push(ag);
       }
     }
-    return out;
+    for (const ag of hiredAgents) {
+      if (seen.has(ag.id)) continue;
+      seen.add(ag.id);
+      ephemeral.push(ag);
+    }
+    const ordered = [leadAgent, ...permanent, ...ephemeral];
+    return {
+      allTeam: ordered,
+      pickerEntries: ordered.map((ag) => ({
+        agent: ag,
+        isLead: ag.id === leadAgent.id || Boolean(ag.is_lead),
+        isEphemeral: Boolean(ag.ephemeral || (!permanentIds.has(ag.id) && ag.ephemeral !== false)),
+      })),
+    };
   }, [leadAgent, agents, hiredAgents]);
 
   const effectiveJobs = React.useMemo<TaskJob[]>(() => {
@@ -424,11 +469,42 @@ export function AgentWorkspaceView({
     return map;
   }, [allTeam, effectiveJobs, effectiveSessions, leadAgent.id]);
 
-  const headerAgent = isTeamMode ? leadAgent : activeAgent;
+  const isLeadActive = activeAgent.id === leadAgent.id || Boolean(activeAgent.is_lead);
+  const showTeamHeader = isTeamMode && isLeadActive;
+  const headerAgent = showTeamHeader ? leadAgent : activeAgent;
+  const selectedPickerId = showTeamHeader ? leadAgent.id : activeAgent.id;
   const headerActivity = React.useMemo(
     () => teamActivities.get(headerAgent.id) ?? deriveAgentActivity(headerAgent.id, effectiveJobs, effectiveSessions, leadAgent.id),
     [teamActivities, headerAgent.id, effectiveJobs, effectiveSessions, leadAgent.id]
   );
+
+  const handleAgentPickerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!agentPickerOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setAgentPickerOpen(true);
+      }
+      return;
+    }
+    const options = Array.from(
+      agentPickerListboxRef.current?.querySelectorAll<HTMLElement>('[role="option"]') || []
+    );
+    if (options.length === 0) return;
+    const activeIdx = options.indexOf(document.activeElement as HTMLElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      options[(activeIdx + 1) % options.length]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      options[activeIdx <= 0 ? options.length - 1 : activeIdx - 1]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      options[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      options[options.length - 1]?.focus();
+    }
+  };
 
   const getAgentActivity = (agentId: string): AgentActivity =>
     teamActivities.get(agentId) ?? deriveAgentActivity(agentId, effectiveJobs, effectiveSessions, leadAgent.id);
@@ -885,24 +961,153 @@ export function AgentWorkspaceView({
         data-testid="workspace-header"
         className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-zinc-200/80 px-4 dark:border-zinc-800/80"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <AgentAvatar
-            avatar={profileToAvatarConfig(headerAgent)}
-            size="sm"
-            activity={headerActivity}
-            activityLabel={activityLabels[headerActivity]}
-          />
-          <div className="flex min-w-0 items-center gap-1.5">
+        <div ref={agentPickerRef} onKeyDown={handleAgentPickerKeyDown} className="relative min-w-0">
+          <button
+            ref={agentPickerBtnRef}
+            type="button"
+            data-testid="workspace-agent-picker"
+            aria-haspopup="listbox"
+            aria-expanded={agentPickerOpen}
+            title={tr('Switch agent', 'สลับ Agent')}
+            onClick={() => setAgentPickerOpen((v) => !v)}
+            className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
+          >
+            <AgentAvatar
+              avatar={profileToAvatarConfig(headerAgent)}
+              size="sm"
+              activity={headerActivity}
+              activityLabel={activityLabels[headerActivity]}
+            />
             <span className="truncate text-[14px] font-semibold text-zinc-900 dark:text-white">
-              {isTeamMode ? `${leadAgent.name} + Agent Team` : headerAgent.name}
+              {showTeamHeader ? `${leadAgent.name} + Agent Team` : headerAgent.name}
             </span>
-            {(isTeamMode || headerAgent.is_lead || headerAgent.id === leadAgent.id) && (
+            {(showTeamHeader || headerAgent.is_lead || headerAgent.id === leadAgent.id) && (
               <Crown
                 aria-label="CEO"
                 className="size-3.5 shrink-0 text-zinc-400 dark:text-zinc-500"
               />
             )}
-          </div>
+            <ChevronDown className="size-3.5 shrink-0 text-zinc-400" />
+          </button>
+
+          {agentPickerOpen && (
+            <div
+              data-testid="workspace-agent-picker-menu"
+              className="absolute left-0 top-full z-30 mt-1.5 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-[#141419]"
+            >
+              <div
+                ref={agentPickerListboxRef}
+                role="listbox"
+                aria-label={tr('Agents', 'Agent')}
+                className="max-h-72 space-y-0.5 overflow-y-auto"
+              >
+                {pickerEntries.map(({ agent: ag, isLead, isEphemeral }) => {
+                  const isSelected = selectedPickerId === ag.id;
+                  const agActivity = getAgentActivity(ag.id);
+                  return (
+                    <div
+                      key={ag.id}
+                      data-testid="workspace-agent-picker-row"
+                      className="flex items-center gap-1"
+                    >
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        data-testid="workspace-agent-option"
+                        data-agent-id={ag.id}
+                        onClick={() => {
+                          onSelectAgent(ag);
+                          setAgentPickerOpen(false);
+                        }}
+                        className={cn(
+                          'flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors',
+                          isSelected
+                            ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                            : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70'
+                        )}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <AgentAvatar
+                            avatar={profileToAvatarConfig(ag)}
+                            size="xs"
+                            activity={agActivity}
+                            activityLabel={activityLabels[agActivity]}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
+                                {ag.name}
+                              </span>
+                              {isLead && (
+                                <Crown
+                                  data-testid="workspace-agent-lead-crown"
+                                  aria-label="CEO"
+                                  className="size-3 shrink-0 text-zinc-400 dark:text-zinc-500"
+                                />
+                              )}
+                              {isEphemeral && (
+                                <span className="shrink-0 rounded bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                                  {tr('Temporary', 'ชั่วคราว')}
+                                </span>
+                              )}
+                            </div>
+                            <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {ag.role || ag.provider || (isLead ? 'CEO Orchestrator' : 'Specialist')}
+                            </p>
+                          </div>
+                        </div>
+                        {isSelected && <Check className="size-3.5 shrink-0 text-sky-500 dark:text-sky-400" />}
+                      </button>
+
+                      {isEphemeral && (
+                        <button
+                          type="button"
+                          data-testid="workspace-agent-save-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onSaveEphemeralAgent(ag);
+                          }}
+                          className="shrink-0 rounded-md bg-sky-500/15 px-2 py-1 text-[11px] font-medium text-sky-600 hover:bg-sky-500/25 dark:text-sky-400"
+                        >
+                          {tr('Save', 'บันทึก')}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+
+              <div className="space-y-0.5">
+                <button
+                  type="button"
+                  data-testid="workspace-agent-picker-manage"
+                  onClick={() => {
+                    setAgentPickerOpen(false);
+                    onOpenSection('agents');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
+                >
+                  <Settings2 className="size-3.5 shrink-0 text-zinc-400" />
+                  <span>{tr('Manage Agents…', 'จัดการ Agent…')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="workspace-agent-picker-new"
+                  onClick={() => {
+                    setAgentPickerOpen(false);
+                    onOpenSection('new-agent');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                >
+                  <UserPlus className="size-3.5 shrink-0" />
+                  <span>{tr('+ New Agent', '+ สร้าง Agent')}</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div ref={moreMenuRef} className="relative shrink-0">

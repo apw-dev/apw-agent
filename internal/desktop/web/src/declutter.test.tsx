@@ -96,8 +96,10 @@ describe('UI declutter controls & persistence', () => {
     );
 
     const header = screen.getByTestId('workspace-header');
+    expect(within(header).getByTestId('workspace-agent-picker')).toBeInTheDocument();
     expect(within(header).getByText('CEO Orchestrator')).toBeInTheDocument();
     expect(within(header).getByLabelText('CEO')).toBeInTheDocument();
+    expect(screen.queryByTestId('workspace-agent-picker-menu')).not.toBeInTheDocument();
     expect(within(header).queryByTestId('run-mode-select')).not.toBeInTheDocument();
     expect(within(header).queryByRole('menuitem', { name: /Visual Pod/ })).not.toBeInTheDocument();
     expect(within(header).queryByRole('menuitem', { name: /Graph/ })).not.toBeInTheDocument();
@@ -129,7 +131,7 @@ describe('UI declutter controls & persistence', () => {
     expect(screen.queryByTestId('workspace-more-popover')).not.toBeInTheDocument();
   });
 
-  it('shows compact relative times and tooltip metadata on sidebar rows and persists team collapse', () => {
+  it('shows compact relative times and tooltip metadata on sidebar rows without team list or workspace nav button', () => {
     const now = Date.now();
     const sessions: SessionSummary[] = [
       {
@@ -154,35 +156,25 @@ describe('UI declutter controls & persistence', () => {
       },
     ];
 
-    const renderSidebar = () =>
-      render(
-        <WorkspaceSidebar
-          lang="en"
-          section="workspace"
-          status={makeStatus()}
-          projects={[]}
-          agents={[CEO_AGENT, UI_AGENT]}
-          hiredAgents={[]}
-          leadAgent={CEO_AGENT}
-          sessions={sessions}
-          activeSessionId=""
-          activeAgentId="ceo"
-          onSelectSection={vi.fn()}
-          onSelectSession={vi.fn()}
-          onDeleteSession={vi.fn()}
-          onNewChat={vi.fn()}
-          onStartTeamChat={vi.fn()}
-          onSelectAgent={vi.fn()}
-          onEditAgent={vi.fn()}
-          onSaveEphemeralAgent={vi.fn().mockResolvedValue(undefined)}
-          onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
-          onOpenSettings={vi.fn()}
-          mcpRunning={true}
-          mcpThreads={mcpThreads}
-        />
-      );
-
-    renderSidebar();
+    render(
+      <WorkspaceSidebar
+        lang="en"
+        section="workspace"
+        status={makeStatus()}
+        projects={[]}
+        leadAgent={CEO_AGENT}
+        sessions={sessions}
+        activeSessionId=""
+        onSelectSection={vi.fn()}
+        onSelectSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onNewChat={vi.fn()}
+        onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
+        onOpenSettings={vi.fn()}
+        mcpRunning={true}
+        mcpThreads={mcpThreads}
+      />
+    );
 
     const sessionRow = screen.getByTestId('session-item');
     expect(sessionRow).toHaveAttribute('title', 'ceo · 4 turns');
@@ -194,17 +186,116 @@ describe('UI declutter controls & persistence', () => {
     expect(within(mcpRow).getByText('2h')).toBeInTheDocument();
     expect(within(mcpRow).queryByText('UI Designer · 15 calls')).not.toBeInTheDocument();
 
-    expect(screen.getByTestId('sidebar-team-list')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('team-section-toggle'));
+    expect(screen.queryByTestId('sidebar-workspace-nav-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-team-section')).not.toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-team-list')).not.toBeInTheDocument();
-    expect(localStorage.getItem('apw_sidebar_team_collapsed')).toBe('true');
+    expect(screen.queryByTestId('sidebar-agent-row')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-new-agent-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-worktrees-row')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('threads-toggle'));
     expect(screen.queryByTestId('sidebar-threads-list')).not.toBeInTheDocument();
+  });
 
-    cleanup();
-    renderSidebar();
-    expect(screen.queryByTestId('sidebar-team-list')).not.toBeInTheDocument();
+  it('lists lead first in workspace-agent-picker, switches agent, saves ephemeral agent, opens manager/new-agent, and supports keyboard/escape/outside close', async () => {
+    const hiredAgent: AgentProfile = {
+      id: 'sql-opt',
+      name: 'SQL Optimizer',
+      role: 'Query tuning',
+      tier: 'specialist',
+      ephemeral: true,
+    };
+    const onSelectAgent = vi.fn();
+    const onSaveEphemeralAgent = vi.fn().mockResolvedValue(undefined);
+    const onOpenSection = vi.fn();
+
+    render(
+      <AgentWorkspaceView
+        lang="th"
+        status={makeStatus()}
+        activeSession={null}
+        turns={[]}
+        job={null}
+        events={[]}
+        agents={[UI_AGENT, CEO_AGENT]}
+        hiredAgents={[hiredAgent]}
+        leadAgent={CEO_AGENT}
+        activeAgent={CEO_AGENT}
+        runMode="execute"
+        isTeamMode={false}
+        onChangeRunMode={vi.fn()}
+        onToggleTeamMode={vi.fn()}
+        onSelectAgent={onSelectAgent}
+        onSendMessage={vi.fn().mockResolvedValue(undefined)}
+        onCancelJob={vi.fn().mockResolvedValue(undefined)}
+        onApplyJob={vi.fn().mockResolvedValue(undefined)}
+        onTrustWorkspace={vi.fn().mockResolvedValue(undefined)}
+        onSaveEphemeralAgent={onSaveEphemeralAgent}
+        onOpenFile={vi.fn()}
+        onOpenSection={onOpenSection}
+        onOpenInspector={vi.fn()}
+      />
+    );
+
+    const pickerBtn = screen.getByTestId('workspace-agent-picker');
+    expect(pickerBtn).toHaveAttribute('aria-haspopup', 'listbox');
+    expect(pickerBtn).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(pickerBtn);
+    expect(pickerBtn).toHaveAttribute('aria-expanded', 'true');
+
+    const menu = screen.getByTestId('workspace-agent-picker-menu');
+    const listbox = within(menu).getByRole('listbox');
+    const options = within(listbox).getAllByRole('option');
+    expect(options).toHaveLength(3);
+    expect(options[0]).toHaveAttribute('data-agent-id', 'ceo');
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+    expect(within(options[0]).getByTestId('workspace-agent-lead-crown')).toBeInTheDocument();
+    expect(options[1]).toHaveAttribute('data-agent-id', 'ui');
+    expect(options[1]).toHaveAttribute('aria-selected', 'false');
+    expect(options[2]).toHaveAttribute('data-agent-id', 'sql-opt');
+    expect(within(options[2]).getByText('ชั่วคราว')).toBeInTheDocument();
+
+    // Save ephemeral agent action does not select agent or close menu
+    fireEvent.click(within(menu).getByTestId('workspace-agent-save-btn'));
+    await waitFor(() => {
+      expect(onSaveEphemeralAgent).toHaveBeenCalledWith(hiredAgent);
+    });
+    expect(onSelectAgent).not.toHaveBeenCalled();
+    expect(screen.getByTestId('workspace-agent-picker-menu')).toBeInTheDocument();
+
+    // Selecting an agent calls onSelectAgent and closes popover
+    fireEvent.click(options[1]);
+    expect(onSelectAgent).toHaveBeenCalledWith(UI_AGENT);
+    expect(screen.queryByTestId('workspace-agent-picker-menu')).not.toBeInTheDocument();
+
+    // Keyboard open, navigate options, and Escape closes
+    fireEvent.keyDown(pickerBtn, { key: 'ArrowDown' });
+    const reopenedMenu = screen.getByTestId('workspace-agent-picker-menu');
+    const reopenedOptions = within(reopenedMenu).getAllByRole('option');
+    fireEvent.keyDown(pickerBtn, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(reopenedOptions[0]);
+    fireEvent.keyDown(reopenedOptions[0], { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(reopenedOptions[1]);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('workspace-agent-picker-menu')).not.toBeInTheDocument();
+
+    // Outside click closes popover
+    fireEvent.click(pickerBtn);
+    expect(screen.getByTestId('workspace-agent-picker-menu')).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId('workspace-agent-picker-menu')).not.toBeInTheDocument();
+
+    // Footer actions: Manage Agents & + New Agent
+    fireEvent.click(pickerBtn);
+    fireEvent.click(within(screen.getByTestId('workspace-agent-picker-menu')).getByText('จัดการ Agent…'));
+    expect(onOpenSection).toHaveBeenCalledWith('agents');
+    expect(screen.queryByTestId('workspace-agent-picker-menu')).not.toBeInTheDocument();
+
+    fireEvent.click(pickerBtn);
+    fireEvent.click(within(screen.getByTestId('workspace-agent-picker-menu')).getByText('+ สร้าง Agent'));
+    expect(onOpenSection).toHaveBeenCalledWith('new-agent');
+    expect(screen.queryByTestId('workspace-agent-picker-menu')).not.toBeInTheDocument();
   });
 
   it('collapses finished McpGroupedTurnCard trace rows by default while keeping live turns expanded', () => {
