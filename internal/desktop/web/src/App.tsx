@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { PanelLeft, PanelRight, Search, X } from 'lucide-react';
 import { ResizeHandle } from './framework/primitives';
+import { resolveAgentProfileById } from './lib/agentIdentity';
 import {
   apiFetch,
   clearLeadAgent,
@@ -43,6 +44,7 @@ import type { HistorySelection, LangMode, RunMode, ThemeMode, WorkspaceSection }
 import { AgentManagerView } from './components/AgentManagerView';
 import { AgentWorkspaceView } from './components/AgentWorkspaceView';
 import { McpServerView } from './components/McpServerView';
+import { NavRail } from './components/NavRail';
 import { NewAgentView, type SaveAgentPayload } from './components/NewAgentView';
 import { ReviewPanel } from './components/ReviewPanel';
 import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
@@ -318,8 +320,16 @@ export default function App() {
       return false;
     }
   });
-  const [sidebarWidth, setSidebarWidth] = React.useState(304);
+  const [sidebarWidth, setSidebarWidth] = React.useState(312);
   const [inspectorWidth, setInspectorWidth] = React.useState(400);
+  const [sessionNames, setSessionNames] = React.useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem('apw_session_names');
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const [status, setStatus] = React.useState<StatusPayload | null>(null);
   const [models, setModels] = React.useState<ModelsPayload | null>(null);
@@ -995,30 +1005,39 @@ export default function App() {
   }, [activeJob, events, agents]);
 
   const activeAgent = React.useMemo<AgentProfile>(() => {
-    const lower = activeAgentId.toLowerCase();
-    const fromTeam =
-      agents.find((a) => a.id.toLowerCase() === lower) ||
-      hiredAgents.find((a) => a.id.toLowerCase() === lower);
-    if (fromTeam) return fromTeam;
-    const fromMcpAgent = (mcpStatus?.agents || []).find((a) => a.id.toLowerCase() === lower);
-    if (fromMcpAgent) {
+    const trimmed = activeAgentId.trim();
+    const lower = trimmed.toLowerCase();
+    const teamPool = [...agents, ...hiredAgents];
+    const fromTeam = lower ? teamPool.find((a) => a.id.toLowerCase() === lower) : undefined;
+    if (fromTeam) {
       return {
-        id: fromMcpAgent.id,
-        name: fromMcpAgent.name,
-        role: fromMcpAgent.role,
-        tier: fromMcpAgent.tier,
-        color: fromMcpAgent.color,
-        avatar: fromMcpAgent.avatar,
+        ...fromTeam,
+        name: fromTeam.name || (isLeadAgentEntry(fromTeam.id, agents, leadAgent.id) ? leadAgent.name : fromTeam.id),
       };
     }
-    const fromMcpThread = (mcpStatus?.threads || []).find((t) => t.agent_id.toLowerCase() === lower);
-    if (fromMcpThread) {
-      return {
-        id: fromMcpThread.agent_id,
-        name: fromMcpThread.agent_name || fromMcpThread.agent_id,
-      };
+    if (!lower || lower === leadAgent.id.toLowerCase() || lower === 'ceo') {
+      return leadAgent;
     }
-    return leadAgent;
+    const mcpProfiles: AgentProfile[] = (mcpStatus?.agents || []).map((a) => ({
+      id: a.id,
+      name: a.name || a.id,
+      role: a.role,
+      tier: a.tier,
+      color: a.color,
+      avatar: a.avatar,
+    }));
+    const fromThread = (mcpStatus?.threads || []).find((t) => t.agent_id.toLowerCase() === lower);
+    const resolved = resolveAgentProfileById({
+      agentId: trimmed,
+      explicitName: fromThread?.agent_name,
+      agents: mcpProfiles,
+      leadAgent,
+    });
+    return {
+      ...resolved.profile,
+      id: resolved.profile.id || trimmed,
+      name: resolved.displayName || trimmed,
+    };
   }, [agents, hiredAgents, activeAgentId, leadAgent, mcpStatus?.agents, mcpStatus?.threads]);
 
   const selectedMcpThreadId = React.useMemo(() => {
@@ -1077,10 +1096,11 @@ export default function App() {
     }
   };
 
-  const handleNewChat = async (agentId?: string) => {
+  const handleNewChat = async (agentId?: string, chatName?: string) => {
     setApplyError('');
     setSection('workspace');
     const trimmedId = (agentId || '').trim();
+    const trimmedName = (chatName || '').trim();
     const wasViewingMcp = historySelectionRef.current?.kind === 'mcp';
 
     let nextTeamMode: boolean;
@@ -1099,10 +1119,20 @@ export default function App() {
     const res = await postAPI<{ id: string }>('/api/sessions', {
       kind: nextTeamMode ? 'group' : 'direct',
       agent: nextAgentId,
-      reuse_empty: true,
+      reuse_empty: !trimmedName,
+      ...(trimmedName ? { title: trimmedName } : {}),
     });
     if (res.ok && res.data?.id) {
       const newSessionId = res.data.id;
+      if (trimmedName) {
+        setSessionNames((prev) => {
+          const next = { ...prev, [newSessionId]: trimmedName };
+          try {
+            localStorage.setItem('apw_session_names', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+      }
       setIsTeamMode(nextTeamMode);
       setActiveAgentId(nextAgentId);
       setSelectedMcpThreads({});
@@ -1117,6 +1147,7 @@ export default function App() {
       setEvents([]);
       const optimisticSession: SessionSummary = {
         id: newSessionId,
+        ...(trimmedName ? { title: trimmedName } : {}),
         updated_at: new Date().toISOString(),
         turn_count: 0,
         last_instruction: '',
@@ -1131,7 +1162,12 @@ export default function App() {
         const existing = prev[idx];
         if (!existing.kind && !existing.agent) {
           const next = [...prev];
-          next[idx] = { ...existing, kind: optimisticSession.kind, agent: optimisticSession.agent };
+          next[idx] = {
+            ...existing,
+            ...(trimmedName ? { title: trimmedName } : {}),
+            kind: optimisticSession.kind,
+            agent: optimisticSession.agent,
+          };
           return next;
         }
         return prev;
@@ -1413,14 +1449,14 @@ export default function App() {
       data-testid="app-shell"
       className="flex h-screen w-screen flex-col overflow-hidden bg-white text-zinc-900 dark:bg-[#0c0c0f] dark:text-zinc-100"
     >
-      {/* Global Title / Utility Header */}
-      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-3 dark:border-zinc-800/90 dark:bg-[#0b0b0e]">
+      {/* Global Title / Utility Header (lighter, quieter chrome) */}
+      <header className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-zinc-200/50 bg-zinc-50/40 px-3 dark:border-zinc-800/60 dark:bg-[#0b0b0e]">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
             title="Toggle Sidebar (Ctrl+B)"
-            className="grid size-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800"
+            className="grid size-7 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-200/60 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
           >
             <PanelLeft className="size-4" />
           </button>
@@ -1428,7 +1464,7 @@ export default function App() {
             type="button"
             data-testid="app-title-home-btn"
             onClick={() => setSection('workspace')}
-            className="rounded-md px-1.5 py-0.5 text-[13px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-200/70 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            className="rounded-md px-1.5 py-0.5 text-[0.8125rem] font-medium text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100"
           >
             APW Desktop
           </button>
@@ -1437,17 +1473,17 @@ export default function App() {
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
-          className="hidden sm:flex h-7 w-72 items-center justify-between rounded-lg border border-zinc-200 bg-white px-2.5 text-[12px] text-zinc-500 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400"
+          className="hidden sm:flex h-7 w-72 items-center justify-between rounded-lg border border-zinc-200/70 bg-white/70 px-2.5 text-[0.75rem] text-zinc-400 transition-colors hover:border-zinc-300 hover:text-zinc-600 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:text-zinc-500 dark:hover:border-zinc-700 dark:hover:text-zinc-300"
         >
           <span className="inline-flex items-center gap-1.5">
             <Search className="size-3" /> Search codebase...
           </span>
-          <kbd className="font-mono text-[11px]">Ctrl+K</kbd>
+          <kbd className="font-mono text-[0.6875rem] opacity-75">Ctrl+K</kbd>
         </button>
 
         <div className="flex items-center gap-1.5">
           <div
-            className="inline-flex h-7 items-center rounded-lg border border-zinc-200 bg-white p-0.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-950"
+            className="inline-flex h-7 items-center rounded-lg border border-zinc-200/60 bg-transparent p-0.5 text-[0.75rem] dark:border-zinc-800/60"
             title={lang === 'th' ? 'ปรับขนาดตัวอักษร' : 'Adjust text size'}
           >
             {(
@@ -1461,10 +1497,10 @@ export default function App() {
                 key={k}
                 type="button"
                 onClick={() => setUiScale(k)}
-                className={`rounded-md px-1.5 py-0.5 font-semibold transition-colors ${
+                className={`rounded-md px-1.5 py-0.5 font-medium transition-colors ${
                   uiScale === k
-                    ? 'bg-zinc-800 text-white dark:bg-zinc-200 dark:text-zinc-950'
-                    : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                    ? 'bg-zinc-200/80 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100'
+                    : 'text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-200'
                 }`}
               >
                 {lbl}
@@ -1474,7 +1510,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => openExternalURL('https://github.com/apw-dev/apw-agent')}
-            className="hidden md:inline-flex h-7 items-center rounded-lg px-2 text-[11px] text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"
+            className="hidden md:inline-flex h-7 items-center rounded-lg px-2 text-[0.75rem] text-zinc-400 transition-colors hover:bg-zinc-200/60 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
           >
             Docs
           </button>
@@ -1483,7 +1519,7 @@ export default function App() {
             data-testid="inspector-toggle-btn"
             onClick={toggleInspector}
             title="Toggle Review & File Panel (Ctrl+I)"
-            className="relative grid size-7 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800"
+            className="relative grid size-7 place-items-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-200/60 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
           >
             <PanelRight className="size-4" />
             {!inspectorOpen && (Boolean(currentPendingApprovalKey) || Boolean(currentDiffKey)) && (
@@ -1498,28 +1534,88 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main 3-Pane Body */}
+      {/* Main Rail + Sidebar + Center + Inspector Body */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        <NavRail
+          lang={lang}
+          section={section}
+          status={status}
+          mcpRunning={Boolean(mcpStatus?.running)}
+          jobs={allJobs}
+          activeJobId={activeJob?.id}
+          onSelectSection={(s) => {
+            if (s === 'new-agent') {
+              setEditingAgent(null);
+              setAgentDraft(null);
+              setReturnSection(section === 'agents' ? 'agents' : 'workspace');
+            }
+            setSection(s);
+          }}
+          onSelectJob={(j) => {
+            setApplyError('');
+            setSelectedMcpThreads({});
+            setIsTeamMode(true);
+            setActiveAgentId(leadAgent.id);
+            setStreamFilter('all');
+            if (j.session_id) {
+              if (j.session_id !== activeSessionIdRef.current) {
+                if (activeSessionDetailRef.current?.id !== j.session_id) {
+                  activeSessionDetailRef.current = null;
+                  setActiveSessionDetail(null);
+                }
+                lastBoundSessionRef.current = '';
+              }
+              updateHistorySelection({ kind: 'session', id: j.session_id });
+            } else {
+              updateHistorySelection(null);
+            }
+            if (j.id !== activeJobIdRef.current) {
+              setEvents([]);
+            }
+            applyActiveJobUpdate((prev) => {
+              if (prev && prev.id === j.id) {
+                const merged = mergeTaskJob(prev, j);
+                return isJobUnchanged(prev, merged) ? prev : merged;
+              }
+              return j;
+            });
+            setSection('workspace');
+            setInspectorOpen(true);
+            setHighlightedTaskId(j.id);
+            if (highlightTimerRef.current !== null) {
+              window.clearTimeout(highlightTimerRef.current);
+            }
+            highlightTimerRef.current = window.setTimeout(() => {
+              highlightTimerRef.current = null;
+              if (!unmountedRef.current) {
+                setHighlightedTaskId('');
+              }
+            }, 1500);
+          }}
+          onDiscardJob={handleDiscardJob}
+          discardingJobId={discardingJobId}
+          onNewChat={(agId) => void handleNewChat(agId)}
+          onOpenSettings={() => {
+            setSettingsTab('ceo');
+            setSettingsOpen(true);
+            void getAPI<ProvidersPayload>('/api/providers').then((r) => {
+              if (r.ok && r.data) setProviders(r.data);
+            });
+          }}
+        />
+
         {sidebarOpen && (
           <div style={{ width: sidebarWidth }} className="hidden lg:block shrink-0 h-full">
             <WorkspaceSidebar
               lang={lang}
-              section={section}
               status={status}
               projects={projects}
               leadAgent={leadAgent}
               agents={agents}
               sessions={sessions}
+              sessionNames={sessionNames}
               historySelection={historySelection}
               activeSessionId={activeSessionId}
-              onSelectSection={(s) => {
-                if (s === 'new-agent') {
-                  setEditingAgent(null);
-                  setAgentDraft(null);
-                  setReturnSection(section === 'agents' ? 'agents' : 'workspace');
-                }
-                setSection(s);
-              }}
               onSelectSession={(id) => {
                 setApplyError('');
                 const prevSelection = historySelectionRef.current;
@@ -1549,77 +1645,35 @@ export default function App() {
               }}
               onDeleteSession={(id) => {
                 void postAPI(`/api/sessions/${encodeURIComponent(id)}/delete`, {}).then((res) => {
-                  if (res.ok && historySelectionRef.current?.kind === 'session' && historySelectionRef.current.id === id) {
-                    updateHistorySelection(null);
-                    activeSessionDetailRef.current = null;
-                    setActiveSessionDetail(null);
-                    lastBoundSessionRef.current = '';
-                    applyActiveJobUpdate(() => null);
-                    setEvents([]);
+                  if (res.ok) {
+                    setSessionNames((prev) => {
+                      if (!(id in prev)) return prev;
+                      const next = { ...prev };
+                      delete next[id];
+                      try {
+                        localStorage.setItem('apw_session_names', JSON.stringify(next));
+                      } catch {}
+                      return next;
+                    });
+                    if (historySelectionRef.current?.kind === 'session' && historySelectionRef.current.id === id) {
+                      updateHistorySelection(null);
+                      activeSessionDetailRef.current = null;
+                      setActiveSessionDetail(null);
+                      lastBoundSessionRef.current = '';
+                      applyActiveJobUpdate(() => null);
+                      setEvents([]);
+                    }
                   }
                   return loadAll();
                 });
               }}
-              onNewChat={(agId) => void handleNewChat(agId)}
-              mcpRunning={Boolean(mcpStatus?.running)}
+              onNewChat={(agId, chatName) => void handleNewChat(agId, chatName)}
               mcpThreads={mcpStatus?.threads || []}
               activeMcpThreadId={activeMcpThreadId}
               onSelectMcpThread={handleSelectMcpThread}
-              jobs={allJobs}
-              activeJobId={activeJob?.id}
-              onSelectJob={(j) => {
-                setApplyError('');
-                setSelectedMcpThreads({});
-                setIsTeamMode(true);
-                setActiveAgentId(leadAgent.id);
-                setStreamFilter('all');
-                if (j.session_id) {
-                  if (j.session_id !== activeSessionIdRef.current) {
-                    if (activeSessionDetailRef.current?.id !== j.session_id) {
-                      activeSessionDetailRef.current = null;
-                      setActiveSessionDetail(null);
-                    }
-                    lastBoundSessionRef.current = '';
-                  }
-                  updateHistorySelection({ kind: 'session', id: j.session_id });
-                } else {
-                  updateHistorySelection(null);
-                }
-                if (j.id !== activeJobIdRef.current) {
-                  setEvents([]);
-                }
-                applyActiveJobUpdate((prev) => {
-                  if (prev && prev.id === j.id) {
-                    const merged = mergeTaskJob(prev, j);
-                    return isJobUnchanged(prev, merged) ? prev : merged;
-                  }
-                  return j;
-                });
-                setSection('workspace');
-                setInspectorOpen(true);
-                setHighlightedTaskId(j.id);
-                if (highlightTimerRef.current !== null) {
-                  window.clearTimeout(highlightTimerRef.current);
-                }
-                highlightTimerRef.current = window.setTimeout(() => {
-                  highlightTimerRef.current = null;
-                  if (!unmountedRef.current) {
-                    setHighlightedTaskId('');
-                  }
-                }, 1500);
-              }}
-              onDiscardJob={handleDiscardJob}
-              discardingJobId={discardingJobId}
               onSwitchWorkspace={async (dir) => {
                 await openWorkspaceDir(dir);
                 await loadAll();
-              }}
-              onOpenSettings={() => {
-                setSettingsTab('ceo');
-                setSettingsOpen(true);
-                void getAPI<ProvidersPayload>('/api/providers').then((r) => {
-                  if (r.ok && r.data) setProviders(r.data);
-                });
               }}
             />
           </div>
@@ -1629,7 +1683,7 @@ export default function App() {
           <ResizeHandle
             side="left"
             label="Resize left sidebar"
-            onResize={(dx) => setSidebarWidth((w) => Math.max(220, Math.min(420, w + dx)))}
+            onResize={(dx) => setSidebarWidth((w) => Math.max(260, Math.min(420, w + dx)))}
           />
         )}
 

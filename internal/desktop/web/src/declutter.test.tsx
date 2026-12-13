@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { AgentWorkspaceView } from './components/AgentWorkspaceView';
+import { NavRail } from './components/NavRail';
 import { McpGroupedTurnCard, groupMcpCallsIntoTurns } from './components/RichAgentTraceCard';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import type {
@@ -159,19 +160,15 @@ describe('UI declutter controls & persistence', () => {
     render(
       <WorkspaceSidebar
         lang="en"
-        section="workspace"
         status={makeStatus()}
         projects={[]}
         leadAgent={CEO_AGENT}
         sessions={sessions}
         activeSessionId=""
-        onSelectSection={vi.fn()}
         onSelectSession={vi.fn()}
         onDeleteSession={vi.fn()}
         onNewChat={vi.fn()}
         onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
-        onOpenSettings={vi.fn()}
-        mcpRunning={true}
         mcpThreads={mcpThreads}
       />
     );
@@ -193,8 +190,8 @@ describe('UI declutter controls & persistence', () => {
     expect(screen.queryByTestId('sidebar-new-agent-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-worktrees-row')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('threads-toggle'));
-    expect(screen.queryByTestId('sidebar-threads-list')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('threads-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-threads-list')).toBeInTheDocument();
   });
 
   it('lists lead first in workspace-agent-picker, switches agent, saves ephemeral agent, opens manager/new-agent, and supports keyboard/escape/outside close', async () => {
@@ -466,6 +463,332 @@ describe('UI declutter controls & persistence', () => {
     await waitFor(() => {
       expect(screen.getByTestId('review-panel')).toBeInTheDocument();
       expect(screen.getByTestId('approval-card')).toBeInTheDocument();
+    });
+  });
+
+  it('nav-rail renders the section buttons and switches sections', () => {
+    const onSelectSection = vi.fn();
+    const onOpenSettings = vi.fn();
+    const { rerender } = render(
+      <NavRail
+        lang="th"
+        section="workspace"
+        status={makeStatus({ daemon_running: true })}
+        mcpRunning={true}
+        jobs={[
+          {
+            id: 'job-active-1',
+            instruction: 'Build rail',
+            mode: 'execute',
+            status: 'patching',
+          },
+        ]}
+        onSelectSection={onSelectSection}
+        onNewChat={vi.fn()}
+        onOpenSettings={onOpenSettings}
+      />
+    );
+
+    const rail = screen.getByTestId('nav-rail');
+    expect(rail).toBeInTheDocument();
+    expect(within(rail).getByTestId('nav-rail-chats-btn')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(rail).getByTestId('sidebar-manage-agents-btn')).toHaveAttribute('title', 'จัดการ Agent');
+    expect(within(rail).getByTestId('sidebar-mcp-nav-btn')).toBeInTheDocument();
+    expect(within(rail).getByTestId('sidebar-mcp-status-dot')).toHaveClass('bg-emerald-400');
+    expect(within(rail).getByTestId('nav-rail-graph-btn')).toHaveAttribute('title', 'กราฟิก');
+    expect(within(rail).getByTestId('sidebar-traffic-nav-btn')).toHaveAttribute('title', 'ทราฟฟิก & Token');
+    expect(within(rail).getByTestId('worktrees-active-badge')).toHaveTextContent('1');
+    expect(within(rail).getByTestId('nav-rail-settings-btn')).toHaveAttribute('title', 'ตั้งค่า');
+    expect(within(rail).getByTestId('nav-rail-connection-dot')).toHaveAttribute('title', 'apwd ready');
+
+    fireEvent.click(within(rail).getByTestId('sidebar-manage-agents-btn'));
+    expect(onSelectSection).toHaveBeenCalledWith('agents');
+
+    fireEvent.click(within(rail).getByTestId('sidebar-mcp-nav-btn'));
+    expect(onSelectSection).toHaveBeenCalledWith('mcp');
+
+    fireEvent.click(within(rail).getByTestId('nav-rail-graph-btn'));
+    expect(onSelectSection).toHaveBeenCalledWith('graph');
+
+    fireEvent.click(within(rail).getByTestId('sidebar-traffic-nav-btn'));
+    expect(onSelectSection).toHaveBeenCalledWith('traffic');
+
+    fireEvent.click(within(rail).getByTestId('nav-rail-chats-btn'));
+    expect(onSelectSection).toHaveBeenCalledWith('workspace');
+
+    fireEvent.click(within(rail).getByTestId('nav-rail-settings-btn'));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <NavRail
+        lang="en"
+        section="graph"
+        status={makeStatus({ daemon_running: false })}
+        mcpRunning={false}
+        jobs={[]}
+        onSelectSection={onSelectSection}
+        onNewChat={vi.fn()}
+        onOpenSettings={onOpenSettings}
+      />
+    );
+    expect(within(rail).getByTestId('nav-rail-graph-btn')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(rail).getByTestId('nav-rail-chats-btn')).toHaveAttribute('aria-pressed', 'false');
+    expect(within(rail).queryByTestId('sidebar-worktrees-row')).not.toBeInTheDocument();
+    expect(within(rail).getByTestId('nav-rail-connection-dot')).toHaveAttribute('title', 'connecting');
+  });
+
+  it('chat rows show avatar + who + preview and plain + starts default chat immediately', () => {
+    const now = Date.now();
+    const onNewChat = vi.fn();
+    const sessions: SessionSummary[] = [
+      {
+        id: 'sess_team',
+        updated_at: new Date(now - 2 * 60_000).toISOString(),
+        turn_count: 1,
+        first_instruction: 'First instruction',
+        last_instruction: 'Latest instruction preview',
+        kind: 'group',
+      },
+      {
+        id: 'sess_empty_direct',
+        updated_at: new Date(now - 5 * 60_000).toISOString(),
+        turn_count: 0,
+        last_instruction: '',
+        kind: 'direct',
+        agent: 'ui',
+      },
+    ];
+    const mcpThreads: MCPThread[] = [
+      {
+        id: 'mcpt_1',
+        agent_id: 'ui',
+        agent_name: 'UI Designer',
+        title: 'Inspect tokens',
+        started_at: new Date(now - 10 * 60_000).toISOString(),
+        last_at: new Date(now - 8 * 60_000).toISOString(),
+        call_count: 3,
+      },
+    ];
+
+    render(
+      <WorkspaceSidebar
+        lang="th"
+        status={makeStatus()}
+        projects={[]}
+        leadAgent={CEO_AGENT}
+        agents={[CEO_AGENT, UI_AGENT]}
+        sessions={sessions}
+        historySelection={{ kind: 'session', id: 'sess_team' }}
+        activeSessionId="sess_team"
+        onSelectSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onNewChat={onNewChat}
+        onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
+        mcpThreads={mcpThreads}
+      />
+    );
+
+    const sessionRows = screen.getAllByTestId('session-item');
+    expect(sessionRows).toHaveLength(2);
+    expect(sessionRows[0].querySelector('svg')).toBeTruthy();
+    expect(within(sessionRows[0]).getByTestId('history-row-who')).toHaveTextContent('CEO + ทีม');
+    expect(within(sessionRows[0]).getByText('Latest instruction preview')).toBeInTheDocument();
+
+    expect(sessionRows[1].querySelector('svg')).toBeTruthy();
+    expect(within(sessionRows[1]).getByTestId('history-row-who')).toHaveTextContent('UI Designer');
+    expect(within(sessionRows[1]).getByText('แชทใหม่')).toBeInTheDocument();
+
+    const mcpRow = screen.getByTestId('mcp-thread-item');
+    expect(mcpRow.querySelector('svg')).toBeTruthy();
+    expect(within(mcpRow).getByTestId('mcp-avatar-badge')).toBeInTheDocument();
+    expect(within(mcpRow).getByTestId('history-row-who')).toHaveTextContent(/^UI Designer$/);
+    expect(within(mcpRow).getByTestId('history-row-who')).not.toHaveTextContent('MCP ·');
+    expect(within(mcpRow).getByTestId('mcp-row-tag')).toHaveTextContent(/^MCP$/);
+    expect(within(mcpRow).getByText('Inspect tokens')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('new-conversation-btn'));
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(onNewChat).toHaveBeenCalledWith();
+  });
+
+  it('new chat dialog: select one non-lead agent -> direct chat; select lead -> team chat; name input is passed if supported', async () => {
+    const onNewChat = vi.fn();
+    const builderAgent: AgentProfile = {
+      id: 'builder',
+      name: 'Core Builder',
+      role: 'Backend Engineer',
+      tier: 'specialist',
+    };
+
+    render(
+      <WorkspaceSidebar
+        lang="en"
+        status={makeStatus()}
+        projects={[]}
+        leadAgent={CEO_AGENT}
+        agents={[CEO_AGENT, UI_AGENT, builderAgent]}
+        sessions={[]}
+        activeSessionId=""
+        onSelectSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onNewChat={onNewChat}
+        onSwitchWorkspace={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    // 1. Select one non-lead agent + custom chat name -> passes agentId + name
+    fireEvent.click(screen.getByTestId('new-chat-agent-menu-btn'));
+    const dialog = screen.getByTestId('new-chat-agent-menu');
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByTestId('new-chat-name-input'), {
+      target: { value: 'UI Layout Review' },
+    });
+    fireEvent.change(within(dialog).getByTestId('new-chat-agent-search'), {
+      target: { value: 'Designer' },
+    });
+    const filteredOptions = within(dialog).getAllByTestId('new-chat-agent-option');
+    expect(filteredOptions).toHaveLength(1);
+    expect(filteredOptions[0]).toHaveAttribute('data-agent-id', 'ui');
+
+    fireEvent.click(filteredOptions[0]);
+    expect(within(filteredOptions[0]).getByRole('checkbox')).toBeChecked();
+    fireEvent.click(within(dialog).getByTestId('new-chat-create-btn'));
+    expect(screen.queryByTestId('new-chat-agent-menu')).not.toBeInTheDocument();
+    expect(onNewChat).toHaveBeenLastCalledWith('ui', 'UI Layout Review');
+
+    // 2. Select lead agent -> team chat
+    fireEvent.click(screen.getByTestId('new-chat-agent-menu-btn'));
+    const dialog2 = screen.getByTestId('new-chat-agent-menu');
+    const ceoOpt = within(dialog2)
+      .getAllByTestId('new-chat-agent-option')
+      .find((el) => el.getAttribute('data-agent-id') === 'ceo');
+    expect(ceoOpt).toBeTruthy();
+    fireEvent.click(ceoOpt!);
+    fireEvent.click(within(dialog2).getByTestId('new-chat-create-btn'));
+    expect(onNewChat).toHaveBeenLastCalledWith('ceo');
+
+    // 3. Select 2+ non-lead agents -> falls back to team chat with lead
+    fireEvent.click(screen.getByTestId('new-chat-agent-menu-btn'));
+    const dialog3 = screen.getByTestId('new-chat-agent-menu');
+    const uiOpt3 = within(dialog3)
+      .getAllByTestId('new-chat-agent-option')
+      .find((el) => el.getAttribute('data-agent-id') === 'ui');
+    const builderOpt3 = within(dialog3)
+      .getAllByTestId('new-chat-agent-option')
+      .find((el) => el.getAttribute('data-agent-id') === 'builder');
+    fireEvent.click(uiOpt3!);
+    fireEvent.click(builderOpt3!);
+    fireEvent.click(within(dialog3).getByTestId('new-chat-create-btn'));
+    expect(onNewChat).toHaveBeenLastCalledWith('ceo');
+
+    cleanup();
+
+    // 4. End-to-end App wiring: verify POST /api/sessions payloads & mode switching
+    const sessionPosts: Array<Record<string, unknown>> = [];
+    let sessionSeq = 0;
+    let storedSessions: SessionSummary[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/api/status')) {
+        return new Response(JSON.stringify(makeStatus()), { status: 200 });
+      }
+      if (url.includes('/api/models')) {
+        return new Response(JSON.stringify({ architect: 'gpt', reflex: 'gpt', approval: 'ask', sandbox_mode: 'worktree', providers: [] }), { status: 200 });
+      }
+      if (url.includes('/api/agents')) {
+        return new Response(JSON.stringify({ agents: [CEO_AGENT, UI_AGENT], lead_agent_id: 'ceo' }), { status: 200 });
+      }
+      if (url.endsWith('/api/sessions') && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        sessionPosts.push(body);
+        sessionSeq += 1;
+        const id = `conv-dialog-${sessionSeq}`;
+        const kind = body.kind === 'group' ? 'group' : 'direct';
+        storedSessions = [
+          {
+            id,
+            updated_at: new Date().toISOString(),
+            turn_count: 0,
+            last_instruction: '',
+            kind,
+            agent: kind === 'group' ? '' : String(body.agent || 'ui'),
+          },
+          ...storedSessions,
+        ];
+        return new Response(JSON.stringify({ id }), { status: 200 });
+      }
+      if (url.endsWith('/api/sessions')) {
+        return new Response(JSON.stringify(storedSessions), { status: 200 });
+      }
+      if (url.includes('/api/sessions/')) {
+        return new Response(JSON.stringify({ id: 'conv-dialog-1', turns: [] }), { status: 200 });
+      }
+      if (url.includes('/api/files')) {
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+      if (url.includes('/api/terminal')) {
+        return new Response(JSON.stringify({ sessions: [], scripts: [] }), { status: 200 });
+      }
+      if (url.includes('/api/mcp')) {
+        return new Response(JSON.stringify({ running: false, port: 0, configured_port: 7337, tunnel_running: false, cloudflared_installed: false, require_auth: false, token: '', auto_start: false, agents: [], tools: [], recent_calls: [] }), { status: 200 });
+      }
+      if (url.includes('/api/approvals')) {
+        return new Response(JSON.stringify({ pending: [], always_allowed: [] }), { status: 200 });
+      }
+      if (url.includes('/v1/tasks')) {
+        return new Response(JSON.stringify({ tasks: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('new-chat-agent-menu-btn')).toBeInTheDocument();
+    });
+
+    // Direct chat with UI Designer + custom name
+    fireEvent.click(screen.getByTestId('new-chat-agent-menu-btn'));
+    const appDialog1 = screen.getByTestId('new-chat-agent-menu');
+    fireEvent.change(within(appDialog1).getByTestId('new-chat-name-input'), {
+      target: { value: 'Direct UI Polish' },
+    });
+    const appUiOpt = within(appDialog1)
+      .getAllByTestId('new-chat-agent-option')
+      .find((el) => el.getAttribute('data-agent-id') === 'ui');
+    fireEvent.click(appUiOpt!);
+    fireEvent.click(within(appDialog1).getByTestId('new-chat-create-btn'));
+
+    await waitFor(() => {
+      expect(sessionPosts).toHaveLength(1);
+      expect(screen.getByTestId('workspace-agent-picker')).toHaveTextContent('UI Designer');
+    });
+    expect(sessionPosts[0]).toEqual({
+      kind: 'direct',
+      agent: 'ui',
+      reuse_empty: false,
+      title: 'Direct UI Polish',
+    });
+    expect(screen.getByText('Direct UI Polish')).toBeInTheDocument();
+
+    // Lead selected -> team chat
+    fireEvent.click(screen.getByTestId('new-chat-agent-menu-btn'));
+    const appDialog2 = screen.getByTestId('new-chat-agent-menu');
+    const appCeoOpt = within(appDialog2)
+      .getAllByTestId('new-chat-agent-option')
+      .find((el) => el.getAttribute('data-agent-id') === 'ceo');
+    fireEvent.click(appCeoOpt!);
+    fireEvent.click(within(appDialog2).getByTestId('new-chat-create-btn'));
+
+    await waitFor(() => {
+      expect(sessionPosts).toHaveLength(2);
+      expect(screen.getByTestId('workspace-agent-picker')).toHaveTextContent('CEO Orchestrator + Agent Team');
+    });
+    expect(sessionPosts[1]).toEqual({
+      kind: 'group',
+      agent: 'ceo',
+      reuse_empty: true,
     });
   });
 });

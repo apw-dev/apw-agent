@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { WorkspaceSidebar } from './WorkspaceSidebar';
 import type { AgentProfile, MCPThread, SessionSummary, StatusPayload } from '../lib/api';
 
@@ -66,7 +66,6 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
     render(
       <WorkspaceSidebar
         lang="th"
-        section="workspace"
         status={STATUS}
         projects={[]}
         leadAgent={LEAD_AGENT}
@@ -74,12 +73,10 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
         sessions={[]}
         historySelection={null}
         activeSessionId=""
-        onSelectSection={vi.fn()}
         onSelectSession={vi.fn()}
         onDeleteSession={vi.fn()}
         onNewChat={onNewChat}
         onSwitchWorkspace={vi.fn(async () => {})}
-        onOpenSettings={vi.fn()}
       />
     );
 
@@ -103,6 +100,10 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
     expect(options[2]).toHaveTextContent('Quality Auditor');
 
     fireEvent.click(options[1]);
+    expect(within(options[1]).getByRole('checkbox')).toBeChecked();
+    expect(screen.getByTestId('new-chat-agent-menu')).toBeInTheDocument();
+
+    fireEvent.click(within(menu).getByTestId('new-chat-create-btn'));
     expect(onNewChat).toHaveBeenLastCalledWith('builder');
     expect(screen.queryByTestId('new-chat-agent-menu')).toBeNull();
   });
@@ -146,6 +147,15 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
         call_count: 3,
       },
       {
+        id: 'mcpt-ceo-id-only',
+        agent_id: 'CEO',
+        agent_name: '',
+        title: 'MCP ceo empty name',
+        started_at: new Date(Date.now() - 270_000).toISOString(),
+        last_at: new Date(Date.now() - 270_000).toISOString(),
+        call_count: 2,
+      },
+      {
         id: 'mcpt-id-only',
         agent_id: 'solo-agent',
         agent_name: '',
@@ -159,7 +169,6 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
     render(
       <WorkspaceSidebar
         lang="th"
-        section="workspace"
         status={STATUS}
         projects={[]}
         leadAgent={LEAD_AGENT}
@@ -168,12 +177,10 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
         mcpThreads={mcpThreads}
         historySelection={{ kind: 'session', id: 'sess-direct-known' }}
         activeSessionId="sess-direct-known"
-        onSelectSection={vi.fn()}
         onSelectSession={vi.fn()}
         onDeleteSession={vi.fn()}
         onNewChat={vi.fn()}
         onSwitchWorkspace={vi.fn(async () => {})}
-        onOpenSettings={vi.fn()}
         onSelectMcpThread={vi.fn()}
       />
     );
@@ -190,22 +197,33 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
     const mcpNamedRow = screen
       .getAllByTestId('mcp-thread-item')
       .find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt-named')!;
+    const mcpCeoIdOnlyRow = screen
+      .getAllByTestId('mcp-thread-item')
+      .find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt-ceo-id-only')!;
     const mcpIdOnlyRow = screen
       .getAllByTestId('mcp-thread-item')
       .find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt-id-only')!;
 
-    expect(groupRow).toHaveTextContent('บทสนทนาใหม่');
+    expect(groupRow).toHaveTextContent('แชทใหม่');
     expect(groupRow.querySelector('[data-testid="history-row-who"]')).toHaveTextContent('CEO + ทีม');
 
-    expect(directKnownRow).toHaveTextContent('บทสนทนาใหม่');
+    expect(directKnownRow).toHaveTextContent('แชทใหม่');
     expect(directKnownRow.querySelector('[data-testid="history-row-who"]')).toHaveTextContent('Core Builder');
 
     expect(directFallbackRow.querySelector('[data-testid="history-row-who"]')).toHaveTextContent('unknown-specialist');
-    expect(mcpNamedRow.querySelector('[data-testid="history-row-who"]')).toHaveTextContent('MCP · Core Builder');
-    expect(mcpIdOnlyRow.querySelector('[data-testid="history-row-who"]')).toHaveTextContent('MCP · solo-agent');
+
+    expect(mcpNamedRow.querySelector('[data-testid="history-row-who"]')).toHaveTextContent(/^Core Builder$/);
+    expect(mcpNamedRow.querySelector('[data-testid="mcp-avatar-badge"]')).toBeInTheDocument();
+    expect(mcpNamedRow.querySelector('[data-testid="mcp-row-tag"]')).toHaveTextContent(/^MCP$/);
+
+    expect(mcpCeoIdOnlyRow.querySelector('[data-testid="history-row-who"]')).toHaveTextContent(/^CEO Orchestrator$/);
+    expect(mcpCeoIdOnlyRow.querySelector('[data-testid="mcp-row-tag"]')).toHaveTextContent(/^MCP$/);
+
+    expect(mcpIdOnlyRow.querySelector('[data-testid="history-row-who"]')).toHaveTextContent(/^solo-agent$/);
+    expect(mcpIdOnlyRow.querySelector('[data-testid="mcp-row-tag"]')).toHaveTextContent(/^MCP$/);
 
     // Every history row has history-row-who
-    expect(screen.getAllByTestId('history-row-who')).toHaveLength(5);
+    expect(screen.getAllByTestId('history-row-who')).toHaveLength(6);
 
     // Single selection highlight preserved
     expect(directKnownRow).toHaveAttribute('data-active', 'true');

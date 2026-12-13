@@ -529,7 +529,9 @@ test("New chat after viewing an MCP thread shows no MCP turn content and live MC
 
   const mcpRow = sidebar.locator('[data-testid="mcp-thread-item"][data-mcp-thread-id="mcpt_e2e_newchat"]');
   await expect(mcpRow).toBeVisible();
-  await expect(mcpRow.getByTestId("history-row-who")).toHaveText("MCP · CEO Orchestrator");
+  await expect(mcpRow.getByTestId("history-row-who")).toHaveText("CEO Orchestrator");
+  await expect(mcpRow.getByTestId("mcp-row-tag")).toHaveText("MCP");
+  await expect(mcpRow.getByTestId("mcp-avatar-badge")).toBeVisible();
 
   await mcpRow.click();
   await assertOnlySelectedRow(sidebar, mcpRow);
@@ -756,6 +758,7 @@ test("Agents page chat button and new-chat menu open agent workspace and history
   await expect(options.nth(1)).toHaveAttribute("data-agent-id", "builder");
   await expect(options.nth(1)).toContainText("Core Builder");
   await options.nth(0).click();
+  await agentMenu.getByTestId("new-chat-create-btn").click();
   await expect(agentMenu).toHaveCount(0);
 
   await expect(page.getByTestId("workspace-agent-picker")).toContainText("CEO Orchestrator + Agent Team");
@@ -770,9 +773,133 @@ test("Agents page chat button and new-chat menu open agent workspace and history
   await expect(
     sidebar.locator(`[data-testid="session-item"][data-session-id="${builderSessionId}"]`).getByTestId("history-row-who")
   ).toHaveText("Core Builder");
-  await expect(
-    sidebar.locator('[data-testid="mcp-thread-item"][data-mcp-thread-id="mcpt_e2e_who"]').getByTestId("history-row-who")
-  ).toHaveText("MCP · Core Builder");
+  const whoMcpRow = sidebar.locator('[data-testid="mcp-thread-item"][data-mcp-thread-id="mcpt_e2e_who"]');
+  await expect(whoMcpRow.getByTestId("history-row-who")).toHaveText("Core Builder");
+  await expect(whoMcpRow.getByTestId("mcp-row-tag")).toHaveText("MCP");
+  await expect(whoMcpRow.getByTestId("mcp-avatar-badge")).toBeVisible();
+
+  expect(problems, problems.join("\n")).toEqual([]);
+});
+
+test("Rail navigates to Agents and back to Chats, and new chat dialog creates a direct chat with picked agent", async ({ page }) => {
+  const problems = trackPageProblems(page);
+
+  const designerAgent = {
+    id: "designer",
+    name: "UI Designer",
+    role: "Design & Layout Specialist",
+    tier: "specialist",
+    avatar: "diamond",
+    expression: "happy",
+    color: "#38BDF8",
+  };
+
+  let seq = 0;
+  let sessions: Array<{
+    id: string;
+    updated_at: string;
+    turn_count: number;
+    last_instruction: string;
+    kind: "direct" | "group";
+    agent: string;
+  }> = [];
+
+  await page.route(
+    (url: URL) => url.pathname === "/api/agents",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ agents: [designerAgent], lead_agent_id: "" }),
+      });
+    }
+  );
+
+  await page.route(
+    (url: URL) => url.pathname === "/api/sessions" || url.pathname.startsWith("/api/sessions/"),
+    async (route) => {
+      const req = route.request();
+      const reqUrl = new URL(req.url());
+      const method = req.method().toUpperCase();
+
+      if (reqUrl.pathname === "/api/sessions" && method === "GET") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(sessions),
+        });
+        return;
+      }
+      if (reqUrl.pathname === "/api/sessions" && method === "POST") {
+        const body = (req.postDataJSON() || {}) as {
+          kind?: "direct" | "group";
+          agent?: string;
+        };
+        const kind = body.kind || "direct";
+        const agent = kind === "group" ? "" : body.agent || "ceo";
+        seq += 1;
+        const id = `conv-e2e-dialog-${seq}`;
+        sessions = [
+          {
+            id,
+            updated_at: new Date(Date.now() + seq * 1000).toISOString(),
+            turn_count: 0,
+            last_instruction: "",
+            kind,
+            agent,
+          },
+          ...sessions,
+        ];
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ id }),
+        });
+        return;
+      }
+      const id = decodeURIComponent(reqUrl.pathname.slice("/api/sessions/".length));
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ id, turns: [] }),
+      });
+    }
+  );
+
+  await page.goto("/");
+  await expect(page.getByTestId("app-shell")).toBeVisible();
+
+  const navRail = page.getByTestId("nav-rail");
+  await expect(navRail).toBeVisible();
+
+  // Navigate via rail to Agents and back to Chats
+  await navRail.getByTestId("sidebar-manage-agents-btn").click();
+  await expect(page.getByTestId("agent-manager")).toBeVisible();
+  await navRail.getByTestId("nav-rail-chats-btn").click();
+  await expect(page.getByTestId("composer-input")).toBeVisible();
+
+  // Open new chat dialog, fill name, pick non-lead agent, create, and land in direct chat
+  await page.getByTestId("new-chat-agent-menu-btn").click();
+  const dialog = page.getByTestId("new-chat-agent-menu");
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByTestId("new-chat-name-input").fill("Design Shell Check");
+  const designerOption = dialog.locator('[data-testid="new-chat-agent-option"][data-agent-id="designer"]');
+  await expect(designerOption).toBeVisible();
+  await designerOption.click();
+  await expect(designerOption.getByRole("checkbox")).toBeChecked();
+
+  await dialog.getByTestId("new-chat-create-btn").click();
+  await expect(dialog).toHaveCount(0);
+
+  await expect(page.getByTestId("workspace-agent-picker")).toContainText("UI Designer");
+  await expect(page.locator("main")).toContainText(/Direct Mode|คุยเดี่ยว/);
+
+  const sidebar = page.getByTestId("workspace-sidebar");
+  const activeRow = sidebar.locator('[data-testid="session-item"][data-active="true"]');
+  await assertOnlySelectedRow(sidebar, activeRow);
+  await expect(activeRow.getByTestId("history-row-who")).toHaveText("UI Designer");
+  await expect(activeRow).toContainText("Design Shell Check");
 
   expect(problems, problems.join("\n")).toEqual([]);
 });

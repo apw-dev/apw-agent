@@ -9,18 +9,18 @@
 @layer base {
   html {
     font-family: var(--font-sans);
-    font-size: 17px;
-    line-height: 1.55;
+    font-size: 16px;
+    line-height: 1.6;
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
   }
 
   html[data-ui-scale="sm"] {
-    font-size: 15.5px;
+    font-size: 14.5px;
   }
 
   html[data-ui-scale="lg"] {
-    font-size: 18.5px;
+    font-size: 18px;
   }
 
   .font-mono,

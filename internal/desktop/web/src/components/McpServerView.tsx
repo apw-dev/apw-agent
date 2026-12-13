@@ -961,7 +961,15 @@ export function McpServerView({
                       <div className="flex items-center gap-1.5">
                         <span className={cn('size-1.5 rounded-full', c.success ? 'bg-emerald-400' : 'bg-rose-400')} />
                         <span className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">{c.tool}</span>
-                        <span className="text-[11px] text-zinc-500">via {c.agent_name}</span>
+                        <span className="text-[11px] text-zinc-500">
+                          via{' '}
+                          {c.agent_name ||
+                            (mcp?.agents || []).find(
+                              (a) => a.id.toLowerCase() === (c.agent_id || '').toLowerCase()
+                            )?.name ||
+                            c.agent_id ||
+                            'CEO'}
+                        </span>
                       </div>
                       <span className="text-[11px] tabular-nums text-zinc-500">{c.duration_ms}ms</span>
                     </div>

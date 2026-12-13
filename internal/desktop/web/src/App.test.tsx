@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import type { AgentProfile, MCPCallLog, MCPStatusPayload, MCPThread, SessionSummary } from './lib/api';
 
@@ -377,14 +377,57 @@ describe('App chat clarity integration', () => {
     expect(options[1]).toHaveTextContent('Core Builder');
 
     fireEvent.click(options[1]);
+    fireEvent.click(within(screen.getByTestId('new-chat-agent-menu')).getByTestId('new-chat-create-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('workspace-agent-picker')).toHaveTextContent('Core Builder');
     });
 
-    const whoTexts = screen.getAllByTestId('history-row-who').map((el) => el.textContent);
-    expect(whoTexts).toContain('Core Builder');
-    expect(whoTexts).toContain('CEO + ทีม');
-    expect(whoTexts).toContain('MCP · Core Builder');
+    const sessionWhoTexts = screen
+      .getAllByTestId('session-item')
+      .map((el) => el.querySelector('[data-testid="history-row-who"]')?.textContent);
+    expect(sessionWhoTexts).toContain('Core Builder');
+    expect(sessionWhoTexts).toContain('CEO + ทีม');
+
+    const mcpRow = screen.getByTestId('mcp-thread-item');
+    expect(within(mcpRow).getByTestId('history-row-who')).toHaveTextContent(/^Core Builder$/);
+    expect(within(mcpRow).getByTestId('mcp-row-tag')).toHaveTextContent(/^MCP$/);
+    expect(within(mcpRow).getByTestId('mcp-avatar-badge')).toBeInTheDocument();
+  });
+
+  it('(f) resolves MCP thread with raw ceo id and empty agent_name to lead display name in sidebar row and chat header', async () => {
+    const customLead: AgentProfile = {
+      id: 'chief',
+      name: 'Chief Planner',
+      role: 'Lead Architect',
+      tier: 'ceo',
+      is_lead: true,
+    };
+    const mcpThread: MCPThread = {
+      id: 'mcpt_ceo_raw',
+      agent_id: 'ceo',
+      agent_name: '',
+      title: 'Inspect repository architecture',
+      started_at: '2026-12-13T07:00:00Z',
+      last_at: '2026-12-13T07:05:00Z',
+      call_count: 1,
+    };
+
+    setupAppFetchMock({
+      agents: [customLead, BUILDER_AGENT],
+      mcpThreads: [mcpThread],
+    });
+
+    render(<App />);
+    const mcpRow = await screen.findByTestId('mcp-thread-item');
+    expect(within(mcpRow).getByTestId('history-row-who')).toHaveTextContent(/^Chief Planner$/);
+    expect(within(mcpRow).getByTestId('history-row-who')).not.toHaveTextContent(/\bceo\b|MCP\s*·/);
+    expect(within(mcpRow).getByTestId('mcp-row-tag')).toHaveTextContent(/^MCP$/);
+    expect(within(mcpRow).getByTestId('mcp-avatar-badge')).toBeInTheDocument();
+
+    fireEvent.click(mcpRow);
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-agent-picker')).toHaveTextContent('Chief Planner');
+    });
   });
 });

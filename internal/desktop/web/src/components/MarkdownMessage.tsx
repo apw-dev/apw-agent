@@ -16,14 +16,14 @@ export function InlineCode({
       <button
         type="button"
         onClick={onClick}
-        className="mx-0.5 max-w-full break-all rounded-md border border-sky-200/80 bg-sky-50/70 px-1.5 py-0.5 text-left font-mono text-[12px] text-sky-700 hover:bg-sky-100/80 dark:border-sky-500/25 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20"
+        className="mx-0.5 max-w-full break-all rounded-md border border-sky-200/80 bg-sky-50/70 px-1.5 py-0.5 text-left font-mono text-[0.84375rem] text-sky-700 hover:bg-sky-100/80 dark:border-sky-500/25 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20"
       >
         {children}
       </button>
     );
   }
   return (
-    <code className="mx-0.5 break-all rounded-md border border-zinc-200/80 bg-zinc-100 px-1.5 py-0.5 font-mono text-[12px] text-zinc-900 dark:border-white/[0.08] dark:bg-[#1a1a21] dark:text-sky-300">
+    <code className="mx-0.5 break-all rounded-md border border-zinc-200/80 bg-zinc-100 px-1.5 py-0.5 font-mono text-[0.84375rem] text-zinc-900 dark:border-white/[0.08] dark:bg-[#1a1a21] dark:text-sky-300">
       {children}
     </code>
   );
@@ -61,7 +61,7 @@ function MdCodeBlock({ code, language = 'text' }: { code: string; language?: str
           )}
         </button>
       </div>
-      <pre className="overflow-x-auto px-3.5 py-3 font-mono text-[12px] leading-relaxed text-zinc-200">
+      <pre className="overflow-x-auto px-4 py-3.5 font-mono text-[0.84375rem] leading-[1.6] text-zinc-200">
         <code>{code}</code>
       </pre>
     </div>
@@ -82,9 +82,9 @@ function Callout({
   }[variant];
   const Icon = styles.icon;
   return (
-    <div className={cn('rounded-xl border px-3.5 py-2.5 text-[13px] leading-relaxed', styles.wrap)}>
+    <div className={cn('rounded-xl border px-4 py-3 text-[0.9375rem] leading-[1.6]', styles.wrap)}>
       <div className="mb-1 flex items-center gap-1.5 font-semibold">
-        <Icon className={cn('size-3.5 shrink-0', styles.iconColor)} strokeWidth={2} />
+        <Icon className={cn('size-4 shrink-0', styles.iconColor)} strokeWidth={2} />
         <span>{styles.title}</span>
       </div>
       <div className="text-zinc-700 dark:text-zinc-300">{children}</div>
@@ -358,17 +358,17 @@ export function MarkdownContent({
   const blocks = React.useMemo(() => parseMarkdownBlocks(content || ''), [content]);
 
   return (
-    <div className={cn('space-y-3 text-[13px] leading-[1.7] text-zinc-900 dark:text-zinc-100', className)}>
+    <div className={cn('space-y-3.5 text-[0.96875rem] leading-[1.6] text-zinc-900 dark:text-zinc-100', className)}>
       {blocks.map((block, idx) => {
         switch (block.type) {
           case 'heading':
             if (block.level === 1) {
-              return <h3 key={idx} className="text-[16px] font-semibold text-zinc-950 dark:text-white">{renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}</h3>;
+              return <h3 key={idx} className="text-[1.1875rem] font-semibold text-zinc-950 dark:text-white">{renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}</h3>;
             }
             if (block.level === 2) {
-              return <h4 key={idx} className="text-[14px] font-semibold text-zinc-900 dark:text-zinc-100">{renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}</h4>;
+              return <h4 key={idx} className="text-[1.0625rem] font-semibold text-zinc-900 dark:text-zinc-100">{renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}</h4>;
             }
-            return <h5 key={idx} className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-200">{renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}</h5>;
+            return <h5 key={idx} className="text-[0.96875rem] font-semibold text-zinc-800 dark:text-zinc-200">{renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}</h5>;
           case 'code':
             return <MdCodeBlock key={idx} language={block.language} code={block.code} />;
           case 'blockquote':
@@ -380,18 +380,18 @@ export function MarkdownContent({
               );
             }
             return (
-              <blockquote key={idx} className="border-l-2 border-zinc-300 pl-3.5 text-[13px] italic text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
+              <blockquote key={idx} className="border-l-2 border-zinc-300 pl-4 text-[0.96875rem] italic leading-[1.6] text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
                 {block.lines.map((l, lIdx) => <p key={lIdx}>{renderInlineMarkdown(l, agents, onOpenFile, onSelectAgent)}</p>)}
               </blockquote>
             );
           case 'ul':
             return (
-              <ul key={idx} className="list-disc space-y-1.5 pl-5 text-[13px] leading-[1.7] text-zinc-800 dark:text-zinc-200">
+              <ul key={idx} className="list-disc space-y-2 pl-5 text-[0.96875rem] leading-[1.6] text-zinc-800 dark:text-zinc-200">
                 {block.items.map((item, iIdx) => (
                   <li key={iIdx} className="space-y-1">
                     <span>{renderInlineMarkdown(item.text, agents, onOpenFile, onSelectAgent)}</span>
                     {item.subItems.length > 0 && (
-                      <ul className="list-disc space-y-1 pl-4 text-[13px] text-zinc-600 dark:text-zinc-300">
+                      <ul className="list-disc space-y-1 pl-4 text-[0.9375rem] text-zinc-600 dark:text-zinc-300">
                         {item.subItems.map((sub, sIdx) => <li key={sIdx}>{renderInlineMarkdown(sub, agents, onOpenFile, onSelectAgent)}</li>)}
                       </ul>
                     )}
@@ -401,12 +401,12 @@ export function MarkdownContent({
             );
           case 'ol':
             return (
-              <ol key={idx} className="list-decimal space-y-2 pl-5 text-[13px] leading-[1.7] text-zinc-800 dark:text-zinc-200">
+              <ol key={idx} className="list-decimal space-y-2 pl-5 text-[0.96875rem] leading-[1.6] text-zinc-800 dark:text-zinc-200">
                 {block.items.map((item, iIdx) => (
                   <li key={iIdx} className="space-y-1 pl-1">
                     <span>{renderInlineMarkdown(item.text, agents, onOpenFile, onSelectAgent)}</span>
                     {item.subItems.length > 0 && (
-                      <ul className="list-disc space-y-1 pl-4 text-[13px] text-zinc-600 dark:text-zinc-300">
+                      <ul className="list-disc space-y-1 pl-4 text-[0.9375rem] text-zinc-600 dark:text-zinc-300">
                         {item.subItems.map((sub, sIdx) => <li key={sIdx}>{renderInlineMarkdown(sub, agents, onOpenFile, onSelectAgent)}</li>)}
                       </ul>
                     )}
@@ -416,18 +416,18 @@ export function MarkdownContent({
             );
           case 'table':
             return (
-              <div key={idx} className="overflow-hidden rounded-xl border border-zinc-200 dark:border-white/[0.08]">
+              <div key={idx} className="overflow-hidden rounded-xl border border-zinc-200/80 dark:border-white/[0.08]">
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-[12px] tabular-nums">
-                    <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-white/[0.06] dark:bg-[#16161b] dark:text-zinc-200">
+                  <table className="w-full text-left text-[0.875rem] tabular-nums">
+                    <thead className="border-b border-zinc-200/80 bg-zinc-50 text-zinc-700 dark:border-white/[0.06] dark:bg-[#16161b] dark:text-zinc-200">
                       <tr>
-                        {block.headers.map((h, hIdx) => <th key={hIdx} className="px-3 py-2 font-semibold whitespace-nowrap">{renderInlineMarkdown(h, agents, onOpenFile, onSelectAgent)}</th>)}
+                        {block.headers.map((h, hIdx) => <th key={hIdx} className="px-3.5 py-2.5 font-semibold whitespace-nowrap">{renderInlineMarkdown(h, agents, onOpenFile, onSelectAgent)}</th>)}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-zinc-200/80 bg-white dark:divide-white/[0.05] dark:bg-[#111114]">
+                    <tbody className="divide-y divide-zinc-200/70 bg-white dark:divide-white/[0.05] dark:bg-[#111114]">
                       {block.rows.map((row, rIdx) => (
                         <tr key={rIdx}>
-                          {row.map((cell, cIdx) => <td key={cIdx} className="px-3 py-2 text-zinc-700 dark:text-zinc-200">{renderInlineMarkdown(cell, agents, onOpenFile, onSelectAgent)}</td>)}
+                          {row.map((cell, cIdx) => <td key={cIdx} className="px-3.5 py-2.5 text-zinc-700 dark:text-zinc-200">{renderInlineMarkdown(cell, agents, onOpenFile, onSelectAgent)}</td>)}
                         </tr>
                       ))}
                     </tbody>
@@ -436,10 +436,10 @@ export function MarkdownContent({
               </div>
             );
           case 'hr':
-            return <hr key={idx} className="border-zinc-200 dark:border-white/[0.08]" />;
+            return <hr key={idx} className="border-zinc-200/80 dark:border-white/[0.08]" />;
           default:
             return (
-              <p key={idx} className="whitespace-pre-wrap text-[13px] leading-[1.7] text-zinc-900 dark:text-zinc-100">
+              <p key={idx} className="whitespace-pre-wrap text-[0.96875rem] leading-[1.6] text-zinc-900 dark:text-zinc-100">
                 {renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}
               </p>
             );

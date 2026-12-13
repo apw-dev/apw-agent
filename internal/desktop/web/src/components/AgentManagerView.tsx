@@ -393,10 +393,10 @@ export function AgentManagerView({
               <Users className="size-5" />
             </div>
             <div>
-              <h1 className="text-[16px] font-semibold text-zinc-950 dark:text-white">
+              <h1 className="text-[1.1875rem] font-semibold text-zinc-950 dark:text-white">
                 {tr('Agent Manager', 'จัดการ Agent และแม่แบบ')}
               </h1>
-              <p className="text-[12px] text-zinc-500 dark:text-zinc-400">
+              <p className="text-[0.875rem] text-zinc-500 dark:text-zinc-400">
                 {tr(
                   'Add, edit, duplicate, delete agents, choose your CEO, or manage reusable templates.',
                   'เพิ่ม แก้ไข ทำสำเนา ลบ Agent เลือกหัวหน้าทีม CEO และจัดการแม่แบบของทีมได้จากหน้าเดียว'
@@ -425,7 +425,7 @@ export function AgentManagerView({
             aria-pressed={tab === 'agents'}
             onClick={() => setTab('agents')}
             className={cn(
-              'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors',
+              'inline-flex items-center gap-2 rounded-md px-3.5 py-1.5 text-[0.875rem] font-medium transition-colors',
               tab === 'agents'
                 ? 'bg-zinc-800 text-white'
                 : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
@@ -440,7 +440,7 @@ export function AgentManagerView({
             aria-pressed={tab === 'templates'}
             onClick={() => setTab('templates')}
             className={cn(
-              'inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors',
+              'inline-flex items-center gap-2 rounded-md px-3.5 py-1.5 text-[0.875rem] font-medium transition-colors',
               tab === 'templates'
                 ? 'bg-zinc-800 text-white'
                 : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
@@ -487,23 +487,23 @@ export function AgentManagerView({
                 />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[14px] font-semibold text-zinc-900 dark:text-white">
+                    <span className="text-[0.9375rem] font-semibold text-zinc-900 dark:text-white">
                       CEO Orchestrator
                     </span>
                     {!effectiveLeadAgent && (
                       <span
                         data-testid="agent-manager-builtin-ceo-badge"
-                        className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-300"
+                        className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[0.75rem] font-medium text-sky-600 dark:text-sky-300"
                       >
                         <Crown className="size-3" />
                         <span>CEO</span>
                       </span>
                     )}
-                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-500 dark:bg-zinc-800/60 dark:text-zinc-400">
+                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[0.75rem] font-medium text-zinc-500 dark:bg-zinc-800/60 dark:text-zinc-400">
                       {tr('Built-in', 'ค่าเริ่มต้นของระบบ')}
                     </span>
                   </div>
-                  <p className="mt-0.5 truncate text-[12px] text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-0.5 truncate text-[0.875rem] text-zinc-500 dark:text-zinc-400">
                     {tr('Lead Coordinator, Auto-Hirer & Verifier (read-only)', 'หัวหน้าทีมประสานงาน จ้างเพิ่มอัตโนมัติ และตรวจงาน (อ่านอย่างเดียว)')}
                   </p>
                 </div>
@@ -567,13 +567,13 @@ export function AgentManagerView({
                       <AgentAvatar avatar={profileToAvatarConfig(ag)} size="sm" />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-[14px] font-semibold text-zinc-900 dark:text-white">
+                          <span className="truncate text-[0.9375rem] font-semibold text-zinc-900 dark:text-white">
                             {ag.name}
                           </span>
                           {isLead && (
                             <span
                               data-testid="agent-manager-lead-crown"
-                              className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-300"
+                              className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[0.75rem] font-medium text-sky-600 dark:text-sky-300"
                             >
                               <Crown className="size-3" />
                               <span>CEO</span>
@@ -581,15 +581,15 @@ export function AgentManagerView({
                           )}
                           <span
                             data-testid="agent-manager-tier-badge"
-                            className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400"
+                            className="rounded-full bg-zinc-100 px-2 py-0.5 text-[0.75rem] font-medium text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400"
                           >
                             {tierLabel(normTier)}
                           </span>
-                          <span className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                          <span className="truncate text-[0.75rem] text-zinc-500 dark:text-zinc-400">
                             {providerLabel(ag.provider)}
                           </span>
                         </div>
-                        <p className="mt-0.5 truncate text-[12px] text-zinc-500 dark:text-zinc-400">
+                        <p className="mt-0.5 truncate text-[0.875rem] text-zinc-500 dark:text-zinc-400">
                           {ag.role || tr('No specialty set', 'ยังไม่ระบุความเชี่ยวชาญ')}
                         </p>
                       </div>

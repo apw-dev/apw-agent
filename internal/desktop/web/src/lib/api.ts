@@ -117,6 +117,7 @@ export interface AgentTemplatesPayload {
 
 export interface SessionSummary {
   id: string;
+  title?: string;
   updated_at: string;
   turn_count: number;
   first_instruction?: string;

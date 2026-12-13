@@ -45,6 +45,7 @@ import {
   type TurnView,
 } from '../lib/api';
 import { deriveAgentActivity, formatAgentActivityLabel, RUNNING_TASK_STATUSES, type AgentActivity } from '../lib/agentActivity';
+import { resolveAgentProfileById } from '../lib/agentIdentity';
 import type { HistorySelection, LangMode, RunMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 import { MarkdownContent } from './MarkdownMessage';
@@ -268,6 +269,7 @@ export function AgentWorkspaceView({
   const prevActiveSessionIdRef = React.useRef(activeSession?.id || '');
   const endRef = React.useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const pinnedToBottomRef = React.useRef(true);
   const justSentRef = React.useRef(false);
   const [showScrollToBottom, setShowScrollToBottom] = React.useState(false);
@@ -547,10 +549,30 @@ export function AgentWorkspaceView({
     return map;
   }, [allTeam, effectiveJobs, effectiveSessions, leadAgent.id]);
 
-  const isLeadActive = activeAgent.id === leadAgent.id || Boolean(activeAgent.is_lead);
+  const resolvedActiveAgent = React.useMemo(
+    () =>
+      resolveAgentProfileById({
+        agentId: activeAgent.id,
+        explicitName: activeAgent.name,
+        agents: allTeam,
+        leadAgent,
+      }),
+    [activeAgent.id, activeAgent.name, allTeam, leadAgent]
+  );
+  const isLeadActive = resolvedActiveAgent.isLead || Boolean(activeAgent.is_lead);
   const showTeamHeader = isTeamMode && isLeadActive;
-  const headerAgent = showTeamHeader ? leadAgent : activeAgent;
-  const selectedPickerId = showTeamHeader ? leadAgent.id : activeAgent.id;
+  const headerAgent: AgentProfile = showTeamHeader
+    ? leadAgent
+    : {
+        ...resolvedActiveAgent.profile,
+        ...activeAgent,
+        id: resolvedActiveAgent.profile.id || activeAgent.id,
+        name: resolvedActiveAgent.displayName || activeAgent.name || activeAgent.id,
+        avatar: activeAgent.avatar || resolvedActiveAgent.profile.avatar,
+        expression: activeAgent.expression || resolvedActiveAgent.profile.expression,
+        color: activeAgent.color || resolvedActiveAgent.profile.color,
+      };
+  const selectedPickerId = showTeamHeader ? leadAgent.id : headerAgent.id;
   const headerActivity = React.useMemo(
     () => teamActivities.get(headerAgent.id) ?? deriveAgentActivity(headerAgent.id, effectiveJobs, effectiveSessions, leadAgent.id),
     [teamActivities, headerAgent.id, effectiveJobs, effectiveSessions, leadAgent.id]
@@ -636,10 +658,16 @@ export function AgentWorkspaceView({
     if (liveMcpCall.thread_id) {
       const byId = effectiveMcpThreads.find((t) => t.id === liveMcpCall.thread_id);
       if (byId) return byId;
+      const resolvedCallAgent = resolveAgentProfileById({
+        agentId: liveMcpCall.agent_id || leadAgent.id,
+        explicitName: liveMcpCall.agent_name,
+        agents: allTeam,
+        leadAgent,
+      });
       return {
         id: liveMcpCall.thread_id,
         agent_id: liveMcpCall.agent_id || leadAgent.id,
-        agent_name: liveMcpCall.agent_name || liveMcpCall.agent_id || leadAgent.name,
+        agent_name: resolvedCallAgent.displayName,
         title: liveMcpCall.prompt_text || liveMcpCall.summary || (lang === 'th' ? 'แชท MCP' : 'MCP chat'),
         started_at: liveMcpCall.timestamp || '',
         last_at: liveMcpCall.timestamp || '',
@@ -666,16 +694,22 @@ export function AgentWorkspaceView({
       if (byAgent) return byAgent;
     }
     if (effectiveMcpThreads[0]) return effectiveMcpThreads[0];
+    const resolvedFallbackAgent = resolveAgentProfileById({
+      agentId: callAgentId || leadAgent.id,
+      explicitName: liveMcpCall.agent_name,
+      agents: allTeam,
+      leadAgent,
+    });
     return {
       id: '',
       agent_id: callAgentId || leadAgent.id,
-      agent_name: liveMcpCall.agent_name || callAgentId || leadAgent.name,
+      agent_name: resolvedFallbackAgent.displayName,
       title: liveMcpCall.prompt_text || liveMcpCall.summary || (lang === 'th' ? 'แชท MCP' : 'MCP chat'),
       started_at: liveMcpCall.timestamp || '',
       last_at: liveMcpCall.timestamp || '',
       call_count: 1,
     };
-  }, [liveMcpCall, effectiveMcpThreads, mcpCurrentThreads, leadAgent.id, leadAgent.name, lang]);
+  }, [liveMcpCall, effectiveMcpThreads, mcpCurrentThreads, allTeam, leadAgent, lang]);
 
   const latestMcp = filteredMcpCalls[filteredMcpCalls.length - 1];
   const latestStreamLen = events.length > 0 ? (events[events.length - 1]?.message?.length || 0) : 0;
@@ -768,15 +802,35 @@ export function AgentWorkspaceView({
     }
   };
 
-  const findAgentMeta = (agentId?: string, actorName?: string): AgentProfile => {
-    if (agentId) {
-      const m = allTeam.find((a) => a.id === agentId);
-      if (m) return m;
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files?.length) return;
+    const names = Array.from(files)
+      .map((f) => f.name)
+      .filter(Boolean);
+    if (names.length > 0) {
+      setAttachedFiles((prev) => Array.from(new Set([...prev, ...names])));
     }
-    if (actorName) {
-      const lower = actorName.toLowerCase();
-      const m = allTeam.find((a) => a.name.toLowerCase() === lower);
-      if (m) return m;
+    e.target.value = '';
+  };
+
+  const findAgentMeta = (agentId?: string, actorName?: string): AgentProfile => {
+    const usableExplicit = actorName && actorName !== 'Agent' ? actorName : '';
+    if (!agentId && !usableExplicit) {
+      return leadAgent;
+    }
+    const resolved = resolveAgentProfileById({
+      agentId,
+      explicitName: usableExplicit,
+      agents: allTeam,
+      leadAgent,
+    });
+    if (resolved.profile.id && resolved.displayName) {
+      return {
+        ...resolved.profile,
+        id: resolved.profile.id,
+        name: resolved.displayName,
+      };
     }
     return leadAgent;
   };
@@ -873,13 +927,13 @@ export function AgentWorkspaceView({
               data-testid="task-trace-toggle"
               aria-expanded={traceExpanded}
               onClick={() => setTraceExpanded((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[12px] transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+              className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[0.875rem] transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
             >
               <div className="flex items-center gap-2 min-w-0">
                 {isRunning ? (
-                  <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" />
+                  <Loader2 className="size-4 shrink-0 animate-spin text-sky-400" />
                 ) : (
-                  <CheckCircle2 className={cn('size-3.5 shrink-0', job.status === 'failed' ? 'text-rose-400' : 'text-emerald-500 dark:text-emerald-400')} />
+                  <CheckCircle2 className={cn('size-4 shrink-0', job.status === 'failed' ? 'text-rose-400' : 'text-emerald-500 dark:text-emerald-400')} />
                 )}
                 <span
                   title={liveInsights.focus ? undefined : job.status}
@@ -888,18 +942,18 @@ export function AgentWorkspaceView({
                   {liveInsights.focus || `${leadAgent.name} · ${friendlyTaskStatus(job.status, lang)}`}
                 </span>
               </div>
-              <span className="flex items-center gap-1 shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+              <span className="flex items-center gap-1 shrink-0 text-[0.75rem] tabular-nums text-zinc-400 dark:text-zinc-500">
                 <span>{events.length} events</span>
                 {traceExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
               </span>
             </button>
 
             {traceExpanded && (
-              <div className="mt-1.5 ml-2 border-l border-zinc-200 pl-3.5 space-y-2.5 dark:border-zinc-800">
+              <div className="mt-1.5 ml-2.5 border-l border-zinc-200/80 pl-3.5 space-y-2.5 dark:border-zinc-800/80">
                 {liveInsights.checklist.length > 0 && (
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     {liveInsights.checklist.map((step) => (
-                      <div key={step.id} className="flex items-center gap-2 text-[12px]">
+                      <div key={step.id} className="flex items-center gap-2 text-[0.875rem]">
                         <span
                           className={cn(
                             'size-2 rounded-full shrink-0',
@@ -1048,7 +1102,7 @@ export function AgentWorkspaceView({
         )}
 
         {job.error && (
-          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-400">
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-[0.875rem] text-rose-400">
             {job.error}
           </div>
         )}
@@ -1069,7 +1123,7 @@ export function AgentWorkspaceView({
           <div
             data-testid="apply-error-banner"
             role="alert"
-            className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-400"
+            className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-[0.875rem] text-rose-400"
           >
             <span>{applyError}</span>
             {onClearApplyError && (
@@ -1085,8 +1139,8 @@ export function AgentWorkspaceView({
           </div>
         )}
         {hasModified && job && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zinc-50 px-3 py-2 dark:bg-zinc-900/50">
-            <div className="text-[12px] tabular-nums text-zinc-600 dark:text-zinc-300">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200/70 bg-zinc-50/70 px-4 py-3 dark:border-zinc-800/70 dark:bg-zinc-900/45">
+            <div className="text-[0.875rem] tabular-nums text-zinc-600 dark:text-zinc-300">
               <strong className="font-semibold text-zinc-900 dark:text-zinc-100">{job.report!.modified_files!.length}</strong>{' '}
               {tr('file(s) modified in worktree', 'ไฟล์ที่แก้ใน worktree')}
             </div>
@@ -1118,11 +1172,11 @@ export function AgentWorkspaceView({
         )}
 
         {(runCommands.length > 0 || runningSessions.length > 0) && (
-          <div className="rounded-lg bg-zinc-50 px-3 py-2 space-y-2 dark:bg-zinc-900/50">
+          <div className="rounded-2xl border border-zinc-200/70 bg-zinc-50/70 px-4 py-3 space-y-2.5 dark:border-zinc-800/70 dark:bg-zinc-900/45">
             {runningSessions.map((sess) => {
               const primaryUrl = sess.urls?.[0] || (sess.port ? `http://localhost:${sess.port}` : '');
               return (
-                <div key={sess.id} className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <div key={sess.id} className="flex flex-wrap items-center justify-between gap-2 text-[0.875rem]">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="size-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                     <Terminal className="size-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
@@ -1180,10 +1234,10 @@ export function AgentWorkspaceView({
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
     >
-      {/* Top Bar (~48px) */}
+      {/* Chat Header */}
       <header
         data-testid="workspace-header"
-        className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-zinc-200/80 px-4 dark:border-zinc-800/80"
+        className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-zinc-200/70 px-5 dark:border-zinc-800/70"
       >
         <div ref={agentPickerRef} onKeyDown={handleAgentPickerKeyDown} className="relative min-w-0">
           <button
@@ -1194,7 +1248,7 @@ export function AgentWorkspaceView({
             aria-expanded={agentPickerOpen}
             title={tr('Switch agent', 'สลับ Agent')}
             onClick={() => setAgentPickerOpen((v) => !v)}
-            className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/70"
+            className="flex min-w-0 items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-zinc-100/80 dark:hover:bg-zinc-800/60"
           >
             <AgentAvatar
               avatar={profileToAvatarConfig(headerAgent)}
@@ -1202,22 +1256,22 @@ export function AgentWorkspaceView({
               activity={headerActivity}
               activityLabel={activityLabels[headerActivity]}
             />
-            <span className="truncate text-[14px] font-semibold text-zinc-900 dark:text-white">
+            <span className="truncate text-[1.09375rem] font-semibold text-zinc-900 dark:text-white">
               {showTeamHeader ? `${leadAgent.name} + Agent Team` : headerAgent.name}
             </span>
             {(showTeamHeader || headerAgent.is_lead || headerAgent.id === leadAgent.id) && (
               <Crown
                 aria-label="CEO"
-                className="size-3.5 shrink-0 text-zinc-400 dark:text-zinc-500"
+                className="size-4 shrink-0 text-zinc-400 dark:text-zinc-500"
               />
             )}
-            <ChevronDown className="size-3.5 shrink-0 text-zinc-400" />
+            <ChevronDown className="size-4 shrink-0 text-zinc-400" />
           </button>
 
           {agentPickerOpen && (
             <div
               data-testid="workspace-agent-picker-menu"
-              className="absolute left-0 top-full z-30 mt-1.5 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-[#141419]"
+              className="absolute left-0 top-full z-30 mt-1.5 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-zinc-200/80 bg-white p-1.5 shadow-md dark:border-zinc-800/80 dark:bg-[#141419]"
             >
               <div
                 ref={agentPickerListboxRef}
@@ -1245,13 +1299,13 @@ export function AgentWorkspaceView({
                           setAgentPickerOpen(false);
                         }}
                         className={cn(
-                          'flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors',
+                          'flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
                           isSelected
                             ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
                             : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70'
                         )}
                       >
-                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
                           <AgentAvatar
                             avatar={profileToAvatarConfig(ag)}
                             size="xs"
@@ -1260,23 +1314,23 @@ export function AgentWorkspaceView({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="truncate text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
+                              <span className="truncate text-[0.875rem] font-medium text-zinc-900 dark:text-zinc-100">
                                 {ag.name}
                               </span>
                               {isLead && (
                                 <Crown
                                   data-testid="workspace-agent-lead-crown"
                                   aria-label="CEO"
-                                  className="size-3 shrink-0 text-zinc-400 dark:text-zinc-500"
+                                  className="size-3.5 shrink-0 text-zinc-400 dark:text-zinc-500"
                                 />
                               )}
                               {isEphemeral && (
-                                <span className="shrink-0 rounded bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                                <span className="shrink-0 rounded bg-zinc-200/80 px-1.5 py-0.5 text-[0.6875rem] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
                                   {tr('Temporary', 'ชั่วคราว')}
                                 </span>
                               )}
                             </div>
-                            <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                            <p className="truncate text-[0.75rem] text-zinc-500 dark:text-zinc-400">
                               {ag.role || ag.provider || (isLead ? 'CEO Orchestrator' : 'Specialist')}
                             </p>
                           </div>
@@ -1292,7 +1346,7 @@ export function AgentWorkspaceView({
                             e.stopPropagation();
                             void onSaveEphemeralAgent(ag);
                           }}
-                          className="shrink-0 rounded-md bg-sky-500/15 px-2 py-1 text-[11px] font-medium text-sky-600 hover:bg-sky-500/25 dark:text-sky-400"
+                          className="shrink-0 rounded-md bg-sky-500/15 px-2 py-1 text-[0.75rem] font-medium text-sky-600 hover:bg-sky-500/25 dark:text-sky-400"
                         >
                           {tr('Save', 'บันทึก')}
                         </button>
@@ -1302,7 +1356,7 @@ export function AgentWorkspaceView({
                 })}
               </div>
 
-              <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+              <div className="my-1 border-t border-zinc-200/70 dark:border-zinc-800/70" />
 
               <div className="space-y-0.5">
                 <button
@@ -1312,9 +1366,9 @@ export function AgentWorkspaceView({
                     setAgentPickerOpen(false);
                     onOpenSection('agents');
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.875rem] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
                 >
-                  <Settings2 className="size-3.5 shrink-0 text-zinc-400" />
+                  <Settings2 className="size-4 shrink-0 text-zinc-400" />
                   <span>{tr('Manage Agents…', 'จัดการ Agent…')}</span>
                 </button>
                 <button
@@ -1324,9 +1378,9 @@ export function AgentWorkspaceView({
                     setAgentPickerOpen(false);
                     onOpenSection('new-agent');
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.875rem] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
                 >
-                  <UserPlus className="size-3.5 shrink-0" />
+                  <UserPlus className="size-4 shrink-0" />
                   <span>{tr('+ New Agent', '+ สร้าง Agent')}</span>
                 </button>
               </div>
@@ -1342,21 +1396,21 @@ export function AgentWorkspaceView({
             aria-expanded={moreMenuOpen}
             aria-label={tr('Workspace options', 'ตัวเลือกพื้นที่ทำงาน')}
             onClick={() => setMoreMenuOpen((v) => !v)}
-            className="grid size-8 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="grid size-9 place-items-center rounded-xl text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
           >
-            <MoreHorizontal className="size-4" />
+            <MoreHorizontal className="size-4.5" />
           </button>
 
           {moreMenuOpen && (
             <div
               data-testid="workspace-more-popover"
               role="menu"
-              className="absolute right-0 top-full z-30 mt-1.5 w-60 overflow-hidden rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-[#141419]"
+              className="absolute right-0 top-full z-30 mt-1.5 w-64 overflow-hidden rounded-xl border border-zinc-200/80 bg-white p-1.5 shadow-md dark:border-zinc-800/80 dark:bg-[#141419]"
             >
               <div className="px-2 py-1.5">
                 <label
                   htmlFor="workspace-run-mode-select"
-                  className="mb-1 block text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                  className="mb-1 block text-[0.75rem] font-medium text-zinc-500 dark:text-zinc-400"
                 >
                   {tr('Run mode', 'โหมดการทำงาน')}
                 </label>
@@ -1365,7 +1419,7 @@ export function AgentWorkspaceView({
                   data-testid="run-mode-select"
                   value={runMode}
                   onChange={(e) => onChangeRunMode(e.target.value as RunMode)}
-                  className="h-7 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-[12px] font-medium text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+                  className="h-8 w-full rounded-lg border border-zinc-200/80 bg-zinc-50 px-2.5 text-[0.8125rem] font-medium text-zinc-800 dark:border-zinc-800/80 dark:bg-zinc-900 dark:text-zinc-200"
                 >
                   <option value="execute">{tr('Execute · Auto-Verify', 'Execute · แก้ + Verify จนผ่าน')}</option>
                   <option value="preview">{tr('Preview · Worktree Diff', 'Preview · ดู Diff ก่อน')}</option>
@@ -1374,7 +1428,7 @@ export function AgentWorkspaceView({
                 </select>
               </div>
 
-              <div className="my-1 border-t border-zinc-200/80 dark:border-zinc-800" />
+              <div className="my-1 border-t border-zinc-200/70 dark:border-zinc-800/70" />
 
               <button
                 type="button"
@@ -1383,9 +1437,9 @@ export function AgentWorkspaceView({
                   setMoreMenuOpen(false);
                   onOpenSection('visual');
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.875rem] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
               >
-                <Sparkles className="size-3.5 text-zinc-400" />
+                <Sparkles className="size-4 text-zinc-400" />
                 <span>{tr('Visual Pod', '3D Pod')}</span>
               </button>
 
@@ -1396,20 +1450,20 @@ export function AgentWorkspaceView({
                   setMoreMenuOpen(false);
                   onOpenSection('graph');
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.875rem] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
               >
-                <GitBranch className="size-3.5 text-zinc-400" />
+                <GitBranch className="size-4 text-zinc-400" />
                 <span>{tr('Graph', 'กราฟ')}</span>
               </button>
 
-              <div className="my-1 border-t border-zinc-200/80 dark:border-zinc-800" />
+              <div className="my-1 border-t border-zinc-200/70 dark:border-zinc-800/70" />
 
               {status?.trusted ? (
                 <div
                   data-testid="workspace-trusted-status"
-                  className="flex items-center gap-2 px-2 py-1.5 text-[12px] text-zinc-600 dark:text-zinc-300"
+                  className="flex items-center gap-2 px-2.5 py-2 text-[0.875rem] text-zinc-600 dark:text-zinc-300"
                 >
-                  <ShieldCheck className="size-3.5 shrink-0 text-emerald-500" />
+                  <ShieldCheck className="size-4 shrink-0 text-emerald-500" />
                   <span>Trusted</span>
                 </div>
               ) : (
@@ -1420,9 +1474,9 @@ export function AgentWorkspaceView({
                     setMoreMenuOpen(false);
                     void onTrustWorkspace();
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] font-medium text-amber-600 hover:bg-amber-500/10 dark:text-amber-400"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.875rem] font-medium text-amber-600 hover:bg-amber-500/10 dark:text-amber-400"
                 >
-                  <ShieldAlert className="size-3.5 shrink-0" />
+                  <ShieldAlert className="size-4 shrink-0" />
                   <span>{tr('Not trusted · Trust Repo', 'ยังไม่เชื่อถือ · เชื่อถือ Repo')}</span>
                 </button>
               )}
@@ -1435,17 +1489,17 @@ export function AgentWorkspaceView({
       <div
         ref={scrollContainerRef}
         onScroll={handleThreadScroll}
-        className="relative flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 sm:px-6"
+        className="relative flex-1 overflow-y-auto overflow-x-hidden px-5 py-7 sm:px-8"
       >
-        <div className="mx-auto w-full max-w-3xl min-w-0 space-y-5">
+        <div className="mx-auto w-full max-w-[780px] min-w-0 space-y-8">
           {/* MCP thread controls (only in MCP thread view) */}
           {isMcpView && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span
                 data-testid="mcp-thread-count-label"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-2.5 py-1 text-[11px] font-medium text-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1 text-[0.8125rem] font-medium text-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
               >
-                <PlugZap className="size-3 text-zinc-500 dark:text-zinc-400" />
+                <PlugZap className="size-3.5 text-zinc-500 dark:text-zinc-400" />
                 <span>MCP ({mcpLabelCount})</span>
               </span>
 
@@ -1454,9 +1508,9 @@ export function AgentWorkspaceView({
                 data-testid="new-mcp-chat-btn"
                 disabled={creatingMcpThread}
                 onClick={() => void handleNewMcpThreadClick()}
-                className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[0.8125rem] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-200"
               >
-                <Plus className="size-3" />
+                <Plus className="size-3.5" />
                 <span>{tr('New MCP chat', 'แชท MCP ใหม่')}</span>
               </button>
             </div>
@@ -1466,7 +1520,7 @@ export function AgentWorkspaceView({
           {!isMcpView && liveMcpCall && (
             <div
               data-testid="mcp-live-banner"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/90 px-3 py-2 text-[12px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-200"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200/70 bg-zinc-50/80 px-4 py-2.5 text-[0.875rem] text-zinc-700 dark:border-zinc-800/70 dark:bg-zinc-900/50 dark:text-zinc-200"
             >
               <div className="flex min-w-0 items-center gap-2">
                 <span className="size-2 shrink-0 rounded-full bg-sky-400 animate-pulse" aria-hidden="true" />
@@ -1474,8 +1528,16 @@ export function AgentWorkspaceView({
                   {tr('Gemini is working via MCP', 'Gemini กำลังทำงานผ่าน MCP')}
                 </span>
                 {(liveMcpCall.agent_name || liveMcpCall.agent_id) && (
-                  <span className="hidden truncate text-[11px] text-zinc-500 sm:inline dark:text-zinc-400">
-                    · {liveMcpCall.agent_name || liveMcpCall.agent_id}
+                  <span className="hidden truncate text-[0.8125rem] text-zinc-500 sm:inline dark:text-zinc-400">
+                    ·{' '}
+                    {
+                      resolveAgentProfileById({
+                        agentId: liveMcpCall.agent_id,
+                        explicitName: liveMcpCall.agent_name,
+                        agents: allTeam,
+                        leadAgent,
+                      }).displayName
+                    }
                   </span>
                 )}
               </div>
@@ -1489,7 +1551,7 @@ export function AgentWorkspaceView({
                     setStreamFilter('mcp');
                   }
                 }}
-                className="shrink-0 rounded-lg bg-zinc-200/80 px-2.5 py-1 text-[11px] font-medium text-zinc-800 transition-colors hover:bg-zinc-300/80 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                className="shrink-0 rounded-lg bg-zinc-200/80 px-3 py-1 text-[0.8125rem] font-medium text-zinc-800 transition-colors hover:bg-zinc-300/80 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
               >
                 {tr('Open', 'เปิดดู')}
               </button>
@@ -1497,8 +1559,8 @@ export function AgentWorkspaceView({
           )}
 
           {!isMcpView && mergedStreamItems.length === 0 && (
-            <div data-testid="workspace-empty-state" className="flex min-h-[38vh] items-center justify-center text-center">
-              <p className="text-[13px] text-zinc-500 dark:text-zinc-400">
+            <div data-testid="workspace-empty-state" className="flex min-h-[42vh] items-center justify-center text-center">
+              <p className="text-[0.96875rem] text-zinc-500 dark:text-zinc-400">
                 {tr('Type a message below to start working with your AI team.', 'พิมพ์คำสั่งด้านล่างเพื่อเริ่มทำงานกับทีมผู้ช่วย AI')}
               </p>
             </div>
@@ -1565,9 +1627,9 @@ export function AgentWorkspaceView({
               const showCard = !requireCardContent || Boolean(effectiveSummary || isActiveTurn || turnCancelled);
 
               return (
-                <div key={entryKey} data-testid="conversation-turn" className="space-y-4">
+                <div key={entryKey} data-testid="conversation-turn" className="space-y-5">
                   <div className="flex justify-end">
-                    <div className="max-w-[82%] rounded-2xl bg-zinc-100 px-4 py-2.5 text-[13px] leading-relaxed text-zinc-900 dark:bg-zinc-800/80 dark:text-zinc-100">
+                    <div className="max-w-[80%] whitespace-pre-wrap rounded-3xl bg-zinc-100/90 px-5 py-3.5 text-[0.96875rem] leading-[1.6] text-zinc-900 dark:bg-zinc-800/75 dark:text-zinc-100">
                       {instruction}
                     </div>
                   </div>
@@ -1576,15 +1638,15 @@ export function AgentWorkspaceView({
                       data-testid={turnId ? 'task-card' : undefined}
                       data-task-id={turnId || undefined}
                       className={cn(
-                        'flex items-start gap-3 transition-shadow',
+                        'flex items-start gap-3.5 transition-shadow',
                         highlightedTaskId &&
                           turnId === highlightedTaskId &&
                           '-m-2 rounded-xl bg-sky-500/5 p-2 ring-2 ring-sky-500/70'
                       )}
                     >
                       <AgentAvatar avatar={profileToAvatarConfig(headerAgent)} size="sm" className="mt-0.5" />
-                      <div className="min-w-0 flex-1 space-y-2.5">
-                        <div className="flex items-center gap-2 text-[12px] text-zinc-500">
+                      <div className="min-w-0 flex-1 space-y-3">
+                        <div className="flex items-center gap-2 text-[0.875rem] text-zinc-500">
                           <span className="font-semibold text-zinc-900 dark:text-zinc-100">{headerAgent.name}</span>
                           <span>·</span>
                           <span
@@ -1596,7 +1658,7 @@ export function AgentWorkspaceView({
                           </span>
                         </div>
                         {turnCancelled ? (
-                          <p className="text-[12px] text-zinc-400 dark:text-zinc-500">
+                          <p className="text-[0.875rem] text-zinc-400 dark:text-zinc-500">
                             {tr('Changes in this task were discarded.', 'ทิ้งการแก้ไขในงานนี้แล้ว')}
                           </p>
                         ) : (
@@ -1642,7 +1704,7 @@ export function AgentWorkspaceView({
 
             if (isMcpView) {
               return (
-                <div className="space-y-5 pt-2" data-testid="mcp-chat-history-stream">
+                <div className="space-y-7 pt-2" data-testid="mcp-chat-history-stream">
                   <TimelineMarker
                     label={
                       activeMcpThread
@@ -1655,7 +1717,7 @@ export function AgentWorkspaceView({
                   {groupedMcpTurns.length === 0 ? (
                     <p
                       data-testid="mcp-empty-state"
-                      className="py-10 text-center text-[13px] text-zinc-500 dark:text-zinc-400"
+                      className="py-12 text-center text-[0.9375rem] text-zinc-500 dark:text-zinc-400"
                     >
                       {loadingMcpThread
                         ? tr('Loading MCP thread…', 'กำลังโหลดแชท MCP…')
@@ -1714,11 +1776,11 @@ export function AgentWorkspaceView({
 
       {/* Floating Scroll-to-Bottom Button when user scrolled up */}
       {showScrollToBottom && (
-        <div className="pointer-events-none relative mx-auto w-full max-w-3xl">
+        <div className="pointer-events-none relative mx-auto w-full max-w-[780px]">
           <button
             type="button"
             onClick={() => scrollToBottom(true)}
-            className="pointer-events-auto absolute right-4 bottom-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white/95 px-3 py-1.5 text-[12px] font-medium text-zinc-700 shadow-lg backdrop-blur-xs transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            className="pointer-events-auto absolute right-4 bottom-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 bg-white/95 px-3.5 py-1.5 text-[0.8125rem] font-medium text-zinc-700 shadow-md backdrop-blur-xs transition-colors hover:bg-zinc-100 dark:border-zinc-700/80 dark:bg-zinc-900/95 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
             <ChevronDown className="size-3.5 text-sky-400" />
             <span>{tr('Scroll to latest', 'เลื่อนลงล่างสุด')}</span>
@@ -1726,11 +1788,11 @@ export function AgentWorkspaceView({
         </div>
       )}
 
-      {/* Floating Composer */}
-      <div className="border-t border-zinc-200/70 bg-white px-4 py-3 sm:px-6 dark:border-zinc-800/70 dark:bg-[#0c0c0f]">
-        <div className="relative mx-auto max-w-3xl">
+      {/* Docked Bottom-Center Composer Pill */}
+      <div className="bg-white px-5 pt-2 pb-5 sm:px-8 dark:bg-[#0c0c0f]">
+        <div className="relative mx-auto max-w-[780px]">
           {showMentionMenu && (
-            <div className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl dark:border-zinc-800 dark:bg-[#14151b]">
+            <div className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-zinc-200/80 bg-white p-1.5 shadow-md dark:border-zinc-800/80 dark:bg-[#14151b]">
               {allTeam.map((ag) => {
                 const agActivity = getAgentActivity(ag.id);
                 return (
@@ -1738,7 +1800,7 @@ export function AgentWorkspaceView({
                     key={ag.id}
                     type="button"
                     onClick={() => insertMention(ag)}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12px] hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[0.875rem] hover:bg-zinc-100 dark:hover:bg-zinc-800"
                   >
                     <AgentAvatar
                       avatar={profileToAvatarConfig(ag)}
@@ -1748,7 +1810,7 @@ export function AgentWorkspaceView({
                     />
                     <div className="min-w-0">
                       <p className="truncate font-semibold text-zinc-900 dark:text-white">@{ag.name}</p>
-                      <p className="truncate text-[11px] text-zinc-500">{ag.role || ag.provider || 'Agent'}</p>
+                      <p className="truncate text-[0.75rem] text-zinc-500">{ag.role || ag.provider || 'Agent'}</p>
                     </div>
                   </button>
                 );
@@ -1757,9 +1819,9 @@ export function AgentWorkspaceView({
           )}
 
           {attachedFiles.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-1.5">
+            <div className="mb-2 flex flex-wrap gap-1.5 px-2">
               {attachedFiles.map((f) => (
-                <span key={f} className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-zinc-100 px-2.5 py-0.5 font-mono text-[11px] text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200">
+                <span key={f} className="inline-flex items-center gap-1 rounded-full border border-zinc-200/80 bg-zinc-100 px-2.5 py-0.5 font-mono text-[0.75rem] text-zinc-800 dark:border-zinc-700/80 dark:bg-zinc-900 dark:text-zinc-200">
                   <Paperclip className="size-3" /> {f}
                   <button
                     type="button"
@@ -1776,54 +1838,54 @@ export function AgentWorkspaceView({
 
           <form
             onSubmit={handleSubmit}
-            className="rounded-2xl border border-zinc-200 bg-zinc-50 p-2.5 transition-colors focus-within:border-sky-500/60 dark:border-white/[0.1] dark:bg-[#13141a]"
+            className="min-h-[56px] rounded-[28px] border border-zinc-200/80 bg-zinc-50/85 px-3 py-2 transition-colors focus-within:border-sky-500/50 dark:border-white/[0.08] dark:bg-[#14151b]"
           >
-            <textarea
-              data-testid="composer-input"
-              rows={2}
-              value={draft}
-              onChange={(e) => handleTextareaChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSubmit();
-                }
-              }}
-              placeholder={
-                isRunning
-                  ? tr('Steer the running CEO & team live (Enter to steer)...', 'พิมพ์สั่งแทรก/ปรับทิศทางทีมที่กำลังรันอยู่ได้ทันที...')
-                  : tr('Ask the CEO & Agent Team to build, refactor, or verify (@ to tag an agent)...', 'สั่งงานทีม CEO แก้โค้ด สร้างฟีเจอร์ หรือพิมพ์ @ เพื่อแท็ก Agent...')
-              }
-              className="w-full resize-none bg-transparent px-1.5 text-[13px] leading-relaxed text-zinc-900 placeholder:text-zinc-500 focus:outline-none dark:text-zinc-100"
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={handleFileSelect}
             />
-            <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onToggleTeamMode}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
-                    isTeamMode
-                      ? 'border-sky-500/35 bg-sky-500/12 text-sky-600 dark:text-sky-300'
-                      : 'border-zinc-200 bg-white text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
-                  )}
-                >
-                  <Users className="size-3" />
-                  <span>{isTeamMode ? tr('Team Mode: ON', 'โหมดทีม: เปิด') : tr('Direct Mode', 'คุยเดี่ยว')}</span>
-                </button>
-                <span className="hidden text-[11px] text-zinc-500 sm:inline">
-                  {activeAgent.provider || status?.brain1_model || 'auto'}
-                </span>
-              </div>
+            <div className="flex items-end gap-2">
+              <button
+                type="button"
+                data-testid="composer-attach-btn"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label={tr('Attach files', 'แนบไฟล์')}
+                title={tr('Attach files', 'แนบไฟล์')}
+                className="grid size-9 shrink-0 place-items-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/80 dark:hover:text-zinc-100"
+              >
+                <Paperclip className="size-4" />
+              </button>
 
-              <div className="flex items-center gap-1.5">
+              <textarea
+                data-testid="composer-input"
+                rows={1}
+                value={draft}
+                onChange={(e) => handleTextareaChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSubmit();
+                  }
+                }}
+                placeholder={
+                  isRunning
+                    ? tr('Steer the running CEO & team live (Enter to steer)...', 'พิมพ์สั่งแทรก/ปรับทิศทางทีมที่กำลังรันอยู่ได้ทันที...')
+                    : tr('Ask the CEO & Agent Team to build, refactor, or verify (@ to tag an agent)...', 'สั่งงานทีม CEO แก้โค้ด สร้างฟีเจอร์ หรือพิมพ์ @ เพื่อแท็ก Agent...')
+                }
+                className="min-h-[38px] max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[0.96875rem] leading-[1.6] text-zinc-900 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
+              />
+
+              <div className="flex shrink-0 items-center gap-1.5">
                 {isRunning && job && (
                   <button
                     type="button"
                     onClick={() => void onCancelJob(job.id)}
-                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 text-[12px] font-medium text-rose-500 hover:bg-rose-500/20 dark:text-rose-400"
+                    className="inline-flex h-9 items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/10 px-3 text-[0.8125rem] font-medium text-rose-500 hover:bg-rose-500/20 dark:text-rose-400"
                   >
-                    <RotateCcw className="size-3" />
+                    <RotateCcw className="size-3.5" />
                     <span>{tr('Stop', 'หยุด')}</span>
                   </button>
                 )}
@@ -1832,11 +1894,30 @@ export function AgentWorkspaceView({
                   data-testid="composer-send-btn"
                   disabled={!draft.trim() || sending}
                   aria-label="Send message"
-                  className="grid size-8 place-items-center rounded-xl bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-35 dark:bg-sky-500 dark:hover:bg-sky-400"
+                  className="grid size-9 place-items-center rounded-full bg-sky-600 text-white transition-colors hover:bg-sky-500 disabled:opacity-30 dark:bg-sky-500 dark:hover:bg-sky-400"
                 >
                   <ArrowUp className="size-4" />
                 </button>
               </div>
+            </div>
+
+            <div className="mt-1 flex items-center justify-between gap-2 pl-11 pr-2">
+              <button
+                type="button"
+                onClick={onToggleTeamMode}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.75rem] font-medium transition-colors',
+                  isTeamMode
+                    ? 'bg-sky-500/10 text-sky-600 hover:bg-sky-500/15 dark:text-sky-300'
+                    : 'text-zinc-500 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800/70'
+                )}
+              >
+                <Users className="size-3" />
+                <span>{isTeamMode ? tr('Team Mode: ON', 'โหมดทีม: เปิด') : tr('Direct Mode', 'คุยเดี่ยว')}</span>
+              </button>
+              <span className="hidden text-[0.75rem] text-zinc-400 sm:inline dark:text-zinc-500">
+                {activeAgent.provider || status?.brain1_model || 'auto'}
+              </span>
             </div>
           </form>
         </div>

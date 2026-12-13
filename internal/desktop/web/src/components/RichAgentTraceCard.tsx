@@ -279,14 +279,14 @@ export function ThinkingReasoningBlock({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="group flex w-full max-w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[13px] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-900/80"
+        className="group flex w-full max-w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[0.875rem] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-900/80"
       >
         <Brain className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
         <span className="truncate text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-200">
           {tr('Thinking & Reasoning', 'Thinking · กระบวนการคิด')}
         </span>
         {typeof durationMs === 'number' && (
-          <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+          <span className="shrink-0 text-[0.75rem] tabular-nums text-zinc-400 dark:text-zinc-500">
             {durationMs}ms
           </span>
         )}
@@ -297,8 +297,8 @@ export function ThinkingReasoningBlock({
         )}
       </button>
       {open && (
-        <div className="ml-3.5 border-l border-zinc-200 pl-3.5 dark:border-zinc-800">
-          <div className="py-1 text-[12px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+        <div className="ml-3.5 border-l border-zinc-200/80 pl-3.5 dark:border-zinc-800/80">
+          <div className="py-1 text-[0.875rem] leading-[1.6] text-zinc-600 dark:text-zinc-300">
             {reasoning}
           </div>
         </div>
@@ -330,13 +330,13 @@ export function ChainOfThoughtStepper({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="group flex w-full max-w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[13px] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-900/80"
+        className="group flex w-full max-w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[0.875rem] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-900/80"
       >
         <Layers className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
         <span className="truncate text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-200">
           {tr('Chain of Thought', 'Chain of Thought · ลำดับขั้นตอน')}
         </span>
-        <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+        <span className="shrink-0 text-[0.75rem] tabular-nums text-zinc-400 dark:text-zinc-500">
           {steps.length} {tr('steps', 'ขั้น')}
         </span>
         {open ? (
@@ -397,7 +397,7 @@ export function CommitBadgeCard({
 
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zinc-50 px-3 py-2 text-[12px] dark:bg-zinc-900/60"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200/60 bg-zinc-50/70 px-4 py-2.5 text-[0.875rem] dark:border-zinc-800/60 dark:bg-zinc-900/45"
       data-testid="commit-badge-card"
     >
       <div className="flex min-w-0 items-center gap-2">
@@ -460,13 +460,13 @@ export function InlineFileTree({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="group flex w-full max-w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[13px] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-900/80"
+        className="group flex w-full max-w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[0.875rem] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-900/80"
       >
         <FolderOpen className="size-4 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
         <span className="truncate text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-200">
           {title || tr('File Tree', 'File Tree · โครงสร้างไฟล์')}
         </span>
-        <span className="shrink-0 text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+        <span className="shrink-0 text-[0.75rem] tabular-nums text-zinc-400 dark:text-zinc-500">
           {files.length}
         </span>
         {open ? (
@@ -1466,13 +1466,13 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   );
 
   return (
-    <div className="min-w-0 max-w-full space-y-2.5" data-testid="mcp-grouped-turn">
+    <div className="min-w-0 max-w-full space-y-3.5" data-testid="mcp-grouped-turn">
       {/* Header: Avatar + Agent Name + Time + MCP + Status */}
-      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+      <div className="flex flex-wrap items-center gap-2 text-[0.875rem]">
         <AgentAvatar avatar={profileToAvatarConfig(agent)} size="sm" />
         <span className="font-semibold text-zinc-900 dark:text-zinc-100">{agent.name}</span>
-        {timeLabel && <span className="text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">· {timeLabel}</span>}
-        <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+        {timeLabel && <span className="text-[0.8125rem] tabular-nums text-zinc-400 dark:text-zinc-500">· {timeLabel}</span>}
+        <span className="text-[0.8125rem] font-medium text-zinc-500 dark:text-zinc-400">
           MCP
         </span>
         {isCallRunning ? (
@@ -1526,13 +1526,13 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
 
       {/* Finished turns: collapsed to one summary line by default; clicking expands full trace rows */}
       {!isLive && totalCalls > 0 && (
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <button
             type="button"
             data-testid="mcp-turn-summary-toggle"
             aria-expanded={detailsExpanded}
             onClick={() => setDetailsExpanded((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[12px] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-200"
+            className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-left text-[0.875rem] text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-200"
           >
             <span>
               {tr(
@@ -1598,18 +1598,18 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
             <div
               data-testid="mcp-finish-summary"
               className={cn(
-                'space-y-2 rounded-xl border px-3.5 py-2.5',
+                'space-y-2.5 rounded-2xl border px-4 py-3.5',
                 finishStatus === 'failed'
-                  ? 'border-rose-500/25 bg-rose-500/[0.04]'
-                  : 'border-zinc-200/80 bg-zinc-50/70 dark:border-zinc-800 dark:bg-zinc-900/40'
+                  ? 'border-rose-500/20 bg-rose-500/[0.04]'
+                  : 'border-zinc-200/70 bg-zinc-50/60 dark:border-zinc-800/70 dark:bg-zinc-900/40'
               )}
             >
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                <Sparkles className="size-3 text-sky-500 dark:text-sky-400" />
+              <div className="flex items-center gap-1.5 text-[0.8125rem] font-medium text-zinc-500 dark:text-zinc-400">
+                <Sparkles className="size-3.5 text-sky-500 dark:text-sky-400" />
                 <span>{tr('Gemini summary', 'สรุปจาก Gemini')}</span>
               </div>
               {finishSummaryText && (
-                <div className="text-[13px] leading-relaxed text-zinc-800 dark:text-zinc-200">
+                <div className="text-[0.96875rem] leading-[1.6] text-zinc-800 dark:text-zinc-200">
                   <MarkdownContent
                     content={finishSummaryText}
                     agents={allAgents}
@@ -1626,17 +1626,17 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
                         key={file}
                         type="button"
                         onClick={() => onOpenFile(file)}
-                        className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[11px] text-zinc-700 transition-colors hover:border-sky-400/50 hover:text-sky-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:border-sky-500/40 dark:hover:text-sky-300"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/70 bg-white/80 px-2.5 py-1 font-mono text-[0.8125rem] text-zinc-700 transition-colors hover:border-sky-400/50 hover:text-sky-600 dark:border-zinc-800/70 dark:bg-zinc-950/70 dark:text-zinc-300 dark:hover:border-sky-500/40 dark:hover:text-sky-300"
                       >
-                        <FileCode2 className="size-3 shrink-0 text-zinc-400" />
+                        <FileCode2 className="size-3.5 shrink-0 text-zinc-400" />
                         <span>{file}</span>
                       </button>
                     ) : (
                       <span
                         key={file}
-                        className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/70 bg-white/80 px-2.5 py-1 font-mono text-[0.8125rem] text-zinc-700 dark:border-zinc-800/70 dark:bg-zinc-950/70 dark:text-zinc-300"
                       >
-                        <FileCode2 className="size-3 shrink-0 text-zinc-400" />
+                        <FileCode2 className="size-3.5 shrink-0 text-zinc-400" />
                         <span>{file}</span>
                       </span>
                     )
@@ -1646,7 +1646,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
             </div>
           ) : (
             /* Clear Markdown Summary */
-            <div className="text-[13px] leading-relaxed text-zinc-800 dark:text-zinc-200">
+            <div className="text-[0.96875rem] leading-[1.6] text-zinc-800 dark:text-zinc-200">
               <MarkdownContent
                 content={summaryMarkdown}
                 agents={allAgents}
@@ -1659,10 +1659,10 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
           {/* Bottom "N files changed +X -Y > [Review]" Footer Bar (flat, no heavy outer border) */}
           {modifiedMap.length > 0 && (
             <div
-              className="border-l-2 border-zinc-200 pl-3 dark:border-zinc-800"
+              className="border-l-2 border-zinc-200/80 pl-3.5 dark:border-zinc-800/80"
               data-testid="mcp-files-changed-bar"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 py-1 text-[12px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 py-1 text-[0.875rem]">
                 <button
                   type="button"
                   onClick={() => setChangesExpanded((v) => !v)}
