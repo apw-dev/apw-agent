@@ -116,7 +116,8 @@ function renderInlineMarkdown(
   text: string,
   agents: AgentProfile[],
   onOpenFile?: (path: string) => void,
-  onSelectAgent?: (agent: AgentProfile) => void
+  onSelectAgent?: (agent: AgentProfile) => void,
+  opts?: { httpLinksOnly?: boolean; onOpenURL?: (url: string) => void }
 ): React.ReactNode {
   const tokenRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;
   const segments = text.split(tokenRegex);
@@ -185,14 +186,24 @@ function renderInlineMarkdown(
     const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(seg);
     if (linkMatch) {
       const [, label, href] = linkMatch;
-      const isSafeUrl = /^(https?:\/\/|\/|#)/i.test(href.trim());
+      const trimmedHref = href.trim();
+      const isHttp = /^https?:\/\//i.test(trimmedHref);
+      const isSafeUrl = opts?.httpLinksOnly ? isHttp : /^(https?:\/\/|\/|#)/i.test(trimmedHref);
       if (!isSafeUrl) return <React.Fragment key={idx}>{label}</React.Fragment>;
       return (
         <a
           key={idx}
-          href={href}
-          target={href.startsWith('http') ? '_blank' : undefined}
-          rel={href.startsWith('http') ? 'noopener noreferrer' : undefined}
+          href={trimmedHref}
+          target={isHttp ? '_blank' : undefined}
+          rel={isHttp ? 'noopener noreferrer' : undefined}
+          onClick={
+            isHttp && opts?.onOpenURL
+              ? (e) => {
+                  e.preventDefault();
+                  opts.onOpenURL?.(trimmedHref);
+                }
+              : undefined
+          }
           className="font-medium text-sky-600 underline underline-offset-2 hover:text-sky-500 dark:text-sky-400"
         >
           {label}
@@ -347,6 +358,8 @@ export function MarkdownContent({
   agents = [],
   onOpenFile,
   onSelectAgent,
+  onOpenURL,
+  httpLinksOnly = false,
   compact = false,
   className,
 }: {
@@ -354,11 +367,15 @@ export function MarkdownContent({
   agents?: AgentProfile[];
   onOpenFile?: (path: string) => void;
   onSelectAgent?: (agent: AgentProfile) => void;
+  onOpenURL?: (url: string) => void;
+  httpLinksOnly?: boolean;
   compact?: boolean;
   className?: string;
 }) {
   const blocks = React.useMemo(() => parseMarkdownBlocks(content || ''), [content]);
   const textSizing = compact ? 'text-[0.9375rem] leading-[1.55]' : 'text-[0.96875rem] leading-[1.6]';
+  const renderInline = (text: string) =>
+    renderInlineMarkdown(text, agents, onOpenFile, onSelectAgent, { httpLinksOnly, onOpenURL });
 
   return (
     <div
@@ -381,7 +398,7 @@ export function MarkdownContent({
                     'font-semibold text-zinc-950 dark:text-white'
                   )}
                 >
-                  {renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}
+                  {renderInline(block.text)}
                 </h3>
               );
             }
@@ -394,7 +411,7 @@ export function MarkdownContent({
                     'font-semibold text-zinc-900 dark:text-zinc-100'
                   )}
                 >
-                  {renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}
+                  {renderInline(block.text)}
                 </h4>
               );
             }
@@ -406,7 +423,7 @@ export function MarkdownContent({
                   'font-semibold text-zinc-800 dark:text-zinc-200'
                 )}
               >
-                {renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}
+                {renderInline(block.text)}
               </h5>
             );
           case 'code':
@@ -415,13 +432,13 @@ export function MarkdownContent({
             if (block.variant) {
               return (
                 <Callout key={idx} variant={block.variant}>
-                  {block.lines.map((l, lIdx) => <p key={lIdx}>{renderInlineMarkdown(l, agents, onOpenFile, onSelectAgent)}</p>)}
+                  {block.lines.map((l, lIdx) => <p key={lIdx}>{renderInline(l)}</p>)}
                 </Callout>
               );
             }
             return (
               <blockquote key={idx} className={cn('border-l-2 border-zinc-300 pl-4 italic text-zinc-600 dark:border-zinc-700 dark:text-zinc-300', textSizing)}>
-                {block.lines.map((l, lIdx) => <p key={lIdx}>{renderInlineMarkdown(l, agents, onOpenFile, onSelectAgent)}</p>)}
+                {block.lines.map((l, lIdx) => <p key={lIdx}>{renderInline(l)}</p>)}
               </blockquote>
             );
           case 'ul':
@@ -436,10 +453,10 @@ export function MarkdownContent({
               >
                 {block.items.map((item, iIdx) => (
                   <li key={iIdx} className={compact ? 'space-y-0.5' : 'space-y-1'}>
-                    <span>{renderInlineMarkdown(item.text, agents, onOpenFile, onSelectAgent)}</span>
+                    <span>{renderInline(item.text)}</span>
                     {item.subItems.length > 0 && (
                       <ul className="list-disc space-y-1 pl-4 text-[0.9375rem] text-zinc-600 dark:text-zinc-300">
-                        {item.subItems.map((sub, sIdx) => <li key={sIdx}>{renderInlineMarkdown(sub, agents, onOpenFile, onSelectAgent)}</li>)}
+                        {item.subItems.map((sub, sIdx) => <li key={sIdx}>{renderInline(sub)}</li>)}
                       </ul>
                     )}
                   </li>
@@ -458,10 +475,10 @@ export function MarkdownContent({
               >
                 {block.items.map((item, iIdx) => (
                   <li key={iIdx} className={cn('pl-1', compact ? 'space-y-0.5' : 'space-y-1')}>
-                    <span>{renderInlineMarkdown(item.text, agents, onOpenFile, onSelectAgent)}</span>
+                    <span>{renderInline(item.text)}</span>
                     {item.subItems.length > 0 && (
                       <ul className="list-disc space-y-1 pl-4 text-[0.9375rem] text-zinc-600 dark:text-zinc-300">
-                        {item.subItems.map((sub, sIdx) => <li key={sIdx}>{renderInlineMarkdown(sub, agents, onOpenFile, onSelectAgent)}</li>)}
+                        {item.subItems.map((sub, sIdx) => <li key={sIdx}>{renderInline(sub)}</li>)}
                       </ul>
                     )}
                   </li>
@@ -475,13 +492,13 @@ export function MarkdownContent({
                   <table className="w-full text-left text-[0.875rem] tabular-nums">
                     <thead className="border-b border-zinc-200/80 bg-zinc-50 text-zinc-700 dark:border-white/[0.06] dark:bg-[#16161b] dark:text-zinc-200">
                       <tr>
-                        {block.headers.map((h, hIdx) => <th key={hIdx} className="px-3.5 py-2.5 font-semibold whitespace-nowrap">{renderInlineMarkdown(h, agents, onOpenFile, onSelectAgent)}</th>)}
+                        {block.headers.map((h, hIdx) => <th key={hIdx} className="px-3.5 py-2.5 font-semibold whitespace-nowrap">{renderInline(h)}</th>)}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-200/70 bg-white dark:divide-white/[0.05] dark:bg-[#111114]">
                       {block.rows.map((row, rIdx) => (
                         <tr key={rIdx}>
-                          {row.map((cell, cIdx) => <td key={cIdx} className="px-3.5 py-2.5 text-zinc-700 dark:text-zinc-200">{renderInlineMarkdown(cell, agents, onOpenFile, onSelectAgent)}</td>)}
+                          {row.map((cell, cIdx) => <td key={cIdx} className="px-3.5 py-2.5 text-zinc-700 dark:text-zinc-200">{renderInline(cell)}</td>)}
                         </tr>
                       ))}
                     </tbody>
@@ -494,7 +511,7 @@ export function MarkdownContent({
           default:
             return (
               <p key={idx} className={cn('whitespace-pre-wrap text-zinc-900 dark:text-zinc-100', textSizing)}>
-                {renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}
+                {renderInline(block.text)}
               </p>
             );
         }

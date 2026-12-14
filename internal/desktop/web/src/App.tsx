@@ -34,12 +34,19 @@ interface SessionDetailView {
   turns?: TurnView[];
 }
 import {
+  checkForUpdate,
   getNativeShellState,
+  getUpdateState,
   inDesktopShell,
   openExternalURL,
+  openReleasePage,
   openWorkspaceDir,
+  setUpdateAutoCheck,
+  skipUpdateVersion,
   subscribeNativeEvent,
+  subscribeUpdateState,
   type ProjectFolderView,
+  type UpdateState,
 } from './lib/shell';
 import type { HistorySelection, LangMode, RunMode, ThemeMode, WorkspaceSection } from './types/workspace';
 import { AgentManagerView } from './components/AgentManagerView';
@@ -55,6 +62,7 @@ import {
   type SettingsTabId,
 } from './components/SettingsView';
 import { TrafficDashboardView } from './components/TrafficDashboardView';
+import { UpdateBanner, WhatsNewModal } from './components/UpdateBanner';
 import { VisualAgentConversationView } from './components/VisualAgentConversationView';
 import { WorkflowGraphView } from './components/WorkflowGraphView';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
@@ -373,6 +381,9 @@ export default function App() {
   const [selectedMcpThreads, setSelectedMcpThreads] = React.useState<Record<string, string>>({});
   const [mcpFocusSeq, setMcpFocusSeq] = React.useState(0);
   const [highlightMcpAgentId, setHighlightMcpAgentId] = React.useState('');
+  const [updateState, setUpdateState] = React.useState<UpdateState | null>(null);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = React.useState('');
+  const [whatsNewOpen, setWhatsNewOpen] = React.useState(false);
   const autoStartedTasksRef = React.useRef<Set<string>>(new Set());
   const lastMcpJsonRef = React.useRef<string>('');
   const applyingJobRef = React.useRef<string | null>(null);
@@ -939,6 +950,57 @@ export default function App() {
       unsub?.();
     };
   }, [applyMcpStatus]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void getUpdateState().then((st) => {
+      if (!cancelled && !unmountedRef.current && st) {
+        setUpdateState(st);
+      }
+    });
+    const unsub = subscribeUpdateState((next) => {
+      if (!cancelled && !unmountedRef.current) {
+        setUpdateState(next);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (whatsNewOpen && !updateState?.latest) {
+      setWhatsNewOpen(false);
+    }
+  }, [whatsNewOpen, updateState?.latest]);
+
+  const handleCheckForUpdate = React.useCallback(async () => {
+    const next = await checkForUpdate();
+    if (!unmountedRef.current && next) {
+      setUpdateState(next);
+    }
+  }, []);
+
+  const handleSetUpdateAutoCheck = React.useCallback(async (on: boolean) => {
+    await setUpdateAutoCheck(on);
+    const next = await getUpdateState();
+    if (!unmountedRef.current && next) {
+      setUpdateState(next);
+    }
+  }, []);
+
+  const handleSkipUpdateVersion = React.useCallback(async (ver: string) => {
+    await skipUpdateVersion(ver);
+    const next = await getUpdateState();
+    if (!unmountedRef.current && next) {
+      setUpdateState(next);
+    }
+  }, []);
+
+  const handleOpenReleasePage = React.useCallback(async () => {
+    await openReleasePage();
+  }, []);
 
   React.useEffect(() => {
     if (!mcpStatus?.running) return;
@@ -1737,6 +1799,24 @@ export default function App() {
         </div>
       </header>
 
+      <UpdateBanner
+        lang={lang}
+        state={updateState}
+        dismissed={Boolean(
+          updateState?.latest?.version &&
+            dismissedUpdateVersion === updateState.latest.version
+        )}
+        onOpenReleasePage={handleOpenReleasePage}
+        onSkipVersion={handleSkipUpdateVersion}
+        onDismiss={() => {
+          if (updateState?.latest?.version) {
+            setDismissedUpdateVersion(updateState.latest.version);
+          }
+        }}
+        onOpenWhatsNew={() => setWhatsNewOpen(true)}
+        onOpenURL={(u) => openExternalURL(u)}
+      />
+
       {/* Main Rail + Sidebar + Center + Inspector Body */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <NavRail
@@ -2155,7 +2235,12 @@ export default function App() {
               providers={providers}
               mcp={mcpStatus}
               agents={agents}
-              escDisabled={searchOpen || Boolean(pendingDeleteMcpThreadId)}
+              escDisabled={searchOpen || Boolean(pendingDeleteMcpThreadId) || whatsNewOpen}
+              updateState={updateState}
+              onCheckForUpdate={handleCheckForUpdate}
+              onSetUpdateAutoCheck={handleSetUpdateAutoCheck}
+              onOpenReleasePage={handleOpenReleasePage}
+              onOpenWhatsNew={() => setWhatsNewOpen(true)}
               onClose={closeSettings}
               onBack={closeSettings}
               onSelectTab={setSettingsTab}
@@ -2378,6 +2463,15 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <WhatsNewModal
+        open={whatsNewOpen}
+        lang={lang}
+        release={updateState?.latest}
+        onClose={() => setWhatsNewOpen(false)}
+        onOpenReleasePage={handleOpenReleasePage}
+        onOpenURL={(u) => openExternalURL(u)}
+      />
     </div>
   );
 }

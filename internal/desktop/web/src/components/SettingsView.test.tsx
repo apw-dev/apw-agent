@@ -700,4 +700,170 @@ describe('SettingsView full-screen page', () => {
     expect(screen.queryByTestId('provider-model-options')).not.toBeInTheDocument();
     expect(screen.queryByTestId('provider-model-dropdown-toggle')).not.toBeInTheDocument();
   });
+
+  it('renders Settings update card across unsupported, up-to-date, available, and error states', () => {
+    const onCheckForUpdate = vi.fn();
+    const onSetUpdateAutoCheck = vi.fn();
+    const onOpenReleasePage = vi.fn();
+    const onOpenWhatsNew = vi.fn();
+
+    // 1. No shell / unsupported dev build
+    const { rerender } = render(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'en',
+          updateState: null,
+          onCheckForUpdate,
+          onSetUpdateAutoCheck,
+        })}
+      />
+    );
+
+    const card = screen.getByTestId('settings-update-card');
+    expect(card).toHaveTextContent(/not supported/i);
+    expect(screen.getByTestId('settings-update-check')).toBeDisabled();
+    expect(screen.getByTestId('settings-update-autocheck')).toBeDisabled();
+
+    // 2. Up to date state
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'en',
+          updateState: {
+            supported: true,
+            current_version: '0.1.2',
+            auto_check: true,
+            checking: false,
+            last_checked_at: '2026-12-14T08:30:00Z',
+            available: false,
+            skipped: false,
+            phase: 'idle',
+          },
+          onCheckForUpdate,
+          onSetUpdateAutoCheck,
+        })}
+      />
+    );
+
+    expect(card).toHaveTextContent(/v0\.1\.2/);
+    expect(card).toHaveTextContent(/up to date/i);
+    expect(screen.getByTestId('settings-update-check')).toBeEnabled();
+    expect(screen.getByTestId('settings-update-autocheck')).toBeEnabled();
+    expect(screen.getByTestId('settings-update-autocheck')).toHaveAttribute('aria-checked', 'true');
+
+    fireEvent.click(screen.getByTestId('settings-update-check'));
+    expect(onCheckForUpdate).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('settings-update-autocheck'));
+    expect(onSetUpdateAutoCheck).toHaveBeenCalledWith(false);
+
+    // 3. Update available state
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'en',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            last_checked_at: '2026-12-14T08:30:00Z',
+            available: true,
+            skipped: false,
+            latest: {
+              version: '0.1.2',
+              tag: 'v0.1.2',
+              html_url: 'https://github.com/apw-dev/apw-agent/releases/tag/v0.1.2',
+              installer: {
+                name: 'APW-Setup-0.1.2.exe',
+                url: 'https://github.com/apw-dev/apw-agent/releases/download/v0.1.2/APW-Setup-0.1.2.exe',
+                size: 100,
+              },
+            },
+            phase: 'idle',
+          },
+          onCheckForUpdate,
+          onSetUpdateAutoCheck,
+          onOpenReleasePage,
+          onOpenWhatsNew,
+        })}
+      />
+    );
+
+    expect(card).toHaveTextContent(/0\.1\.2/);
+    fireEvent.click(screen.getByRole('button', { name: /what's new/i }));
+    expect(onOpenWhatsNew).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: /^update$/i }));
+    expect(onOpenReleasePage).toHaveBeenCalledTimes(1);
+
+    // 3b. Skipped version still shows available with (skipped)/(ข้ามไว้), What's new, and Update
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'en',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            last_checked_at: '2026-12-14T08:30:00Z',
+            available: true,
+            skipped: true,
+            latest: {
+              version: '0.1.2',
+              tag: 'v0.1.2',
+              html_url: 'https://github.com/apw-dev/apw-agent/releases/tag/v0.1.2',
+              installer: {
+                name: 'APW-Setup-0.1.2.exe',
+                url: 'https://github.com/apw-dev/apw-agent/releases/download/v0.1.2/APW-Setup-0.1.2.exe',
+                size: 100,
+              },
+            },
+            phase: 'idle',
+          },
+          onCheckForUpdate,
+          onSetUpdateAutoCheck,
+          onOpenReleasePage,
+          onOpenWhatsNew,
+        })}
+      />
+    );
+
+    expect(card).toHaveTextContent('APW v0.1.2 is available');
+    expect(screen.getByTestId('settings-update-skipped')).toHaveTextContent('(skipped)');
+    fireEvent.click(screen.getByRole('button', { name: /what's new/i }));
+    expect(onOpenWhatsNew).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: /^update$/i }));
+    expect(onOpenReleasePage).toHaveBeenCalledTimes(2);
+
+    // 4. Error state with quiet retry
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'th',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            available: false,
+            skipped: false,
+            error: 'GitHub API rate limit exceeded (HTTP 403)',
+            phase: 'idle',
+          },
+          onCheckForUpdate,
+          onSetUpdateAutoCheck,
+        })}
+      />
+    );
+
+    expect(card).toHaveTextContent('GitHub API rate limit exceeded (HTTP 403)');
+    fireEvent.click(screen.getByRole('button', { name: 'ลองใหม่' }));
+    expect(onCheckForUpdate).toHaveBeenCalledTimes(2);
+  });
 });

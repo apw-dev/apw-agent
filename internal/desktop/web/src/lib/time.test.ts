@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatClock, formatRelativeShort } from './time';
+import { formatClock, formatLocalDate, formatRelativeShort } from './time';
 
 describe('formatClock', () => {
   it('formats midnight as 00:00 and 00:00:00', () => {
@@ -77,5 +77,20 @@ describe('formatRelativeShort', () => {
     expect(formatRelativeShort('   ', baseNow)).toBe('');
     expect(formatRelativeShort('invalid-date', baseNow)).toBe('');
     expect(formatRelativeShort(Number.NaN, baseNow)).toBe('');
+  });
+});
+
+describe('formatLocalDate', () => {
+  it('formats ISO timestamps in EN and TH using Intl.DateTimeFormat', () => {
+    expect(formatLocalDate('2026-12-14T09:00:00Z', 'en')).toBe('14 Dec 2026');
+    expect(formatLocalDate('2026-12-14T09:00:00Z', 'th')).toBe('14 ธ.ค. 2569');
+  });
+
+  it('returns empty string for empty or unparseable inputs', () => {
+    expect(formatLocalDate(null, 'en')).toBe('');
+    expect(formatLocalDate(undefined, 'th')).toBe('');
+    expect(formatLocalDate('', 'en')).toBe('');
+    expect(formatLocalDate('not-a-date', 'en')).toBe('');
+    expect(formatLocalDate(Number.NaN, 'en')).toBe('');
   });
 });

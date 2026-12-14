@@ -35,13 +35,15 @@ type ShellState struct {
 type App struct {
 	host         *WorkspaceHost
 	settingsPath string
+	updater      *updateController
 
-	mu             sync.Mutex
-	ctx            context.Context // nil until OnStartup
-	mcpWatchCancel context.CancelFunc
-	settings       Settings
-	shown    bool
-	pending  string // workspace a second launch asked for before the window was ready
+	mu                sync.Mutex
+	ctx               context.Context // nil until OnStartup
+	mcpWatchCancel    context.CancelFunc
+	updateWatchCancel context.CancelFunc
+	settings          Settings
+	shown             bool
+	pending           string // workspace a second launch asked for before the window was ready
 }
 
 func NewApp(host *WorkspaceHost, settings Settings, settingsPath string) *App {
@@ -317,16 +319,22 @@ func applyTheme(ctx context.Context, mode string) {
 // before the window loads its first page.
 func (a *App) startup(ctx context.Context) {
 	watchCtx, cancel := context.WithCancel(ctx)
+	updateCtx, updateCancel := context.WithCancel(ctx)
 	a.mu.Lock()
 	if a.mcpWatchCancel != nil {
 		a.mcpWatchCancel()
 	}
+	if a.updateWatchCancel != nil {
+		a.updateWatchCancel()
+	}
 	a.ctx = ctx
 	a.mcpWatchCancel = cancel
+	a.updateWatchCancel = updateCancel
 	theme := a.settings.Theme
 	a.mu.Unlock()
 	applyTheme(ctx, theme)
 	go a.watchMCP(watchCtx, ctx)
+	go a.watchUpdates(updateCtx)
 }
 
 func (a *App) watchMCP(watchCtx, runtimeCtx context.Context) {
@@ -420,6 +428,10 @@ func (a *App) beforeClose(ctx context.Context) bool {
 	if a.mcpWatchCancel != nil {
 		a.mcpWatchCancel()
 		a.mcpWatchCancel = nil
+	}
+	if a.updateWatchCancel != nil {
+		a.updateWatchCancel()
+		a.updateWatchCancel = nil
 	}
 	if a.host != nil {
 		a.host.Shutdown()

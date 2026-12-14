@@ -37,6 +37,45 @@ export interface ShellState {
   ui: UIPreferences;
 }
 
+export interface UpdateAssetInfo {
+  name: string;
+  url: string;
+  size: number;
+}
+
+export interface ReleaseInfo {
+  version: string;
+  tag: string;
+  published_at?: string;
+  html_url: string;
+  notes?: string;
+  installer: UpdateAssetInfo;
+  checksum?: UpdateAssetInfo;
+}
+
+export type UpdatePhase =
+  | "idle"
+  | "downloading"
+  | "verifying"
+  | "ready"
+  | "installing"
+  | "failed";
+
+export interface UpdateState {
+  supported: boolean;
+  current_version: string;
+  auto_check: boolean;
+  checking: boolean;
+  last_checked_at?: string;
+  available: boolean;
+  skipped: boolean;
+  latest?: ReleaseInfo;
+  error?: string;
+  phase: UpdatePhase | string;
+  downloaded_bytes?: number;
+  total_bytes?: number;
+}
+
 declare global {
   interface Window {
     runtime?: {
@@ -57,6 +96,11 @@ declare global {
           GetShellState?: () => Promise<ShellState>;
           SaveUIPreferences?: (ui: UIPreferences) => Promise<void>;
           RevealInExplorer?: (target: string) => Promise<void>;
+          GetUpdateState?: () => Promise<UpdateState>;
+          CheckForUpdate?: () => Promise<UpdateState>;
+          SetUpdateAutoCheck?: (on: boolean) => Promise<void>;
+          SkipUpdateVersion?: (version: string) => Promise<void>;
+          OpenReleasePage?: () => Promise<void>;
         };
       };
     };
@@ -144,6 +188,62 @@ export async function revealInExplorer(target: string): Promise<void> {
       return;
     }
   }
+}
+
+export async function getUpdateState(): Promise<UpdateState | null> {
+  if (window.go?.main?.App?.GetUpdateState) {
+    try {
+      return await window.go.main.App.GetUpdateState();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function checkForUpdate(): Promise<UpdateState | null> {
+  if (window.go?.main?.App?.CheckForUpdate) {
+    try {
+      return await window.go.main.App.CheckForUpdate();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function setUpdateAutoCheck(on: boolean): Promise<void> {
+  if (window.go?.main?.App?.SetUpdateAutoCheck) {
+    try {
+      await window.go.main.App.SetUpdateAutoCheck(on);
+    } catch {
+      return;
+    }
+  }
+}
+
+export async function skipUpdateVersion(version: string): Promise<void> {
+  if (window.go?.main?.App?.SkipUpdateVersion) {
+    try {
+      await window.go.main.App.SkipUpdateVersion(version);
+    } catch {
+      return;
+    }
+  }
+}
+
+export async function openReleasePage(): Promise<void> {
+  if (window.go?.main?.App?.OpenReleasePage) {
+    try {
+      await window.go.main.App.OpenReleasePage();
+    } catch {
+      return;
+    }
+  }
+}
+
+export function subscribeUpdateState(handler: (state: UpdateState) => void): (() => void) | null {
+  return subscribeNativeEvent<UpdateState>("apw:update", handler);
 }
 
 export function subscribeNativeEvent<T = unknown>(

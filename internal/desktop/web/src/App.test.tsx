@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import type { AgentProfile, MCPCallLog, MCPStatusPayload, MCPThread, SessionSummary, TaskEvent, TaskJob } from './lib/api';
+import type { UpdateState } from './lib/shell';
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -817,5 +818,164 @@ describe('App chat clarity integration', () => {
     expect(specialistCard).not.toBeNull();
     expect(within(specialistCard).getByText('ทดสอบ Nvidia')).toBeInTheDocument();
     expect(within(specialistCard).queryByText('CEO Orchestrator')).toBeNull();
+  });
+
+  it('(l) handles missing shell gracefully and shows/updates top banner from apw:update events', async () => {
+    setupAppFetchMock();
+    const { unmount } = render(<App />);
+
+    await screen.findByTestId('workspace-sidebar');
+    expect(screen.queryByTestId('update-banner')).not.toBeInTheDocument();
+
+    // Open Settings -> Machine tab shows update card as not supported when shell is absent
+    fireEvent.click(screen.getByTestId('nav-rail-settings-btn'));
+    fireEvent.click(await screen.findByTestId('settings-nav-machine'));
+    expect(screen.getByTestId('settings-update-card')).toHaveTextContent(/ไม่รองรับ/);
+    expect(screen.getByTestId('settings-update-check')).toBeDisabled();
+
+    unmount();
+
+    // Now stub Wails desktop shell bindings + event subscription
+    let updateHandler: ((payload: unknown) => void) | null = null;
+    const latest012 = {
+      version: '0.1.2',
+      tag: 'v0.1.2',
+      html_url: 'https://github.com/apw-dev/apw-agent/releases/tag/v0.1.2',
+      notes: '## Release 0.1.2\n- Ready',
+      installer: {
+        name: 'APW-Setup-0.1.2.exe',
+        url: 'https://github.com/apw-dev/apw-agent/releases/download/v0.1.2/APW-Setup-0.1.2.exe',
+        size: 123,
+      },
+    };
+    const skipped012State: UpdateState = {
+      supported: true,
+      current_version: '0.1.1',
+      auto_check: true,
+      checking: false,
+      available: true,
+      skipped: true,
+      latest: latest012,
+      phase: 'idle',
+    };
+    let currentUpdateState: UpdateState = {
+      supported: true,
+      current_version: '0.1.1',
+      auto_check: true,
+      checking: false,
+      available: false,
+      skipped: false,
+      phase: 'idle',
+    };
+    const getUpdateStateMock = vi.fn(async () => currentUpdateState);
+    const openReleasePageMock = vi.fn().mockResolvedValue(undefined);
+    const skipUpdateVersionMock = vi.fn(async (version: string) => {
+      if (version === '0.1.2') {
+        currentUpdateState = skipped012State;
+      }
+    });
+
+    window.runtime = {
+      EventsOn: vi.fn((eventName, cb) => {
+        if (eventName === 'apw:update') {
+          updateHandler = cb as (payload: unknown) => void;
+        }
+        return () => {
+          if (eventName === 'apw:update') updateHandler = null;
+        };
+      }),
+    };
+    window.go = {
+      main: {
+        App: {
+          ChooseWorkspace: vi.fn().mockResolvedValue(undefined),
+          OpenWorkspace: vi.fn().mockResolvedValue(undefined),
+          SetTheme: vi.fn().mockResolvedValue(undefined),
+          GetUpdateState: getUpdateStateMock,
+          OpenReleasePage: openReleasePageMock,
+          SkipUpdateVersion: skipUpdateVersionMock,
+        },
+      },
+    };
+
+    try {
+      setupAppFetchMock();
+      render(<App />);
+      await screen.findByTestId('workspace-sidebar');
+      await waitFor(() => {
+        expect(getUpdateStateMock).toHaveBeenCalledTimes(1);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId('update-banner')).not.toBeInTheDocument();
+
+      act(() => {
+        updateHandler?.({
+          supported: true,
+          current_version: '0.1.1',
+          auto_check: true,
+          checking: false,
+          available: true,
+          skipped: false,
+          latest: latest012,
+          phase: 'idle',
+        });
+      });
+
+      const banner = await screen.findByTestId('update-banner');
+      expect(banner).toHaveTextContent('0.1.2');
+
+      fireEvent.click(screen.getByTestId('update-banner-open'));
+      expect(openReleasePageMock).toHaveBeenCalledTimes(1);
+
+      const getStateCallsBeforeSkip = getUpdateStateMock.mock.calls.length;
+      fireEvent.click(screen.getByTestId('update-banner-skip'));
+      await waitFor(() => {
+        expect(skipUpdateVersionMock).toHaveBeenCalledWith('0.1.2');
+        expect(getUpdateStateMock.mock.calls.length).toBeGreaterThan(getStateCallsBeforeSkip);
+        expect(screen.queryByTestId('update-banner')).not.toBeInTheDocument();
+      });
+
+      // Skipped event hides banner while Settings update card still shows 0.1.2 as available + (ข้ามไว้)
+      act(() => {
+        updateHandler?.(skipped012State);
+      });
+
+      expect(screen.queryByTestId('update-banner')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('nav-rail-settings-btn'));
+      fireEvent.click(await screen.findByTestId('settings-nav-machine'));
+      const settingsCard = screen.getByTestId('settings-update-card');
+      expect(settingsCard).toHaveTextContent('0.1.2');
+      expect(screen.getByTestId('settings-update-skipped')).toHaveTextContent('(ข้ามไว้)');
+
+      // A newer unskipped version shows the banner again
+      act(() => {
+        updateHandler?.({
+          supported: true,
+          current_version: '0.1.1',
+          auto_check: true,
+          checking: false,
+          available: true,
+          skipped: false,
+          latest: {
+            version: '0.1.3',
+            tag: 'v0.1.3',
+            html_url: 'https://github.com/apw-dev/apw-agent/releases/tag/v0.1.3',
+            notes: '## Release 0.1.3',
+            installer: {
+              name: 'APW-Setup-0.1.3.exe',
+              url: 'https://github.com/apw-dev/apw-agent/releases/download/v0.1.3/APW-Setup-0.1.3.exe',
+              size: 123,
+            },
+          },
+          phase: 'idle',
+        });
+      });
+      expect(await screen.findByTestId('update-banner')).toHaveTextContent('0.1.3');
+    } finally {
+      delete window.go;
+      delete window.runtime;
+    }
   });
 });

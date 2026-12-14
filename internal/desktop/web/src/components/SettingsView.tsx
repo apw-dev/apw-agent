@@ -28,6 +28,8 @@ import {
   type ProvidersPayload,
   type StatusPayload,
 } from '../lib/api';
+import type { UpdateState } from '../lib/shell';
+import { formatClock, formatLocalDate } from '../lib/time';
 import type { LangMode, ThemeMode } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
 
@@ -205,6 +207,24 @@ export interface SettingsViewProps {
   onTrustWorkspace: () => Promise<void>;
   onInitInstructions: () => Promise<void>;
   onOpenInstructions?: (path: string) => Promise<void> | void;
+  updateState?: UpdateState | null;
+  onCheckForUpdate?: () => Promise<void> | void;
+  onSetUpdateAutoCheck?: (on: boolean) => Promise<void> | void;
+  onOpenReleasePage?: () => Promise<void> | void;
+  onOpenWhatsNew?: () => void;
+}
+
+function formatUpdateCheckedAt(raw: string | undefined, lang: LangMode): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) {
+    return lang === 'th' ? 'ยังไม่เคยตรวจ' : 'Never';
+  }
+  const dateLabel = formatLocalDate(trimmed, lang);
+  if (!dateLabel) {
+    return trimmed;
+  }
+  const clock = formatClock(trimmed);
+  return clock ? `${dateLabel} ${clock}` : dateLabel;
 }
 
 export function SettingsView({
@@ -237,6 +257,11 @@ export function SettingsView({
   onTrustWorkspace,
   onInitInstructions,
   onOpenInstructions,
+  updateState = null,
+  onCheckForUpdate,
+  onSetUpdateAutoCheck,
+  onOpenReleasePage,
+  onOpenWhatsNew,
 }: SettingsViewProps) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
   const rawVersion = (version ?? status?.version ?? '').trim();
@@ -1551,7 +1576,169 @@ export function SettingsView({
                     </span>
                   </div>
                 </div>
+              </section>
 
+              {(() => {
+                const updateSupported = Boolean(updateState?.supported);
+                const updateChecking = Boolean(updateState?.checking);
+                const autoCheckOn = Boolean(updateState?.auto_check);
+                const rawUpdateVer = (updateState?.current_version || rawVersion || '').trim();
+                const currentVerBadge = !rawUpdateVer
+                  ? ''
+                  : rawUpdateVer.toLowerCase() === 'dev'
+                    ? tr('dev build', 'รุ่นพัฒนา')
+                    : /^v/i.test(rawUpdateVer)
+                      ? rawUpdateVer
+                      : `v${rawUpdateVer}`;
+                const lastCheckedLabel = formatUpdateCheckedAt(updateState?.last_checked_at, lang);
+
+                return (
+                  <section data-testid="settings-update-card" className={cardClass}>
+                    <div className={rowClass}>
+                      <div className={rowTextClass}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className={rowTitleClass}>{tr('Updates', 'อัปเดต')}</p>
+                          {currentVerBadge && (
+                            <span className="rounded-full border border-zinc-200 bg-zinc-100 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
+                              {currentVerBadge}
+                            </span>
+                          )}
+                        </div>
+                        <p className={rowDescClass} title={updateState?.last_checked_at || undefined}>
+                          {tr('Last checked:', 'ตรวจล่าสุด:')} {lastCheckedLabel}
+                        </p>
+                        <div data-testid="settings-update-status" className="mt-1.5 text-[13px]">
+                          {!updateSupported ? (
+                            <p className="text-zinc-500 dark:text-zinc-400">
+                              {tr(
+                                'Updates are not supported in dev builds or on this OS.',
+                                'ไม่รองรับการอัปเดตอัตโนมัติในรุ่นพัฒนา (dev build) หรือระบบปฏิบัติการนี้'
+                              )}
+                            </p>
+                          ) : updateChecking ? (
+                            <p className="text-zinc-600 dark:text-zinc-300">
+                              {tr('Checking for updates...', 'กำลังตรวจหาอัปเดต...')}
+                            </p>
+                          ) : updateState?.error ? (
+                            <div className="flex flex-wrap items-center gap-2 text-rose-600 dark:text-rose-400">
+                              <span>{updateState.error}</span>
+                              <button
+                                type="button"
+                                onClick={() => void onCheckForUpdate?.()}
+                                className="font-medium underline underline-offset-2 hover:text-rose-500 dark:hover:text-rose-300"
+                              >
+                                {tr('Retry', 'ลองใหม่')}
+                              </button>
+                            </div>
+                          ) : updateState?.available && updateState.latest ? (
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="font-medium text-sky-600 dark:text-sky-400">
+                                {tr(
+                                  `APW v${updateState.latest.version} is available`,
+                                  `มี APW v${updateState.latest.version} พร้อมให้อัปเดต`
+                                )}
+                              </span>
+                              {updateState.skipped && (
+                                <span
+                                  data-testid="settings-update-skipped"
+                                  className="text-xs text-zinc-500 dark:text-zinc-400"
+                                >
+                                  {tr('(skipped)', '(ข้ามไว้)')}
+                                </span>
+                              )}
+                              {onOpenWhatsNew && (
+                                <button
+                                  type="button"
+                                  onClick={onOpenWhatsNew}
+                                  className="text-xs font-medium text-zinc-600 underline underline-offset-2 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
+                                >
+                                  {tr("What's new", 'มีอะไรใหม่')}
+                                </button>
+                              )}
+                              {onOpenReleasePage && (
+                                <button
+                                  type="button"
+                                  onClick={() => void onOpenReleasePage()}
+                                  className="text-xs font-medium text-sky-600 underline underline-offset-2 hover:text-sky-500 dark:text-sky-400"
+                                >
+                                  {tr('Update', 'อัปเดต')}
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <p className="text-emerald-600 dark:text-emerald-400">
+                              {tr('You are up to date.', 'APW เป็นเวอร์ชันล่าสุดแล้ว')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="shrink-0">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          data-testid="settings-update-check"
+                          disabled={!updateSupported || updateChecking}
+                          onClick={() => void onCheckForUpdate?.()}
+                        >
+                          {updateChecking ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="size-3.5" />
+                          )}
+                          <span>
+                            {updateChecking
+                              ? tr('Checking...', 'กำลังตรวจ...')
+                              : tr('Check now', 'ตรวจหาอัปเดต')}
+                          </span>
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className={rowClass}>
+                      <div className={rowTextClass}>
+                        <p className={rowTitleClass}>
+                          {tr('Automatically check for updates', 'ตรวจหาอัปเดตอัตโนมัติ')}
+                        </p>
+                        <p className={rowDescClass}>
+                          {tr(
+                            'Check GitHub Releases in the background every 12 hours.',
+                            'ตรวจหาเวอร์ชันใหม่จาก GitHub Releases เบื้องหลังทุก 12 ชั่วโมง'
+                          )}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        data-testid="settings-update-autocheck"
+                        aria-checked={autoCheckOn}
+                        aria-label={tr(
+                          'Automatically check for updates',
+                          'ตรวจหาอัปเดตอัตโนมัติ'
+                        )}
+                        disabled={!updateSupported}
+                        onClick={() => void onSetUpdateAutoCheck?.(!autoCheckOn)}
+                        className={cn(
+                          'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                          autoCheckOn
+                            ? 'border-sky-600 bg-sky-600 dark:border-sky-500 dark:bg-sky-500'
+                            : 'border-zinc-300 bg-zinc-200 dark:border-zinc-700 dark:bg-zinc-800'
+                        )}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'inline-block size-4 rounded-full bg-white shadow-xs transition-transform',
+                            autoCheckOn ? 'translate-x-5.5' : 'translate-x-1'
+                          )}
+                        />
+                      </button>
+                    </div>
+                  </section>
+                );
+              })()}
+
+              <section className={cardClass}>
                 {/* Repository Trust Status */}
                 <div className={rowClass}>
                   <div className={rowTextClass}>
