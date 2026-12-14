@@ -5,18 +5,18 @@
 # APW — Apiwat Agent
 
 **Your AI coding team on the desktop.**
-It plans, edits and tests in a safe copy of your repo, and only touches your files when you say so.
+It plans, edits and tests in a separate Git worktree, and only touches your files when you approve.
 
-*ทีม AI ช่วยเขียนโค้ดบนเครื่องคุณ วางแผน แก้ และทดสอบในสำเนาที่ปลอดภัย ไม่แตะไฟล์จริงจนกว่าคุณจะอนุมัติ*
+**English** · [ภาษาไทย](README.th.md)
 
 [![Latest release](https://img.shields.io/github/v/release/apw-dev/apw-agent?label=release&color=0A84FF)](https://github.com/apw-dev/apw-agent/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/apw-dev/apw-agent/total?color=34C759)](https://github.com/apw-dev/apw-agent/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D4?logo=windows&logoColor=white)](#install)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D4?logo=windows&logoColor=white)](#-quick-start)
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](go.mod)
 [![Desktop](https://img.shields.io/badge/Wails_v2-React_19-61DAFB?logo=react&logoColor=white)](internal/desktop/web)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[**Download for Windows**](https://github.com/apw-dev/apw-agent/releases/latest) · [Quick start](#quick-start) · [Features](#features) · [Docs](#further-reading)
+[**Download for Windows**](https://github.com/apw-dev/apw-agent/releases/latest) · [Quick start](#-quick-start) · [Features](#-features) · [Full guide](#-full-guide)
 
 <img src="docs/images/agents.png" alt="APW desktop: agent team with a CEO lead" width="860">
 
@@ -24,20 +24,19 @@ It plans, edits and tests in a safe copy of your repo, and only touches your fil
 
 ---
 
-## Why APW?
+## 💡 Why APW?
 
-You describe a feature or a bug fix. APW:
+Most coding assistants edit the files in your project directly. If the change is wrong, you clean up the mess. **APW works the other way round:**
 
-1. **Plans** the change and writes acceptance criteria before editing anything.
-2. **Edits** the code in an isolated Git worktree, never in your working folder.
-3. **Verifies** it with your project's own format, lint, build and test commands, and repairs failures on its own.
-4. **Asks you** to review the diff and apply it. Nothing reaches your files until you approve (unless you choose `auto` mode).
-
-Use it from the **desktop app** (`APW.exe`), an **interactive terminal shell** (`apw`), one-shot **CLI commands**, an **editor** that speaks the Agent Client Protocol, or **Gemini on the web** through MCP. All of them talk to one background service, `apwd`, so tasks keep running when you close a window.
+- 🛡️ **Edits in a separate copy.** Every change happens in its own Git worktree. Your working folder stays untouched until the change passes your checks and you press **Apply**.
+- 🧠 **Two brains.** The **Architect** plans and reviews with your strongest model; the **Reflex** writes patches and fixes failures with a fast, cheaper one.
+- 🧪 **Self-healing verification.** APW runs your project's own `lint`, `build` and `test` (plus a headless browser check for web apps) and repairs failures until they pass.
+- 🔄 **Any model, with failover.** Signed-in Antigravity, Claude Code or Codex, API keys, Ollama or LM Studio. When a model hits its quota, APW switches to your backup.
+- 💻 **Use it your way.** Desktop app (`APW.exe`), terminal shell (`apw`), one-shot CLI, editors through the Agent Client Protocol, or Gemini on the web through MCP. All share one background service, `apwd`, so tasks keep running when you close a window.
 
 ---
 
-## Features
+## ✨ Features
 
 <table>
 <tr>
@@ -64,21 +63,7 @@ APW runs an MCP server for your agents. Add it as a custom connector in Gemini a
 <td valign="top">
 
 ### 🔌 Bring any model
-Presets for **Gemini, OpenAI, Claude, NVIDIA, OpenRouter, Groq, DeepSeek, Ollama** or any OpenAI-compatible endpoint. **Test connection** lists the provider's models without spending tokens. Signed-in CLIs (Antigravity, Claude Code, Codex) work too.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### 🛡️ Safe by default
-Every change happens in a separate worktree. New folders start untrusted, verification can run in a sandbox, and apply checks for conflicts before it writes anything.
-
-</td>
-<td valign="top">
-
-### ✅ Verified, not just generated
-Go, Node/TypeScript, Rust, Python, .NET and static sites are detected automatically. Web apps also get a headless browser check that catches blank pages and runtime errors.
+Presets for **Gemini, OpenAI, Claude, NVIDIA, OpenRouter, Groq, DeepSeek, Ollama** or any OpenAI-compatible endpoint. **Test connection** lists the provider's models without spending tokens.
 
 </td>
 </tr>
@@ -91,36 +76,82 @@ Go, Node/TypeScript, Rust, Python, .NET and static sites are detected automatica
 
 ---
 
-## Contents
+## 🚀 Quick start
 
-- [Quick start](#quick-start)
-- [Requirements](#requirements)
-- [Install](#install)
-- [First run in 4 steps](#first-run-in-4-steps)
-- [Using the desktop app](#using-the-desktop-app)
-- [Connect Gemini through MCP](#connect-gemini-through-mcp)
-- [Using the terminal shell](#using-the-terminal-shell)
-- [Approval modes](#approval-modes)
-- [Which command do I need?](#which-command-do-i-need)
-- [Supported projects & verification](#supported-projects--verification)
-- [Configuration](#configuration)
-- [Safety](#safety)
-- [More integrations](#more-integrations)
-- [Troubleshooting](#troubleshooting)
-- [Upgrading](#upgrading)
-- [Further reading](#further-reading)
+### 1. Install
+
+- **Windows:** download `APW-Setup-<version>.exe` from the [latest release](https://github.com/apw-dev/apw-agent/releases/latest) and run it.
+- **From source** (Go 1.27+):
+
+  ```bash
+  git clone https://github.com/apw-dev/apw-agent.git
+  cd apw-agent
+  go install ./cmd/...
+  ```
+
+### 2. Connect a model
+
+Open APW and add a model under **Settings → AI providers**, or from your project folder:
+
+```bash
+apw auth    # finds signed-in accounts, API keys and local servers such as Ollama
+apw model   # pick the Architect and Reflex models
+```
+
+### 3. Trust the project and give it a task
+
+```bash
+apw trust   # allow APW to run this project's build and test commands
+apw run "Add a --json flag to the export command and cover it with a test"
+```
+
+APW plans, edits in a worktree, verifies, shows a summary and asks `Apply ... [y/N]`.
+
+> 💡 Prefer a window? Run `apw desktop`, or start **APW** from the Start Menu.
 
 ---
 
-## Quick start
+## 🛠️ Cheat sheet
 
-1. **Download** `APW-Setup-<version>.exe` from the [latest release](https://github.com/apw-dev/apw-agent/releases/latest) and run it.
-2. **Open APW**, pick your project folder, and add a model under **Settings → AI providers** (or sign in to Antigravity, Claude Code or Codex).
-3. **Type a task**, for example *"Add a --json flag to the export command and cover it with a test"*, then review the diff and apply.
+| I want to… | Command |
+| :--- | :--- |
+| Make a change, test it, then review the diff before applying | `apw run "<task>"` |
+| Make a change and apply it automatically when tests pass | `apw run --auto "<task>"` |
+| Get a plan only (no edits) | `apw plan "<task>"` |
+| Get a code review with `file:line` citations | `apw review "<what to check>"` |
+| See or apply a task's diff | `apw diff <id>` / `apw apply <id>` |
+| Continue a task that stopped halfway | `apw resume [id]` |
 
 ---
 
-## Requirements
+## ✨ Connect Gemini through MCP
+
+Let **Gemini on the web** work on your project with your agent team, without an API key.
+
+1. In APW, open **MCP** and press **Start server**.
+2. Press **Open online link** to start a public HTTPS link for this machine (named Cloudflare tunnel, set under *Advanced settings*).
+3. Copy the **CEO** URL and add it as a custom connector on Gemini's [Connectors page](https://gemini.google.com/customize/connectors) (APW's **Gemini Connectors** button opens it).
+4. Ask Gemini for a task. Each step appears live in APW: file reads, edits, commands, handoffs to teammates, and the finish summary.
+
+Tools exposed to Gemini include `workspace_info`, `list_files`, `search_code`, `read_file`, `batch_read_files`, `write_file`, `patch_file`, `run_command`, `git_diff`, `list_team_agents`, `delegate_as_agent` and `finish_turn`. You can require a token, choose which agents are exposed, and approve risky commands from the app. The tunnel process stops together with APW.
+
+---
+
+## 🛡️ Safety in one minute
+
+- **Your folder stays untouched** until you apply, and apply checks for conflicts with your own edits.
+- **New folders start untrusted.** APW can read, plan and review, but runs the project's install, build and test scripts only after `apw trust`.
+- **A worktree is not a sandbox.** Trust only repositories you would run yourself, or turn on the `restricted` or `docker` [sandbox](#-full-guide).
+- **Keys stay on your machine.** API keys are stored locally, never shown back in the UI, and errors are redacted.
+
+---
+
+## 📖 Full guide
+
+<details>
+<summary><b>Requirements & install options</b></summary>
+
+### Requirements
 
 - **Git**. APW works inside Git repositories.
 - **At least one AI model**, any of:
@@ -131,68 +162,25 @@ Go, Node/TypeScript, Rust, Python, .NET and static sites are detected automatica
 - **Your project's own toolchain** (Go, Node.js, Rust, Python, .NET, …) so APW can build and test the changes it makes.
 - For building from source: **Go 1.27+** (and Node.js for the desktop frontend).
 
----
+### Install
 
-## Install
-
-### Option A: Windows installer (recommended)
-
-Download `APW-Setup-<version>.exe` from [Releases](https://github.com/apw-dev/apw-agent/releases/latest) and run it. It installs `APW.exe`, `apw.exe`, and `apwd.exe`, adds a Start Menu shortcut and an uninstaller, and can optionally add APW to your `PATH`. Each release ships `.sha256` files so you can check the download.
+**Windows installer (recommended).** Run `APW-Setup-<version>.exe`. It installs `APW.exe`, `apw.exe`, and `apwd.exe`, adds a Start Menu shortcut and an uninstaller, and can optionally add APW to your `PATH`. Each release ships `.sha256` files so you can check the download.
 
 > The builds are not code-signed yet, so Windows SmartScreen may warn you. Choose **More info → Run anyway** if you trust the source.
 
-### Option B: Portable ZIP
+**Portable ZIP.** Extract the ZIP into one folder. Keep `APW.exe` (shipped as `apw-desktop.exe`), `apw.exe`, and `apwd.exe` **together in the same folder**: the CLI and the desktop app always prefer the `apwd.exe` next to them.
 
-Extract the ZIP into one folder. Keep `APW.exe` (shipped as `apw-desktop.exe`), `apw.exe`, and `apwd.exe` **together in the same folder**: the CLI and the desktop app always prefer the `apwd.exe` next to them. Add that folder to `PATH`, or run the programs by their full path.
+**From source.** `go install ./cmd/...` installs the `apw` CLI and the `apwd` daemon. To build the desktop app and the installer, see [docs/release.md](docs/release.md). Check the install with `apw version`.
 
-### Option C: Build from source
+</details>
 
-```bash
-git clone https://github.com/apw-dev/apw-agent.git
-cd apw-agent
-go install ./cmd/...
-```
-
-This installs the `apw` CLI and the `apwd` daemon. To build the desktop app and the installer, see [docs/release.md](docs/release.md).
-
-Check the install:
-
-```bash
-apw version
-```
-
----
-
-## First run in 4 steps
-
-### 1. Open your project
-
-```bash
-cd path/to/your-project
-apw              # terminal shell
-apw desktop      # or the desktop app
-```
-
-`apw` starts the background service `apwd` automatically.
-
-### 2. Connect a model
-
-```bash
-apw auth
-```
-
-APW detects the accounts and local servers you already have (AGY, Claude Code, Codex/OpenAI, Anthropic API, Ollama) and lists the models it found. In the desktop app, open **Settings → AI providers**, pick a preset, paste your key and press **Test connection**.
-
-### 3. Choose your two models
-
-APW uses two roles:
+<details>
+<summary><b>The two roles: Architect and Reflex</b></summary>
 
 | Role | What it does | Good choice |
 | --- | --- | --- |
 | **Architect** (Brain 2) | Plans larger changes and reviews code | Your strongest model |
 | **Reflex** (Brain 1) | Answers quick questions, writes patches, fixes build/test failures | A fast, cheaper model |
-
-Pick them with:
 
 ```bash
 apw model                          # interactive picker
@@ -202,34 +190,19 @@ apw model set reflex <provider>
 
 In the desktop app use **Settings** (`Ctrl+,`). Until both roles point at a real model, APW refuses tasks and tells you which models it found or what to connect.
 
-### 4. Trust the project, then give it a task
+</details>
 
-New folders start **untrusted**: APW can read, plan, and review, but it will not run your project's install/build/test scripts. When you are sure the repository is safe to execute:
-
-```bash
-apw trust
-```
-
-Then describe what you want:
-
-```bash
-apw run "Add a --json flag to the export command and cover it with a test"
-```
-
-APW plans, edits in a worktree, verifies, shows a summary, and asks `Apply ... [y/N]`. You can also apply later with `apw apply <task-id>`.
-
----
-
-## Using the desktop app
+<details>
+<summary><b>Using the desktop app</b></summary>
 
 Start it from the Start Menu, by running `APW.exe`, or with `apw desktop`. (If `APW.exe` is missing, `apw desktop` opens the same UI in an Edge app window.)
 
-- **Chats** — history of every conversation, grouped per agent and per team job. Start a new chat with any agent.
-- **Agents** — create, edit, duplicate and delete agents; save your own templates; choose the CEO.
-- **MCP** — turn on the MCP server, open the online link, copy each agent's URL, and follow Gemini's work live.
-- **Settings** — a full-screen page for general options, appearance, AI providers, CEO & team, MCP and this machine.
-- **Review panel** — read the split or unified diff, verification logs, and acceptance results, then apply or discard.
-- **Language & theme** — English / Thai UI, light and dark themes, adjustable text size.
+- **Chats**: history of every conversation, grouped per agent and per team job. Start a new chat with any agent.
+- **Agents**: create, edit, duplicate and delete agents; save your own templates; choose the CEO.
+- **MCP**: turn on the MCP server, open the online link, copy each agent's URL, and follow Gemini's work live.
+- **Settings**: a full-screen page for general options, appearance, AI providers, CEO & team, MCP and this machine.
+- **Review panel**: read the split or unified diff, verification logs, and acceptance results, then apply or discard.
+- **Language & theme**: English / Thai UI, light and dark themes, adjustable text size.
 
 | Shortcut | Action |
 | --- | --- |
@@ -241,24 +214,10 @@ Start it from the Start Menu, by running `APW.exe`, or with `apw desktop`. (If `
 
 To trust a folder in the desktop app, use the workspace popover (or run `apw trust` in that folder).
 
----
+</details>
 
-## Connect Gemini through MCP
-
-APW can act as an MCP server so **Gemini on the web** can work on your project with your agent team, without an API key.
-
-1. In APW, open **MCP** and press **Start server**.
-2. Press **Open online link** to start a public HTTPS link for this machine (named Cloudflare tunnel, set under *Advanced settings*).
-3. Copy the **CEO** URL and add it as a custom connector on Gemini's [Connectors page](https://gemini.google.com/customize/connectors) (APW's **Gemini Connectors** button opens it).
-4. Ask Gemini for a task. Each step appears live in APW: file reads, edits, commands, handoffs to teammates, and the finish summary.
-
-Tools exposed to Gemini include `workspace_info`, `list_files`, `search_code`, `read_file`, `batch_read_files`, `write_file`, `patch_file`, `run_command`, `git_diff`, `list_team_agents`, `delegate_as_agent` and `finish_turn`. You can require a token, limit which agents are exposed, and approve risky commands from the app.
-
-> The tunnel process stops together with APW, and leftover tunnel processes from a crash are cleaned up the next time the link starts.
-
----
-
-## Using the terminal shell
+<details>
+<summary><b>Using the terminal shell</b></summary>
 
 Run `apw` with no arguments to open the shell. Type a task in plain words, or a question; simple questions get a direct answer without starting a task.
 
@@ -288,9 +247,10 @@ apw > _
 | `/new`, `/clear` | New session, redraw screen |
 | `/quit` | Leave the shell (`apwd` keeps running). `Ctrl+C` twice or `Ctrl+D` also exits |
 
----
+</details>
 
-## Approval modes
+<details>
+<summary><b>Approval modes</b></summary>
 
 | Mode | Edits files? | Runs build/test? | Needs `apw trust`? | Applies to your folder |
 | --- | --- | --- | --- | --- |
@@ -301,9 +261,10 @@ apw > _
 
 Set the default with `"approval"` in `apw.json` or under **Settings → CEO & team**, switch live with `/mode` or `Shift+Tab`, or use the CLI flags `--auto` / `--no-verify`.
 
----
+</details>
 
-## Which command do I need?
+<details>
+<summary><b>All commands</b></summary>
 
 | I want to… | Command |
 | --- | --- |
@@ -323,9 +284,10 @@ Set the default with `"approval"` in `apw.json` or under **Settings → CEO & te
 
 Every task command accepts `--config <path>` to use a different `apw.json`. Run `apw help` for the full list.
 
----
+</details>
 
-## Supported projects & verification
+<details>
+<summary><b>Supported projects & verification</b></summary>
 
 APW detects your stack from the files at the repository root and runs these checks in the worktree:
 
@@ -354,13 +316,12 @@ APW detects your stack from the files at the repository root and runs these chec
 }
 ```
 
----
+</details>
 
-## Configuration
+<details>
+<summary><b>Configuration (<code>apw.json</code>)</b></summary>
 
 APW reads **`apw.json`** in your project root. `apw auth`, `apw model`, and the desktop Settings write it for you; [`apw.example.json`](apw.example.json) shows every section. Do not overwrite an existing `apw.json` with the example file.
-
-Commonly changed settings:
 
 ```json
 {
@@ -387,14 +348,14 @@ Commonly changed settings:
 
 **Project instructions**: put an **`APW.md`** (or `AGENTS.md`) in the repository root with your conventions: style rules, architecture rules, preferred UI language, and so on. APW adds up to 12 KiB of it to every plan, review, and patch prompt. It cannot override APW's safety rules.
 
----
+</details>
 
-## Safety
+<details>
+<summary><b>Safety & sandbox</b></summary>
 
 - **Your folder stays untouched** until you apply. Work happens in a separate worktree: `%LOCALAPPDATA%\apw\wt\<workspace>\<task>` on Windows, `~/.cache/apw/wt/...` on Linux.
 - **Apply checks for conflicts.** If you edited the same files meanwhile, APW detects it instead of overwriting your work.
 - **Untrusted by default.** Repository scripts run only after `apw trust`. A worktree alone does **not** protect you from malicious build or test code; trust only repositories you would run yourself.
-- **Keys stay on your machine.** API keys are stored locally and never shown back in the UI; connection tests run on your machine and errors are redacted.
 - **Sandbox for untrusted code.** Run verification with OS or container isolation:
 
   ```json
@@ -414,9 +375,10 @@ Commonly changed settings:
 
 See [docs/task-lifecycle.md](docs/task-lifecycle.md) for the full security model.
 
----
+</details>
 
-## More integrations
+<details>
+<summary><b>More integrations</b></summary>
 
 ```bash
 apw issue 42     # GitHub issue → verified fix on a new branch → draft PR (needs gh)
@@ -428,9 +390,10 @@ apw eval         # Benchmark APW on fixture repos with hidden tests (see docs/ev
 - **`apw issue`** asks before pushing, uses a clean `apw/issue-<n>-...` branch, and never touches your local working tree.
 - **`apw acp`** exposes the same modes (`ask`, `auto`, `plan`, `unverified`), live progress, and apply prompts to your editor.
 
----
+</details>
 
-## Troubleshooting
+<details>
+<summary><b>Troubleshooting</b></summary>
 
 | Problem | Fix |
 | --- | --- |
@@ -445,9 +408,10 @@ apw eval         # Benchmark APW on fixture repos with hidden tests (see docs/ev
 | Disk usage grows | `apw cleanup --dry-run` shows what would be removed; stop the daemon first for a full prune. |
 | Windows SmartScreen blocks the installer | The build is unsigned. Choose **More info → Run anyway** if you trust the source. |
 
----
+</details>
 
-## Upgrading
+<details>
+<summary><b>Upgrading</b></summary>
 
 1. Check running work with `apw tasks`, then stop the daemon: `apw daemon stop`.
 2. Close all `apw` shells and `APW.exe` windows. (The installer also closes APW processes in its own folder.)
@@ -456,9 +420,11 @@ apw eval         # Benchmark APW on fixture repos with hidden tests (see docs/ev
 5. Keep your project's `apw.json`, `.apw`, and `.git` folders as they are.
 6. Start APW again, check `apw tasks`, and `apw resume` anything that was interrupted.
 
+</details>
+
 ---
 
-## Further reading
+## 📚 Further reading
 
 - [Architecture & internals](docs/architecture.md): how the Reflex/Architect engines, surgeon, and sandbox work
 - [Task lifecycle & security model](docs/task-lifecycle.md)
