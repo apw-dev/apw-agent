@@ -21,6 +21,8 @@ type manageMCPRequest struct {
 	RequireAuth        *bool   `json:"require_auth,omitempty"`
 	RequireAPWApproval *bool   `json:"require_apw_approval,omitempty"`
 	SkipClientConfirm  *bool   `json:"skip_client_confirm,omitempty"`
+	RunCommandEnabled  *bool   `json:"run_command_enabled,omitempty"`
+	TokenTTLHours      *int    `json:"token_ttl_hours,omitempty"`
 	AutoStart          *bool   `json:"auto_start,omitempty"`
 	CustomPublicURL    *string `json:"custom_public_url,omitempty"`
 	TunnelToken        *string `json:"tunnel_token,omitempty"`
@@ -184,12 +186,19 @@ func (s *Server) handleManageMCP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "mcp_config_error", err.Error())
 			return
 		}
+	case "renew_token":
+		if err := mgr.RenewToken(); err != nil {
+			writeError(w, http.StatusInternalServerError, "mcp_config_error", err.Error())
+			return
+		}
 	case "update_settings":
 		if err := mgr.UpdateSettings(mcpserver.SettingsPatch{
 			Port:               req.Port,
 			RequireAuth:        req.RequireAuth,
 			RequireAPWApproval: req.RequireAPWApproval,
 			SkipClientConfirm:  req.SkipClientConfirm,
+			RunCommandEnabled:  req.RunCommandEnabled,
+			TokenTTLHours:      req.TokenTTLHours,
 			AutoStart:          req.AutoStart,
 			CustomPublicURL:    req.CustomPublicURL,
 			TunnelToken:        req.TunnelToken,

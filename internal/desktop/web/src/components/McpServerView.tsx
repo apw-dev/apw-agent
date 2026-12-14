@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Button, cn } from '../framework/primitives';
 import type { ApprovalsPayload, MCPAgentEndpoint, MCPStatusPayload } from '../lib/api';
+import { formatClock, formatLocalDate } from '../lib/time';
 import type { LangMode } from '../types/workspace';
 
 const JWT_TOKEN_RE = /\beyJ(?:[A-Za-z0-9_+/=-]+(?:\.[A-Za-z0-9_+/=-]+)+|[A-Za-z0-9_+/=-]{8,})/g;
@@ -331,6 +332,20 @@ export function McpServerView({
               className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-400"
             >
               {tunnelErrorText}
+            </div>
+          )}
+          {(mcp?.locked_clients ?? 0) > 0 && (
+            <div
+              data-testid="mcp-locked-clients"
+              className="mt-3 flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] font-medium text-rose-500 dark:text-rose-400"
+            >
+              <ShieldAlert className="size-3.5 shrink-0" />
+              <span>
+                {tr(
+                  `${mcp?.locked_clients} clients temporarily blocked`,
+                  `บล็อกชั่วคราว ${mcp?.locked_clients} เครื่อง`
+                )}
+              </span>
             </div>
           )}
         </div>
@@ -674,7 +689,7 @@ export function McpServerView({
               </div>
               <input
                 type="checkbox"
-                checked={mcp?.skip_client_confirm !== false}
+                checked={Boolean(mcp?.skip_client_confirm)}
                 onChange={(e) =>
                   void runAction(
                     { action: 'update_settings', skip_client_confirm: e.target.checked },
@@ -694,18 +709,46 @@ export function McpServerView({
                 </p>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                   {tr(
-                    'Off (recommended for Gemini DevMode): Gemini already prompts confirmation; prevents 60s timeout.',
-                    'ปิดไว้ (แนะนำสำหรับ Gemini DevMode): ให้ Gemini ถามยืนยันครั้งเดียว ไม่ค้างชน timeout 60 วินาที'
+                    'Recommended: confirm every write and command in APW. Turn off only if you approve in Gemini.',
+                    'แนะนำให้เปิด: ยืนยันทุกการแก้ไขและทุกคำสั่งใน APW ปิดเฉพาะเมื่อคุณยืนยันใน Gemini เองแล้ว'
                   )}
                 </p>
               </div>
               <input
                 type="checkbox"
-                checked={Boolean(mcp?.require_apw_approval)}
+                checked={mcp?.require_apw_approval !== false}
                 onChange={(e) =>
                   void runAction(
                     { action: 'update_settings', require_apw_approval: e.target.checked },
                     e.target.checked ? tr('APW Desktop double-gate enabled.', 'เปิดการยืนยันซ้ำใน APW Desktop แล้ว') : tr('Client-only confirmation enabled.', 'ใช้การยืนยันฝั่ง Client อย่างเดียวแล้ว')
+                  )
+                }
+                className="size-4 rounded accent-blue-600"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-zinc-50 px-3.5 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950">
+              <div>
+                <p className="font-medium text-zinc-900 dark:text-zinc-100">
+                  {tr('Allow run_command (build/test commands)', 'อนุญาต run_command (รันคำสั่ง build/test)')}
+                </p>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {tr(
+                    'Off is safer: AI can read and edit files but cannot run commands',
+                    'ปิดไว้ปลอดภัยกว่า AI จะอ่านและแก้ไฟล์ได้ แต่รันคำสั่งไม่ได้'
+                  )}
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                data-testid="mcp-run-command-toggle"
+                checked={Boolean(mcp?.run_command_enabled)}
+                onChange={(e) =>
+                  void runAction(
+                    { action: 'update_settings', run_command_enabled: e.target.checked },
+                    e.target.checked
+                      ? tr('run_command enabled.', 'เปิดอนุญาต run_command แล้ว')
+                      : tr('run_command disabled.', 'ปิด run_command แล้ว')
                   )
                 }
                 className="size-4 rounded accent-blue-600"
@@ -746,6 +789,64 @@ export function McpServerView({
                 >
                   <RefreshCw className="size-3.5" />
                 </Button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="mcp-token-ttl" className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    {tr('Token expires', 'อายุ token')}
+                  </label>
+                  <select
+                    id="mcp-token-ttl"
+                    data-testid="mcp-token-ttl"
+                    disabled={busy}
+                    value={String(mcp?.token_ttl_hours ?? 168)}
+                    onChange={(e) =>
+                      void runAction(
+                        { action: 'update_settings', token_ttl_hours: Number(e.target.value) },
+                        tr('Updated token expiry.', 'บันทึกอายุ token แล้ว')
+                      )
+                    }
+                    className="h-7 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="0">{tr('Never', 'ไม่หมดอายุ')}</option>
+                    <option value="24">{tr('24 hours', '24 ชั่วโมง')}</option>
+                    <option value="168">{tr('7 days', '7 วัน')}</option>
+                    <option value="720">{tr('30 days', '30 วัน')}</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {mcp?.token_expired ? (
+                    <span
+                      data-testid="mcp-token-expiry"
+                      className="inline-flex items-center rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-500 dark:text-rose-400"
+                    >
+                      {tr('Expired', 'หมดอายุแล้ว')}
+                    </span>
+                  ) : (mcp?.token_ttl_hours ?? 168) === 0 || !mcp?.token_expires_at ? (
+                    <span data-testid="mcp-token-expiry" className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {tr('Never expires', 'ไม่หมดอายุ')}
+                    </span>
+                  ) : (
+                    <span data-testid="mcp-token-expiry" className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {(() => {
+                        const dateStr = formatLocalDate(mcp.token_expires_at, lang);
+                        const clockStr = formatClock(mcp.token_expires_at);
+                        const formatted = dateStr ? (clockStr ? `${dateStr} ${clockStr}` : dateStr) : mcp.token_expires_at;
+                        return tr(`Expires ${formatted}`, `หมดอายุ ${formatted}`);
+                      })()}
+                    </span>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="mcp-token-renew"
+                    disabled={busy}
+                    onClick={() => void runAction({ action: 'renew_token' }, tr('Renewed token expiry.', 'ต่ออายุ token แล้ว'))}
+                  >
+                    <span>{tr('Renew', 'ต่ออายุ')}</span>
+                  </Button>
+                </div>
               </div>
             </div>
 
@@ -946,12 +1047,12 @@ export function McpServerView({
                       cls: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400',
                       label: tr('Read-Only', 'อ่านอย่างเดียว'),
                     }
-                  : mcp?.require_apw_approval
+                  : mcp?.require_apw_approval !== false
                     ? {
                         cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
                         label: tr('Write · APW Approval', 'แก้ไขได้ · ขออนุมัติใน APW'),
                       }
-                    : mcp?.skip_client_confirm !== false
+                    : Boolean(mcp?.skip_client_confirm)
                       ? {
                           cls: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-400',
                           label: tr('Write · Skip-confirm hint (Gemini may still ask)', 'แก้ไขได้ · ส่ง hint ข้ามยืนยัน (Gemini อาจยังถาม)'),

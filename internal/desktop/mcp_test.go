@@ -364,3 +364,119 @@ func TestDesktopMCPDeleteThreadEndpoint(t *testing.T) {
 	}
 }
 
+func TestDesktopMCPSecuritySettingsAndRenewToken(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(ws, "apw.json")
+	cfgJSON := `{"workspace": ` + strconv.Quote(ws) + `, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APW_GLOBAL_AGENTS_PATH", filepath.Join(tmp, "agents.json"))
+
+	srv := NewServer(cfgPath, "test")
+	mgr := mcpserver.NewManager(filepath.Join(tmp, "mcp.json"))
+	srv.MCP = mgr
+	defer mgr.Stop()
+
+	h := srv.Handler()
+	post := func(body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/api/mcp", bytes.NewReader(raw))
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Authorization", "Bearer "+srv.Token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Default security snapshot values.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/mcp", nil)
+	getReq.Host = "127.0.0.1:8080"
+	getReq.Header.Set("Authorization", "Bearer "+srv.Token)
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/mcp, got %d", getRec.Code)
+	}
+	var initSnap mcpserver.StatusSnapshot
+	if err := json.Unmarshal(getRec.Body.Bytes(), &initSnap); err != nil {
+		t.Fatal(err)
+	}
+	if initSnap.RunCommandEnabled {
+		t.Fatal("expected run_command_enabled=false by default")
+	}
+	if !initSnap.RequireAPWApproval {
+		t.Fatal("expected require_apw_approval=true by default")
+	}
+	if initSnap.SkipClientConfirm {
+		t.Fatal("expected skip_client_confirm=false by default")
+	}
+	if initSnap.TokenTTLHours != 168 || initSnap.TokenExpiresAt == "" || initSnap.TokenExpired {
+		t.Fatalf("expected default token ttl 168 with non-empty expiry, got %+v", initSnap)
+	}
+
+	// Toggle run_command_enabled via update_settings.
+	enableRec := post(map[string]any{"action": "update_settings", "run_command_enabled": true})
+	if enableRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 enabling run_command_enabled, got %d: %s", enableRec.Code, enableRec.Body.String())
+	}
+	var snap1 mcpserver.StatusSnapshot
+	if err := json.Unmarshal(enableRec.Body.Bytes(), &snap1); err != nil {
+		t.Fatal(err)
+	}
+	if !snap1.RunCommandEnabled {
+		t.Fatal("expected run_command_enabled=true after update_settings")
+	}
+	hasRunCmd := false
+	for _, td := range snap1.Tools {
+		if td.Name == "run_command" {
+			hasRunCmd = true
+			break
+		}
+	}
+	if !hasRunCmd {
+		t.Fatal("expected run_command tool in snapshot after enabling")
+	}
+
+	// Update token_ttl_hours to 24.
+	ttlRec := post(map[string]any{"action": "update_settings", "token_ttl_hours": 24})
+	if ttlRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 setting token_ttl_hours=24, got %d: %s", ttlRec.Code, ttlRec.Body.String())
+	}
+	var snap2 mcpserver.StatusSnapshot
+	if err := json.Unmarshal(ttlRec.Body.Bytes(), &snap2); err != nil {
+		t.Fatal(err)
+	}
+	if snap2.TokenTTLHours != 24 || snap2.TokenExpiresAt == "" {
+		t.Fatalf("expected token_ttl_hours=24 and non-empty token_expires_at, got %+v", snap2)
+	}
+
+	// Invalid token_ttl_hours returns 400.
+	badTTLRec := post(map[string]any{"action": "update_settings", "token_ttl_hours": 42})
+	if badTTLRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid token_ttl_hours, got %d: %s", badTTLRec.Code, badTTLRec.Body.String())
+	}
+
+	// renew_token keeps the same token string and refreshes expiry.
+	origToken := snap2.Token
+	renewRec := post(map[string]any{"action": "renew_token"})
+	if renewRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on renew_token, got %d: %s", renewRec.Code, renewRec.Body.String())
+	}
+	var snap3 mcpserver.StatusSnapshot
+	if err := json.Unmarshal(renewRec.Body.Bytes(), &snap3); err != nil {
+		t.Fatal(err)
+	}
+	if snap3.Token != origToken {
+		t.Fatalf("expected renew_token to preserve token string, got %q vs %q", snap3.Token, origToken)
+	}
+	if snap3.TokenExpired || snap3.TokenExpiresAt == "" {
+		t.Fatalf("expected valid non-expired expiry after renew_token, got %+v", snap3)
+	}
+}
+

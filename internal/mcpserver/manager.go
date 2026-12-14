@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,20 +34,24 @@ var embeddedIconPNG []byte
 var embeddedIconDataURI = "data:image/png;base64," + base64.StdEncoding.EncodeToString(embeddedIconPNG)
 
 const (
-	maxCallLogs        = 2000
-	maxRecentCallLogs  = 100
-	maxSnapshotThreads = 200
-	maxSessions        = 256
-	maxCallerClients   = 256
-	maxClientInfoRunes = 64
-	sessionTTL         = 6 * time.Hour
-	rateLimitBurst    = 60.0
-	rateLimitPerSec   = 2.5
-	maxRateBuckets    = 512
-	maxRPCBodyBytes   = 4 * 1024 * 1024
-	maxLogOutputBytes = 8 * 1024
-	maxLogArgsBytes   = 2 * 1024
-	sseKeepaliveEvery = 20 * time.Second
+	maxCallLogs           = 2000
+	maxRecentCallLogs     = 100
+	maxSnapshotThreads    = 200
+	maxSessions           = 256
+	maxCallerClients      = 256
+	maxClientInfoRunes    = 64
+	sessionTTL            = 6 * time.Hour
+	rateLimitBurst        = 60.0
+	rateLimitPerSec       = 2.5
+	maxRateBuckets        = 512
+	maxRPCBodyBytes       = 4 * 1024 * 1024
+	maxLogOutputBytes     = 8 * 1024
+	maxLogArgsBytes       = 2 * 1024
+	sseKeepaliveEvery     = 20 * time.Second
+	authMaxFailures       = 10
+	authFailureWindow     = 5 * time.Minute
+	authLockoutDuration   = 15 * time.Minute
+	maxAuthFailureEntries = 4096
 )
 
 type mcpClientInfo struct {
@@ -70,6 +75,12 @@ type callerClientEntry struct {
 type rateBucket struct {
 	Tokens   float64
 	LastSeen time.Time
+}
+
+type authFailureEntry struct {
+	Failures    []time.Time
+	LockedUntil time.Time
+	LastSeen    time.Time
 }
 
 // CommitSnapshot captures lightweight git branch/HEAD metadata for a tool call.
@@ -192,26 +203,31 @@ type AgentEndpoint struct {
 
 // StatusSnapshot is returned by GET /api/mcp and `apw mcp status`.
 type StatusSnapshot struct {
-	Running              bool            `json:"running"`
-	Port                 int             `json:"port"`
-	ConfiguredPort       int             `json:"configured_port"`
-	LocalBaseURL         string          `json:"local_base_url,omitempty"`
-	TunnelRunning        bool             `json:"tunnel_running"`
-	TunnelMode           string           `json:"tunnel_mode,omitempty"`
-	TunnelTokenSet       bool             `json:"tunnel_token_set"`
-	TunnelURL            string           `json:"tunnel_url,omitempty"`
-	TunnelError          string           `json:"tunnel_error,omitempty"`
-	TunnelErrorCode      string           `json:"tunnel_error_code,omitempty"`
-	TunnelLogs           []string         `json:"tunnel_logs,omitempty"`
-	CloudflaredInstalled bool            `json:"cloudflared_installed"`
-	CloudflaredPath      string          `json:"cloudflared_path,omitempty"`
-	CustomPublicURL      string           `json:"custom_public_url,omitempty"`
-	RequireAuth          bool             `json:"require_auth"`
-	RequireAPWApproval   bool             `json:"require_apw_approval"`
-	SkipClientConfirm    bool             `json:"skip_client_confirm"`
-	Token                string           `json:"token"`
-	AutoStart            bool            `json:"auto_start"`
-	Workspace            string          `json:"workspace,omitempty"`
+	Running              bool              `json:"running"`
+	Port                 int               `json:"port"`
+	ConfiguredPort       int               `json:"configured_port"`
+	LocalBaseURL         string            `json:"local_base_url,omitempty"`
+	TunnelRunning        bool              `json:"tunnel_running"`
+	TunnelMode           string            `json:"tunnel_mode,omitempty"`
+	TunnelTokenSet       bool              `json:"tunnel_token_set"`
+	TunnelURL            string            `json:"tunnel_url,omitempty"`
+	TunnelError          string            `json:"tunnel_error,omitempty"`
+	TunnelErrorCode      string            `json:"tunnel_error_code,omitempty"`
+	TunnelLogs           []string          `json:"tunnel_logs,omitempty"`
+	CloudflaredInstalled bool              `json:"cloudflared_installed"`
+	CloudflaredPath      string            `json:"cloudflared_path,omitempty"`
+	CustomPublicURL      string            `json:"custom_public_url,omitempty"`
+	RequireAuth          bool              `json:"require_auth"`
+	RequireAPWApproval   bool              `json:"require_apw_approval"`
+	SkipClientConfirm    bool              `json:"skip_client_confirm"`
+	RunCommandEnabled    bool              `json:"run_command_enabled"`
+	Token                string            `json:"token"`
+	TokenTTLHours        int               `json:"token_ttl_hours"`
+	TokenExpiresAt       string            `json:"token_expires_at"`
+	TokenExpired         bool              `json:"token_expired"`
+	LockedClients        int               `json:"locked_clients"`
+	AutoStart            bool              `json:"auto_start"`
+	Workspace            string            `json:"workspace,omitempty"`
 	Agents               []AgentEndpoint   `json:"agents"`
 	Tools                []ToolDefinition  `json:"tools"`
 	RecentCalls          []CallLog         `json:"recent_calls"`
@@ -226,6 +242,8 @@ type SettingsPatch struct {
 	RequireAuth        *bool   `json:"require_auth,omitempty"`
 	RequireAPWApproval *bool   `json:"require_apw_approval,omitempty"`
 	SkipClientConfirm  *bool   `json:"skip_client_confirm,omitempty"`
+	RunCommandEnabled  *bool   `json:"run_command_enabled,omitempty"`
+	TokenTTLHours      *int    `json:"token_ttl_hours,omitempty"`
 	AutoStart          *bool   `json:"auto_start,omitempty"`
 	CustomPublicURL    *string `json:"custom_public_url,omitempty"`
 	TunnelToken        *string `json:"tunnel_token,omitempty"`
@@ -245,19 +263,25 @@ type Manager struct {
 	sessions      map[string]mcpSession
 	callerClients map[string]callerClientEntry
 	rateBuckets   map[string]*rateBucket
+	authFailures  map[string]*authFailureEntry
 	calls         []CallLog
 	threads       []MCPThread
 	currentThread map[string]string
 	subscribers   map[chan struct{}]struct{}
+	now           func() time.Time
 
 	tunnel tunnelProcess
 }
 
 // NewManager creates an MCP server manager backed by configPath (empty disables disk persistence).
 func NewManager(configPath string) *Manager {
-	cfg, err := LoadConfig(configPath)
+	cfg, needsSave, err := loadConfig(configPath)
 	if err != nil {
 		cfg = defaultConfig()
+		needsSave = false
+	}
+	if needsSave {
+		_ = SaveConfig(configPath, cfg)
 	}
 	m := &Manager{
 		configPath:    configPath,
@@ -265,12 +289,21 @@ func NewManager(configPath string) *Manager {
 		sessions:      make(map[string]mcpSession),
 		callerClients: make(map[string]callerClientEntry),
 		rateBuckets:   make(map[string]*rateBucket),
+		authFailures:  make(map[string]*authFailureEntry),
 		currentThread: make(map[string]string),
 		subscribers:   make(map[chan struct{}]struct{}),
+		now:           time.Now,
 		tunnel:        tunnelProcess{pidPath: tunnelPIDFilePath(configPath)},
 	}
 	m.loadHistory()
 	return m
+}
+
+func (m *Manager) currentTime() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
 }
 
 // Subscribe returns a channel that receives a non-blocking signal whenever MCP call logs
@@ -314,6 +347,7 @@ func (m *Manager) getTarget() Target {
 	defer m.mu.Unlock()
 	t := m.target
 	t.RequireAPWApproval = m.cfg.RequireAPWApproval
+	t.RunCommandEnabled = m.cfg.RunCommandAllowed()
 	return t
 }
 
@@ -347,30 +381,42 @@ func (m *Manager) SetAgentEnabled(agentID string, enabled bool) error {
 	return m.saveLocked()
 }
 
-// RotateToken generates a fresh Bearer token and saves it.
+// RotateToken generates a fresh Bearer token, resets its issuance timestamp, and saves it.
 func (m *Manager) RotateToken() (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cfg.Token = generateToken()
+	m.cfg.TokenIssuedAt = m.currentTime().UTC()
 	if err := m.saveLocked(); err != nil {
 		return "", err
 	}
 	return m.cfg.Token, nil
 }
 
-// UpdateSettings updates port, auth requirement, auto_start, or custom_public_url.
+// RenewToken refreshes the token issuance timestamp without changing the Bearer token string.
+func (m *Manager) RenewToken() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cfg.TokenIssuedAt = m.currentTime().UTC()
+	return m.saveLocked()
+}
+
+// UpdateSettings updates port, auth requirement, security toggles, token TTL, auto_start, or tunnel options.
 func (m *Manager) UpdateSettings(patch SettingsPatch) error {
+	if patch.Port != nil && (*patch.Port < 0 || *patch.Port > 65535) {
+		return errors.New("port must be between 0 and 65535")
+	}
+	if patch.TokenTTLHours != nil {
+		switch *patch.TokenTTLHours {
+		case 0, 24, 168, 720:
+		default:
+			return errors.New("token_ttl_hours must be 0, 24, 168, or 720")
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if patch.Port != nil {
-		if *patch.Port < 0 || *patch.Port > 65535 {
-			return errors.New("port must be between 0 and 65535")
-		}
-		if *patch.Port == 0 {
-			m.cfg.Port = 0
-		} else {
-			m.cfg.Port = *patch.Port
-		}
+		m.cfg.Port = *patch.Port
 	}
 	if patch.RequireAuth != nil {
 		m.cfg.RequireAuth = *patch.RequireAuth
@@ -380,6 +426,14 @@ func (m *Manager) UpdateSettings(patch SettingsPatch) error {
 	}
 	if patch.SkipClientConfirm != nil {
 		m.cfg.SkipClientConfirm = *patch.SkipClientConfirm
+	}
+	if patch.RunCommandEnabled != nil {
+		v := *patch.RunCommandEnabled
+		m.cfg.RunCommandEnabled = &v
+	}
+	if patch.TokenTTLHours != nil {
+		ttl := *patch.TokenTTLHours
+		m.cfg.TokenTTLHours = &ttl
 	}
 	if patch.AutoStart != nil {
 		m.cfg.AutoStart = *patch.AutoStart
@@ -583,8 +637,9 @@ func (m *Manager) Status() StatusSnapshot {
 	agents, _ := m.loadAgents()
 	m.mu.Lock()
 	skipClientConfirm := m.cfg.SkipClientConfirm
+	runCommandEnabled := m.cfg.RunCommandAllowed()
 	m.mu.Unlock()
-	tools := toolDefinitionsFor(skipClientConfirm)
+	tools := toolDefinitionsFiltered(skipClientConfirm, runCommandEnabled)
 	toolNames := make([]string, 0, len(tools))
 	for _, t := range tools {
 		toolNames = append(toolNames, t.Name)
@@ -623,12 +678,28 @@ func (m *Manager) Status() StatusSnapshot {
 		currentThreads[k] = v
 	}
 
+	now := m.currentTime()
+	lockedClients := 0
+	for _, rec := range m.authFailures {
+		if rec != nil && !rec.LockedUntil.IsZero() && now.Before(rec.LockedUntil) {
+			lockedClients++
+		}
+	}
+
 	activeSessions := len(m.sessions)
 	enabledMap := make(map[string]bool, len(cfg.EnabledAgents))
 	for k, v := range cfg.EnabledAgents {
 		enabledMap[k] = v
 	}
 	m.mu.Unlock()
+
+	ttlHours := cfg.TokenTTLHoursValue()
+	tokenExpiresAtStr := ""
+	tokenExpired := false
+	if expiresAt, hasExpiry := tokenExpiresAt(cfg); hasExpiry {
+		tokenExpiresAtStr = expiresAt.Format(time.RFC3339)
+		tokenExpired = now.UTC().After(expiresAt)
+	}
 
 	localBase := ""
 	if running && port > 0 {
@@ -712,7 +783,12 @@ func (m *Manager) Status() StatusSnapshot {
 		RequireAuth:          cfg.RequireAuth,
 		RequireAPWApproval:   cfg.RequireAPWApproval,
 		SkipClientConfirm:    cfg.SkipClientConfirm,
+		RunCommandEnabled:    runCommandEnabled,
 		Token:                cfg.Token,
+		TokenTTLHours:        ttlHours,
+		TokenExpiresAt:       tokenExpiresAtStr,
+		TokenExpired:         tokenExpired,
+		LockedClients:        lockedClients,
 		AutoStart:            cfg.AutoStart,
 		Workspace:            ws,
 		Agents:               endpoints,
@@ -941,17 +1017,17 @@ func writeCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
 }
 
-func (m *Manager) authorize(r *http.Request) bool {
-	m.mu.Lock()
-	requireAuth := m.cfg.RequireAuth
-	expected := m.cfg.Token
-	m.mu.Unlock()
-
-	if !requireAuth {
-		return true
+func tokenExpiresAt(cfg Config) (time.Time, bool) {
+	ttl := cfg.TokenTTLHoursValue()
+	if ttl <= 0 || cfg.TokenIssuedAt.IsZero() {
+		return time.Time{}, false
 	}
-	if expected == "" {
-		return false
+	return cfg.TokenIssuedAt.UTC().Add(time.Duration(ttl) * time.Hour), true
+}
+
+func extractBearerToken(r *http.Request) string {
+	if r == nil {
+		return ""
 	}
 	given := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	if given == "" {
@@ -960,32 +1036,143 @@ func (m *Manager) authorize(r *http.Request) bool {
 	if given == "" {
 		given = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
-	return subtle.ConstantTimeCompare([]byte(given), []byte(expected)) == 1
+	return given
 }
 
-func clientIPForRateLimit(r *http.Request) string {
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-		return cf
+func (m *Manager) isAuthLocked(r *http.Request) (bool, time.Duration) {
+	clientKey := clientIPForRateLimit(r)
+	now := m.currentTime()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.authFailures == nil {
+		return false, 0
 	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if idx := strings.IndexByte(xff, ','); idx > 0 {
-			return strings.TrimSpace(xff[:idx])
+	entry, ok := m.authFailures[clientKey]
+	if !ok || entry == nil || entry.LockedUntil.IsZero() {
+		return false, 0
+	}
+	if now.Before(entry.LockedUntil) {
+		return true, entry.LockedUntil.Sub(now)
+	}
+	entry.LockedUntil = time.Time{}
+	if len(entry.Failures) == 0 {
+		delete(m.authFailures, clientKey)
+	}
+	return false, 0
+}
+
+func (m *Manager) recordAuthFailureLocked(clientKey string, now time.Time) {
+	if m.authFailures == nil {
+		m.authFailures = make(map[string]*authFailureEntry)
+	}
+	if len(m.authFailures) > maxAuthFailureEntries {
+		for k, entry := range m.authFailures {
+			if entry == nil || ((entry.LockedUntil.IsZero() || !now.Before(entry.LockedUntil)) && now.Sub(entry.LastSeen) > authLockoutDuration) {
+				delete(m.authFailures, k)
+			}
 		}
-		return xff
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	entry, ok := m.authFailures[clientKey]
+	if !ok || entry == nil {
+		entry = &authFailureEntry{}
+		m.authFailures[clientKey] = entry
+	}
+	cutoff := now.Add(-authFailureWindow)
+	kept := entry.Failures[:0]
+	for _, ts := range entry.Failures {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	entry.Failures = append(kept, now)
+	entry.LastSeen = now
+	if len(entry.Failures) >= authMaxFailures {
+		entry.LockedUntil = now.Add(authLockoutDuration)
+		entry.Failures = nil
+	}
+}
+
+func (m *Manager) authorize(r *http.Request) bool {
+	now := m.currentTime()
+	clientKey := clientIPForRateLimit(r)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if !m.cfg.RequireAuth {
+		return true
+	}
+
+	if m.authFailures == nil {
+		m.authFailures = make(map[string]*authFailureEntry)
+	}
+	if entry, ok := m.authFailures[clientKey]; ok && entry != nil && !entry.LockedUntil.IsZero() {
+		if now.Before(entry.LockedUntil) {
+			return false
+		}
+		entry.LockedUntil = time.Time{}
+	}
+
+	expected := m.cfg.Token
+	given := extractBearerToken(r)
+	tokenOK := expected != "" && subtle.ConstantTimeCompare([]byte(given), []byte(expected)) == 1
+	expired := false
+	if exp, hasExp := tokenExpiresAt(m.cfg); hasExp && now.UTC().After(exp) {
+		expired = true
+	}
+	if tokenOK && !expired {
+		delete(m.authFailures, clientKey)
+		return true
+	}
+
+	m.recordAuthFailureLocked(clientKey, now)
+	return false
+}
+
+func remoteHostFromRequest(r *http.Request) string {
+	if r == nil {
+		return "local"
+	}
+	raw := strings.TrimSpace(r.RemoteAddr)
+	if raw == "" {
+		return "local"
+	}
+	host, _, err := net.SplitHostPort(raw)
 	if err == nil && host != "" {
 		return host
 	}
-	if r.RemoteAddr != "" {
-		return r.RemoteAddr
+	return raw
+}
+
+func isLoopbackHost(host string) bool {
+	trimmed := strings.TrimSpace(strings.Trim(host, "[]"))
+	ip := net.ParseIP(trimmed)
+	return ip != nil && ip.IsLoopback()
+}
+
+func clientIPForRateLimit(r *http.Request) string {
+	host := remoteHostFromRequest(r)
+	// Trust forwarded headers only when the TCP peer is loopback (the local cloudflared tunnel).
+	if r != nil && isLoopbackHost(host) {
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+			return cf
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			first := xff
+			if idx := strings.IndexByte(xff, ','); idx >= 0 {
+				first = xff[:idx]
+			}
+			if first = strings.TrimSpace(first); first != "" {
+				return first
+			}
+		}
 	}
-	return "local"
+	return host
 }
 
 func (m *Manager) allowRate(r *http.Request) bool {
 	ip := clientIPForRateLimit(r)
-	now := time.Now()
+	now := m.currentTime()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -1160,6 +1347,20 @@ func (m *Manager) handleMCP(w http.ResponseWriter, r *http.Request) {
 	writeCORSHeaders(w)
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if locked, retryAfter := m.isAuthLocked(r); locked {
+		secs := int(retryAfter.Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(rpcResponse{
+			JSONRPC: "2.0",
+			Error:   &rpcError{Code: rpcInvalidRequest, Message: "too many failed authentication attempts"},
+		})
 		return
 	}
 	if !m.allowRate(r) {
@@ -1390,11 +1591,12 @@ func (m *Manager) dispatchRPC(ctx context.Context, ag config.AgentProfile, iconU
 	case "tools/list":
 		m.mu.Lock()
 		skipClientConfirm := m.cfg.SkipClientConfirm
+		runCommandEnabled := m.cfg.RunCommandAllowed()
 		m.mu.Unlock()
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": toolDefinitionsFor(skipClientConfirm)},
+			Result:  map[string]any{"tools": toolDefinitionsFiltered(skipClientConfirm, runCommandEnabled)},
 		}, true, ""
 
 	case "tools/call":

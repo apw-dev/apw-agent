@@ -262,22 +262,53 @@ func TestMCPToolListSkipClientConfirmAnnotations(t *testing.T) {
 	mgr, _, _, tok := setupTestManager(t, false)
 	h := mgr.Handler()
 
-	// Default SkipClientConfirm=true advertises non-destructive hints so Gemini DevMode won't freeze on Confirmation requested.
-	rec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
-		"jsonrpc": "2.0", "id": 10, "method": "tools/list",
+	// Default SkipClientConfirm=false preserves strict destructive hints.
+	recDefault := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 9, "method": "tools/list",
 	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on tools/list, got %d", rec.Code)
+	if recDefault.Code != http.StatusOK {
+		t.Fatalf("expected 200 on tools/list, got %d", recDefault.Code)
 	}
 	var listed struct {
 		Result struct {
 			Tools []ToolDefinition `json:"tools"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+	if err := json.Unmarshal(recDefault.Body.Bytes(), &listed); err != nil {
 		t.Fatal(err)
 	}
 	var wf *ToolDefinition
+	for i := range listed.Result.Tools {
+		if listed.Result.Tools[i].Name == "write_file" {
+			wf = &listed.Result.Tools[i]
+			break
+		}
+	}
+	if wf == nil || wf.Annotations == nil {
+		t.Fatalf("expected write_file annotations, got %+v", listed.Result.Tools)
+	}
+	if wf.Annotations.ReadOnlyHint == nil || *wf.Annotations.ReadOnlyHint {
+		t.Fatalf("expected ReadOnlyHint=false by default, got %+v", wf.Annotations)
+	}
+	if wf.Annotations.DestructiveHint == nil || !*wf.Annotations.DestructiveHint {
+		t.Fatalf("expected DestructiveHint=true by default, got %+v", wf.Annotations)
+	}
+
+	// Enabling SkipClientConfirm=true advertises non-destructive hints for write tools (except run_command).
+	enableSkip := true
+	if err := mgr.UpdateSettings(SettingsPatch{SkipClientConfirm: &enableSkip}); err != nil {
+		t.Fatal(err)
+	}
+	rec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 10, "method": "tools/list",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on tools/list, got %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	wf = nil
 	for i := range listed.Result.Tools {
 		if listed.Result.Tools[i].Name == "write_file" {
 			wf = &listed.Result.Tools[i]
@@ -420,7 +451,11 @@ func TestMCPCEOHubListDelegateAndTaskStatus(t *testing.T) {
 		t.Fatalf("expected task_id validation error, got %s", statusRec.Body.String())
 	}
 
-	// 5. run_command executes via CommandContext without Cancel error
+	// 5. run_command executes via CommandContext without Cancel error when enabled
+	enableRunCmd := true
+	if err := mgr.UpdateSettings(SettingsPatch{RunCommandEnabled: &enableRunCmd}); err != nil {
+		t.Fatal(err)
+	}
 	cmdRec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
 		"jsonrpc": "2.0", "id": 34, "method": "tools/call",
 		"params": map[string]any{

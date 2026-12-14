@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { McpServerView } from './McpServerView';
 import type { MCPStatusPayload } from '../lib/api';
 
@@ -186,5 +186,205 @@ describe('McpServerView tunnel status and error presentation', () => {
     const fallbackErr = screen.getByTestId('mcp-tunnel-error');
     expect(fallbackErr).toHaveTextContent('Failed to dial edge with quic (token [REDACTED])');
     expect(fallbackErr.textContent).not.toContain('eyJ');
+  });
+});
+
+describe('McpServerView security controls, token expiry, and lockout indicator', () => {
+  function openAdvancedSettings() {
+    fireEvent.click(screen.getByRole('button', { name: /Advanced Settings|ตั้งค่าขั้นสูง/i }));
+  }
+
+  it('toggles run_command_enabled via update_settings and displays safe helper text', async () => {
+    const onAction = vi.fn(async () => ({ ok: true, message: '' }));
+    const { rerender } = render(
+      <McpServerView
+        lang="en"
+        mcp={makeMcpStatus({ run_command_enabled: false })}
+        approvals={{ pending: [], always_allowed: [] }}
+        onAction={onAction}
+        onDecideApproval={vi.fn(async () => {})}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+
+    openAdvancedSettings();
+    const toggle = screen.getByTestId('mcp-run-command-toggle') as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(
+      screen.getByText('Off is safer: AI can read and edit files but cannot run commands')
+    ).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(onAction).toHaveBeenCalledWith({
+        action: 'update_settings',
+        run_command_enabled: true,
+      });
+    });
+
+    rerender(
+      <McpServerView
+        lang="th"
+        mcp={makeMcpStatus({ run_command_enabled: true })}
+        approvals={{ pending: [], always_allowed: [] }}
+        onAction={onAction}
+        onDecideApproval={vi.fn(async () => {})}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+    expect((screen.getByTestId('mcp-run-command-toggle') as HTMLInputElement).checked).toBe(true);
+    expect(
+      screen.getByText('ปิดไว้ปลอดภัยกว่า AI จะอ่านและแก้ไฟล์ได้ แต่รันคำสั่งไม่ได้')
+    ).toBeInTheDocument();
+  });
+
+  it('shows recommended approval helper text in EN and TH', () => {
+    const { rerender } = renderMcpView('en', makeMcpStatus({ require_apw_approval: true }));
+    openAdvancedSettings();
+    expect(
+      screen.getByText(
+        'Recommended: confirm every write and command in APW. Turn off only if you approve in Gemini.'
+      )
+    ).toBeInTheDocument();
+
+    rerender(
+      <McpServerView
+        lang="th"
+        mcp={makeMcpStatus({ require_apw_approval: true })}
+        approvals={{ pending: [], always_allowed: [] }}
+        onAction={vi.fn(async () => ({ ok: true, message: '' }))}
+        onDecideApproval={vi.fn(async () => {})}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+    expect(
+      screen.getByText(
+        'แนะนำให้เปิด: ยืนยันทุกการแก้ไขและทุกคำสั่งใน APW ปิดเฉพาะเมื่อคุณยืนยันใน Gemini เองแล้ว'
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('updates token TTL, calls renew_token, and shows expiry date or expired badge', async () => {
+    const onAction = vi.fn(async () => ({ ok: true, message: '' }));
+    const { rerender } = render(
+      <McpServerView
+        lang="en"
+        mcp={makeMcpStatus({
+          token_ttl_hours: 168,
+          token_expires_at: '2026-12-21T12:00:00Z',
+          token_expired: false,
+        })}
+        approvals={{ pending: [], always_allowed: [] }}
+        onAction={onAction}
+        onDecideApproval={vi.fn(async () => {})}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+
+    openAdvancedSettings();
+    const ttlSelect = screen.getByTestId('mcp-token-ttl') as HTMLSelectElement;
+    expect(ttlSelect.value).toBe('168');
+    expect(screen.getByTestId('mcp-token-expiry')).toHaveTextContent(/Expires\s+21 Dec 2026/);
+
+    fireEvent.change(ttlSelect, { target: { value: '24' } });
+    await waitFor(() => {
+      expect(onAction).toHaveBeenCalledWith({
+        action: 'update_settings',
+        token_ttl_hours: 24,
+      });
+    });
+
+    fireEvent.click(screen.getByTestId('mcp-token-renew'));
+    await waitFor(() => {
+      expect(onAction).toHaveBeenCalledWith({ action: 'renew_token' });
+    });
+
+    // Expired badge shown when token_expired is true
+    rerender(
+      <McpServerView
+        lang="en"
+        mcp={makeMcpStatus({
+          token_ttl_hours: 168,
+          token_expires_at: '2026-12-10T12:00:00Z',
+          token_expired: true,
+        })}
+        approvals={{ pending: [], always_allowed: [] }}
+        onAction={onAction}
+        onDecideApproval={vi.fn(async () => {})}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('mcp-token-expiry')).toHaveTextContent('Expired');
+
+    rerender(
+      <McpServerView
+        lang="th"
+        mcp={makeMcpStatus({
+          token_ttl_hours: 168,
+          token_expires_at: '2026-12-10T12:00:00Z',
+          token_expired: true,
+        })}
+        approvals={{ pending: [], always_allowed: [] }}
+        onAction={onAction}
+        onDecideApproval={vi.fn(async () => {})}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('mcp-token-expiry')).toHaveTextContent('หมดอายุแล้ว');
+
+    // Never-expiring state
+    rerender(
+      <McpServerView
+        lang="en"
+        mcp={makeMcpStatus({
+          token_ttl_hours: 0,
+          token_expires_at: '',
+          token_expired: false,
+        })}
+        approvals={{ pending: [], always_allowed: [] }}
+        onAction={onAction}
+        onDecideApproval={vi.fn(async () => {})}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('mcp-token-expiry')).toHaveTextContent('Never expires');
+  });
+
+  it('shows mcp-locked-clients only when locked_clients > 0', () => {
+    const { rerender } = renderMcpView('en', makeMcpStatus({ locked_clients: 0 }));
+    expect(screen.queryByTestId('mcp-locked-clients')).toBeNull();
+
+    rerender(
+      <McpServerView
+        lang="en"
+        mcp={makeMcpStatus({ locked_clients: 2 })}
+        approvals={{ pending: [], always_allowed: [] }}
+        onAction={vi.fn(async () => ({ ok: true, message: '' }))}
+        onDecideApproval={vi.fn(async () => {})}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('mcp-locked-clients')).toHaveTextContent('2 clients temporarily blocked');
+
+    rerender(
+      <McpServerView
+        lang="th"
+        mcp={makeMcpStatus({ locked_clients: 2 })}
+        approvals={{ pending: [], always_allowed: [] }}
+        onAction={vi.fn(async () => ({ ok: true, message: '' }))}
+        onDecideApproval={vi.fn(async () => {})}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('mcp-locked-clients')).toHaveTextContent('บล็อกชั่วคราว 2 เครื่อง');
   });
 });

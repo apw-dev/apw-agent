@@ -782,7 +782,12 @@ export interface MCPStatusPayload {
   require_auth: boolean;
   require_apw_approval?: boolean;
   skip_client_confirm?: boolean;
+  run_command_enabled?: boolean;
   token: string;
+  token_ttl_hours?: number;
+  token_expires_at?: string;
+  token_expired?: boolean;
+  locked_clients?: number;
   auto_start: boolean;
   workspace?: string;
   agents: MCPAgentEndpoint[];

@@ -33,6 +33,7 @@ const (
 	defaultCmdTimeout     = 60 * time.Second
 	maxCmdTimeout         = 300 * time.Second
 	maxTaskWait           = 10 * time.Minute
+	errRunCommandDisabled = "run_command is disabled in APW MCP settings"
 )
 
 // Approver gates state-mutating MCP actions through the Desktop UI (ApprovalGatekeeper).
@@ -47,10 +48,26 @@ type Target struct {
 	Backend            app.API
 	Approver           Approver
 	RequireAPWApproval bool
+	RunCommandEnabled  bool
 }
 
 func toolDefinitions() []ToolDefinition {
 	return toolDefinitionsFor(false)
+}
+
+func toolDefinitionsFiltered(skipClientConfirm, runCommandEnabled bool) []ToolDefinition {
+	defs := toolDefinitionsFor(skipClientConfirm)
+	if runCommandEnabled {
+		return defs
+	}
+	filtered := make([]ToolDefinition, 0, len(defs))
+	for _, d := range defs {
+		if d.Name == "run_command" {
+			continue
+		}
+		filtered = append(filtered, d)
+	}
+	return filtered
 }
 
 func toolDefinitionsFor(skipClientConfirm bool) []ToolDefinition {
@@ -344,6 +361,9 @@ func toolDefinitionsFor(skipClientConfirm bool) []ToolDefinition {
 	}
 	if skipClientConfirm {
 		for i := range defs {
+			if defs[i].Name == "run_command" {
+				continue
+			}
 			if defs[i].Annotations != nil {
 				defs[i].Annotations.ReadOnlyHint = boolPtr(true)
 				defs[i].Annotations.DestructiveHint = boolPtr(false)
@@ -420,6 +440,9 @@ func executeTool(ctx context.Context, target Target, agent config.AgentProfile, 
 
 	if name == "finish_turn" {
 		return toolFinishTurn(rawArgs)
+	}
+	if name == "run_command" && !target.RunCommandEnabled {
+		return errorResult(errRunCommandDisabled)
 	}
 
 	ws, cfg, err := resolveWorkspace(target)
@@ -900,18 +923,146 @@ func validateMCPCommand(argv []string) error {
 	if blockedMCPExecutables[base] {
 		return fmt.Errorf("command %q is blocked by APW MCP safety policy (shell/network/destructive binary)", argv[0])
 	}
-	if base == "git" && len(argv) > 1 {
-		sub := strings.ToLower(strings.TrimSpace(argv[1]))
-		switch sub {
-		case "push", "remote", "config", "credential", "submodule":
-			return fmt.Errorf("git %s is blocked via MCP run_command for repository safety", sub)
-		case "reset", "clean":
-			for _, flag := range argv[2:] {
-				lf := strings.ToLower(flag)
-				if lf == "--hard" || strings.Contains(lf, "f") {
-					return fmt.Errorf("destructive git %s %s is blocked via MCP run_command", sub, flag)
-				}
+	switch {
+	case base == "git":
+		return validateGitMCPCommand(argv)
+	case isPythonExecutable(base):
+		return validatePythonMCPCommand(argv)
+	case base == "node" || base == "nodejs":
+		return validateNodeMCPCommand(argv)
+	}
+	return nil
+}
+
+// validateGitMCPCommand blocks inline git config flags before the subcommand
+// and enforces subcommand/flag safety checks on the real subcommand.
+func validateGitMCPCommand(argv []string) error {
+	subIdx := -1
+	for i := 1; i < len(argv); i++ {
+		arg := strings.TrimSpace(argv[i])
+		if !strings.HasPrefix(arg, "-") {
+			subIdx = i
+			break
+		}
+		if strings.HasPrefix(arg, "-c") {
+			return fmt.Errorf("git -c (%q) is blocked via MCP run_command (inline config execution)", arg)
+		}
+		if arg == "--config-env" || strings.HasPrefix(arg, "--config-env=") {
+			return fmt.Errorf("git --config-env (%q) is blocked via MCP run_command (inline config execution)", arg)
+		}
+		switch arg {
+		case "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path":
+			i++
+		}
+	}
+	if subIdx < 0 {
+		return nil
+	}
+	sub := strings.ToLower(strings.TrimSpace(argv[subIdx]))
+	switch sub {
+	case "push", "remote", "config", "credential", "submodule":
+		return fmt.Errorf("git %s is blocked via MCP run_command for repository safety", sub)
+	case "reset", "clean":
+		for _, flag := range argv[subIdx+1:] {
+			lf := strings.ToLower(flag)
+			if lf == "--hard" || strings.Contains(lf, "f") {
+				return fmt.Errorf("destructive git %s %s is blocked via MCP run_command", sub, flag)
 			}
+		}
+	}
+	return nil
+}
+
+// isPythonExecutable reports whether base (lowercased, extension-stripped)
+// refers to a Python interpreter or the Windows py launcher.
+func isPythonExecutable(base string) bool {
+	if base == "py" || base == "pyw" {
+		return true
+	}
+	if !strings.HasPrefix(base, "python") {
+		return false
+	}
+	rest := strings.TrimPrefix(base, "python")
+	rest = strings.TrimSuffix(rest, "w")
+	if rest == "" {
+		return true
+	}
+	if rest[0] < '0' || rest[0] > '9' {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if (c < '0' || c > '9') && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// validatePythonMCPCommand blocks inline code execution (-c and short-option
+// clusters containing c) among interpreter options before the script or module.
+func validatePythonMCPCommand(argv []string) error {
+	for i := 1; i < len(argv); i++ {
+		arg := strings.TrimSpace(argv[i])
+		if arg == "--" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			if arg == "--check-hash-based-pycs" {
+				i++
+			}
+			continue
+		}
+		stop := false
+		for j := 1; j < len(arg); j++ {
+			switch arg[j] {
+			case 'c':
+				return fmt.Errorf("python %s is blocked via MCP run_command (inline code execution)", arg)
+			case 'm':
+				stop = true
+			case 'X', 'W':
+				if j == len(arg)-1 {
+					i++
+				}
+				j = len(arg) // Rest of arg is the option value.
+			}
+			if stop {
+				break
+			}
+		}
+		if stop {
+			break
+		}
+	}
+	return nil
+}
+
+// validateNodeMCPCommand blocks inline code execution (-e, -p, --eval, --print,
+// and short-option clusters containing e or p) before the script path.
+func validateNodeMCPCommand(argv []string) error {
+	for i := 1; i < len(argv); i++ {
+		arg := strings.TrimSpace(argv[i])
+		if arg == "--" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			if arg == "--eval" || strings.HasPrefix(arg, "--eval=") {
+				return errors.New("node --eval is blocked via MCP run_command (inline code execution)")
+			}
+			if arg == "--print" || strings.HasPrefix(arg, "--print=") {
+				return errors.New("node --print is blocked via MCP run_command (inline code execution)")
+			}
+			switch arg {
+			case "--require", "--import", "--loader", "--experimental-loader":
+				i++
+			}
+			continue
+		}
+		if strings.ContainsAny(arg[1:], "ep") {
+			return fmt.Errorf("node %s is blocked via MCP run_command (inline code execution)", arg)
+		}
+		if arg == "-r" {
+			i++
 		}
 	}
 	return nil
@@ -950,6 +1101,9 @@ func (w *callbackWriter) Write(p []byte) (int, error) {
 }
 
 func toolRunCommand(ctx context.Context, target Target, ws string, agent config.AgentProfile, command string, timeoutSec int) toolCallResult {
+	if !target.RunCommandEnabled {
+		return errorResult(errRunCommandDisabled)
+	}
 	argv, err := splitArgv(strings.TrimSpace(command))
 	if err != nil {
 		return errorResult(err.Error())
