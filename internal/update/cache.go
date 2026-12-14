@@ -30,13 +30,22 @@ type ReleaseInfo struct {
 	Checksum    *AssetInfo `json:"checksum,omitempty"`
 }
 
+// DownloadedInfo records a verified installer already saved under %LOCALAPPDATA%\APW\updates\.
+type DownloadedInfo struct {
+	Version string `json:"version"`
+	Path    string `json:"path"`
+	SHA256  string `json:"sha256"`
+}
+
 // Cache is persisted in %APPDATA%\APW\update.json and shared across APW processes.
 type Cache struct {
-	AutoCheck      bool         `json:"auto_check"`
-	SkippedVersion string       `json:"skipped_version"`
-	LastCheckedAt  string       `json:"last_checked_at"`
-	ETag           string       `json:"etag"`
-	Latest         *ReleaseInfo `json:"latest,omitempty"`
+	AutoCheck      bool            `json:"auto_check"`
+	SkippedVersion string          `json:"skipped_version"`
+	LastCheckedAt  string          `json:"last_checked_at"`
+	ETag           string          `json:"etag"`
+	Latest         *ReleaseInfo    `json:"latest,omitempty"`
+	Downloaded     *DownloadedInfo `json:"downloaded,omitempty"`
+	JustUpdatedTo  string          `json:"just_updated_to,omitempty"`
 }
 
 // DefaultCache returns the default update cache and preferences.
@@ -51,6 +60,15 @@ func DefaultCachePath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "APW", "update.json"), nil
+}
+
+// DefaultUpdatesDir returns %LOCALAPPDATA%\APW\updates (via os.UserCacheDir).
+func DefaultUpdatesDir() (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "APW", "updates"), nil
 }
 
 // LoadCache loads update.json, returning defaults if missing or corrupt.

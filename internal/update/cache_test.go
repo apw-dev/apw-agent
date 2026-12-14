@@ -48,6 +48,12 @@ func TestSaveLoadCacheAtomicRoundTrip(t *testing.T) {
 				Size: 86,
 			},
 		},
+		Downloaded: &DownloadedInfo{
+			Version: "0.1.2",
+			Path:    filepath.Join("C:\\Users\\test\\AppData\\Local\\APW\\updates\\0.1.2", "APW-Setup-0.1.2.exe"),
+			SHA256:  strings.Repeat("a", 64),
+		},
+		JustUpdatedTo: "0.1.1",
 	}
 
 	if err := SaveCache(path, c); err != nil {

@@ -978,4 +978,311 @@ describe('App chat clarity integration', () => {
       delete window.runtime;
     }
   });
+
+  it('(m) handles Phase 2 update flow: progress, cancel, ready->install, running tasks confirm, failed+retry, and one-time toast ack', async () => {
+    localStorage.setItem('apw_lang', 'en');
+    let updateHandler: ((payload: unknown) => void) | null = null;
+    const latest = {
+      version: '0.1.2',
+      tag: 'v0.1.2',
+      html_url: 'https://github.com/apw-dev/apw-agent/releases/tag/v0.1.2',
+      installer: {
+        name: 'APW-Setup-0.1.2.exe',
+        url: 'https://github.com/apw-dev/apw-agent/releases/download/v0.1.2/APW-Setup-0.1.2.exe',
+        size: 1000,
+      },
+    };
+
+    let currentState: UpdateState = {
+      supported: true,
+      current_version: '0.1.2',
+      auto_check: true,
+      checking: false,
+      available: false,
+      skipped: false,
+      phase: 'idle',
+      just_updated_to: '0.1.2',
+    };
+
+    const getUpdateStateMock = vi.fn(async () => currentState);
+    const ackUpdatedNoticeMock = vi.fn(async () => {
+      currentState = { ...currentState, just_updated_to: '' };
+      updateHandler?.(currentState);
+    });
+    const downloadUpdateMock = vi.fn(async (): Promise<UpdateState> => {
+      currentState = {
+        supported: true,
+        current_version: '0.1.1',
+        auto_check: true,
+        checking: false,
+        available: true,
+        skipped: false,
+        latest,
+        phase: 'downloading',
+        downloaded_bytes: 0,
+        total_bytes: 1000,
+      };
+      return currentState;
+    });
+    const cancelUpdateDownloadMock = vi.fn(async () => {
+      currentState = {
+        supported: true,
+        current_version: '0.1.1',
+        auto_check: true,
+        checking: false,
+        available: true,
+        skipped: false,
+        latest,
+        phase: 'idle',
+      };
+    });
+    const installUpdateMock = vi.fn(async (confirmRunning: boolean): Promise<UpdateState> => {
+      if (!confirmRunning) {
+        throw 'running_tasks:2';
+      }
+      currentState = {
+        supported: true,
+        current_version: '0.1.1',
+        auto_check: true,
+        checking: false,
+        available: true,
+        skipped: false,
+        latest,
+        phase: 'installing',
+        downloaded_bytes: 1000,
+        total_bytes: 1000,
+      };
+      return currentState;
+    });
+
+    window.runtime = {
+      EventsOn: vi.fn((eventName, cb) => {
+        if (eventName === 'apw:update') {
+          updateHandler = cb as (payload: unknown) => void;
+        }
+        return () => {
+          if (eventName === 'apw:update') updateHandler = null;
+        };
+      }),
+    };
+    window.go = {
+      main: {
+        App: {
+          ChooseWorkspace: vi.fn().mockResolvedValue(undefined),
+          OpenWorkspace: vi.fn().mockResolvedValue(undefined),
+          SetTheme: vi.fn().mockResolvedValue(undefined),
+          GetUpdateState: getUpdateStateMock,
+          DownloadUpdate: downloadUpdateMock,
+          CancelUpdateDownload: cancelUpdateDownloadMock,
+          InstallUpdate: installUpdateMock,
+          AckUpdatedNotice: ackUpdatedNoticeMock,
+        },
+      },
+    };
+
+    try {
+      setupAppFetchMock();
+      render(<App />);
+      await screen.findByTestId('workspace-sidebar');
+
+      // 1. One-time toast appears and calls AckUpdatedNotice once.
+      const toast = await screen.findByTestId('updated-toast');
+      expect(toast).toHaveTextContent('Updated to v0.1.2');
+      await waitFor(() => {
+        expect(ackUpdatedNoticeMock).toHaveBeenCalledTimes(1);
+      });
+
+      // 2. Emit available -> start download -> progress -> cancel.
+      act(() => {
+        currentState = {
+          supported: true,
+          current_version: '0.1.1',
+          auto_check: true,
+          checking: false,
+          available: true,
+          skipped: false,
+          latest,
+          phase: 'idle',
+        };
+        updateHandler?.(currentState);
+      });
+
+      fireEvent.click(await screen.findByTestId('update-banner-open'));
+      await waitFor(() => {
+        expect(downloadUpdateMock).toHaveBeenCalledTimes(1);
+      });
+
+      act(() => {
+        currentState = {
+          supported: true,
+          current_version: '0.1.1',
+          auto_check: true,
+          checking: false,
+          available: true,
+          skipped: false,
+          latest,
+          phase: 'downloading',
+          downloaded_bytes: 400,
+          total_bytes: 1000,
+        };
+        updateHandler?.(currentState);
+      });
+
+      expect(screen.getByTestId('update-download-progress')).toHaveTextContent('40%');
+      const stateCallsBeforeCancel = getUpdateStateMock.mock.calls.length;
+      fireEvent.click(screen.getByTestId('update-download-cancel'));
+      await waitFor(() => {
+        expect(cancelUpdateDownloadMock).toHaveBeenCalledTimes(1);
+        expect(getUpdateStateMock.mock.calls.length).toBeGreaterThan(stateCallsBeforeCancel);
+      });
+
+      // 3. Emit failed -> retry calls DownloadUpdate.
+      act(() => {
+        currentState = {
+          supported: true,
+          current_version: '0.1.1',
+          auto_check: true,
+          checking: false,
+          available: true,
+          skipped: false,
+          latest,
+          phase: 'failed',
+          error: 'Download was damaged, try again',
+        };
+        updateHandler?.(currentState);
+      });
+
+      expect(screen.getByTestId('update-banner')).toHaveTextContent('Download was damaged, try again');
+      fireEvent.click(screen.getByTestId('update-retry'));
+      await waitFor(() => {
+        expect(downloadUpdateMock).toHaveBeenCalledTimes(2);
+      });
+
+      // 4. Emit ready -> click install -> running tasks confirm dialog -> confirm calls InstallUpdate(true).
+      act(() => {
+        currentState = {
+          supported: true,
+          current_version: '0.1.1',
+          auto_check: true,
+          checking: false,
+          available: true,
+          skipped: false,
+          latest,
+          phase: 'ready',
+          downloaded_bytes: 1000,
+          total_bytes: 1000,
+        };
+        updateHandler?.(currentState);
+      });
+
+      fireEvent.click(await screen.findByTestId('update-install'));
+      await waitFor(() => {
+        expect(installUpdateMock).toHaveBeenCalledWith(false);
+      });
+
+      const confirmDialog = await screen.findByTestId('update-running-confirm');
+      expect(confirmDialog).toHaveTextContent(
+        '2 running tasks will stop and can be resumed later. Install now?'
+      );
+
+      fireEvent.click(screen.getByTestId('update-running-confirm-ok'));
+      await waitFor(() => {
+        expect(installUpdateMock).toHaveBeenCalledWith(true);
+      });
+    } finally {
+      delete window.go;
+      delete window.runtime;
+    }
+  });
+
+  it('(n) auto-hides updated-toast after 8s while calling AckUpdatedNotice once and supports manual close', async () => {
+    vi.useFakeTimers();
+    localStorage.setItem('apw_lang', 'en');
+    let updateHandler: ((payload: unknown) => void) | null = null;
+    let currentState: UpdateState = {
+      supported: true,
+      current_version: '0.1.2',
+      auto_check: true,
+      checking: false,
+      available: false,
+      skipped: false,
+      phase: 'idle',
+      just_updated_to: '0.1.2',
+    };
+
+    const getUpdateStateMock = vi.fn(async () => currentState);
+    const ackUpdatedNoticeMock = vi.fn(async () => {
+      currentState = { ...currentState, just_updated_to: '' };
+      updateHandler?.(currentState);
+    });
+
+    window.runtime = {
+      EventsOn: vi.fn((eventName, cb) => {
+        if (eventName === 'apw:update') {
+          updateHandler = cb as (payload: unknown) => void;
+        }
+        return () => {
+          if (eventName === 'apw:update') updateHandler = null;
+        };
+      }),
+    };
+    window.go = {
+      main: {
+        App: {
+          ChooseWorkspace: vi.fn().mockResolvedValue(undefined),
+          OpenWorkspace: vi.fn().mockResolvedValue(undefined),
+          SetTheme: vi.fn().mockResolvedValue(undefined),
+          GetUpdateState: getUpdateStateMock,
+          AckUpdatedNotice: ackUpdatedNoticeMock,
+        },
+      },
+    };
+
+    try {
+      setupAppFetchMock();
+      render(<App />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('updated-toast')).toHaveTextContent('Updated to v0.1.2');
+      expect(ackUpdatedNoticeMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7900);
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('updated-toast')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId('updated-toast')).not.toBeInTheDocument();
+      expect(ackUpdatedNoticeMock).toHaveBeenCalledTimes(1);
+
+      // Manual close button still hides toast immediately before 8s elapses.
+      cleanup();
+      currentState = { ...currentState, just_updated_to: '0.1.3' };
+      ackUpdatedNoticeMock.mockClear();
+      render(<App />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('updated-toast')).toHaveTextContent('Updated to v0.1.3');
+      expect(ackUpdatedNoticeMock).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(screen.queryByTestId('updated-toast')).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      delete window.go;
+      delete window.runtime;
+    }
+  });
 });

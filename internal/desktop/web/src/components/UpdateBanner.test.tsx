@@ -263,4 +263,148 @@ describe('UpdateBanner', () => {
     fireEvent.click(modal.parentElement!);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('renders Phase 2 downloading progress + cancel, ready install, and failed retry states with secondary release link', () => {
+    const onDownloadUpdate = vi.fn();
+    const onCancelDownload = vi.fn();
+    const onInstallUpdate = vi.fn();
+    const onOpenReleasePage = vi.fn();
+    const onSkipVersion = vi.fn();
+
+    const { rerender } = render(
+      <UpdateBanner
+        lang="en"
+        state={makeUpdateState({ phase: 'idle' })}
+        onOpenReleasePage={onOpenReleasePage}
+        onDownloadUpdate={onDownloadUpdate}
+        onCancelDownload={onCancelDownload}
+        onInstallUpdate={onInstallUpdate}
+        onSkipVersion={onSkipVersion}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('update-banner-open'));
+    expect(onDownloadUpdate).toHaveBeenCalledTimes(1);
+    expect(onOpenReleasePage).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('update-banner-release-page'));
+    expect(onOpenReleasePage).toHaveBeenCalledTimes(1);
+
+    // Downloading state with progress bar and Cancel
+    rerender(
+      <UpdateBanner
+        lang="en"
+        state={makeUpdateState({
+          phase: 'downloading',
+          downloaded_bytes: 50,
+          total_bytes: 100,
+        })}
+        onOpenReleasePage={onOpenReleasePage}
+        onDownloadUpdate={onDownloadUpdate}
+        onCancelDownload={onCancelDownload}
+        onInstallUpdate={onInstallUpdate}
+        onSkipVersion={onSkipVersion}
+      />
+    );
+
+    const progress = screen.getByTestId('update-download-progress');
+    expect(progress).toHaveTextContent('50%');
+    fireEvent.click(screen.getByTestId('update-download-cancel'));
+    expect(onCancelDownload).toHaveBeenCalledTimes(1);
+
+    // Ready state shows Install and restart
+    rerender(
+      <UpdateBanner
+        lang="en"
+        state={makeUpdateState({
+          phase: 'ready',
+          downloaded_bytes: 100,
+          total_bytes: 100,
+        })}
+        onOpenReleasePage={onOpenReleasePage}
+        onDownloadUpdate={onDownloadUpdate}
+        onCancelDownload={onCancelDownload}
+        onInstallUpdate={onInstallUpdate}
+        onSkipVersion={onSkipVersion}
+      />
+    );
+
+    const installBtn = screen.getByTestId('update-install');
+    expect(installBtn).toHaveTextContent('Install and restart');
+    fireEvent.click(installBtn);
+    expect(onInstallUpdate).toHaveBeenCalledTimes(1);
+
+    // Failed state shows error and Try again
+    rerender(
+      <UpdateBanner
+        lang="en"
+        state={makeUpdateState({
+          phase: 'failed',
+          error: 'Download was damaged, try again',
+        })}
+        onOpenReleasePage={onOpenReleasePage}
+        onDownloadUpdate={onDownloadUpdate}
+        onCancelDownload={onCancelDownload}
+        onInstallUpdate={onInstallUpdate}
+        onSkipVersion={onSkipVersion}
+      />
+    );
+
+    expect(screen.getByTestId('update-banner')).toHaveTextContent('Download was damaged, try again');
+    const retryBtn = screen.getByTestId('update-retry');
+    expect(retryBtn).toHaveTextContent('Try again');
+    fireEvent.click(retryBtn);
+    expect(onDownloadUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders localized Thai/English error text for error_code and falls back on unknown', () => {
+    const noop = vi.fn();
+    const { rerender } = render(
+      <UpdateBanner
+        lang="th"
+        state={makeUpdateState({
+          phase: 'failed',
+          error_code: 'download_damaged',
+          error: 'download was damaged, try again',
+        })}
+        onOpenReleasePage={noop}
+        onDownloadUpdate={noop}
+        onSkipVersion={noop}
+      />
+    );
+
+    expect(screen.getByTestId('update-banner')).toHaveTextContent(
+      'ไฟล์ที่ดาวน์โหลดเสียหาย ลองใหม่อีกครั้ง'
+    );
+
+    rerender(
+      <UpdateBanner
+        lang="en"
+        state={makeUpdateState({
+          phase: 'failed',
+          error_code: 'download_damaged',
+          error: 'raw internal error',
+        })}
+        onOpenReleasePage={noop}
+        onDownloadUpdate={noop}
+        onSkipVersion={noop}
+      />
+    );
+    expect(screen.getByTestId('update-banner')).toHaveTextContent('Download was damaged, try again');
+
+    rerender(
+      <UpdateBanner
+        lang="th"
+        state={makeUpdateState({
+          phase: 'failed',
+          error_code: 'unknown',
+          error: 'Raw backend failure',
+        })}
+        onOpenReleasePage={noop}
+        onDownloadUpdate={noop}
+        onSkipVersion={noop}
+      />
+    );
+    expect(screen.getByTestId('update-banner')).toHaveTextContent('Raw backend failure');
+  });
 });

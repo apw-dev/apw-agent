@@ -71,9 +71,11 @@ export interface UpdateState {
   skipped: boolean;
   latest?: ReleaseInfo;
   error?: string;
+  error_code?: string;
   phase: UpdatePhase | string;
   downloaded_bytes?: number;
   total_bytes?: number;
+  just_updated_to?: string;
 }
 
 declare global {
@@ -98,6 +100,10 @@ declare global {
           RevealInExplorer?: (target: string) => Promise<void>;
           GetUpdateState?: () => Promise<UpdateState>;
           CheckForUpdate?: () => Promise<UpdateState>;
+          DownloadUpdate?: () => Promise<UpdateState>;
+          CancelUpdateDownload?: () => Promise<void>;
+          InstallUpdate?: (confirmRunning: boolean) => Promise<UpdateState>;
+          AckUpdatedNotice?: () => Promise<void>;
           SetUpdateAutoCheck?: (on: boolean) => Promise<void>;
           SkipUpdateVersion?: (version: string) => Promise<void>;
           OpenReleasePage?: () => Promise<void>;
@@ -242,6 +248,68 @@ export async function openReleasePage(): Promise<void> {
   }
 }
 
+export function hasDownloadUpdateSupport(): boolean {
+  return typeof window !== "undefined" && Boolean(window.go?.main?.App?.DownloadUpdate);
+}
+
+export async function downloadUpdate(): Promise<UpdateState | null> {
+  if (window.go?.main?.App?.DownloadUpdate) {
+    try {
+      return await window.go.main.App.DownloadUpdate();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function cancelUpdateDownload(): Promise<void> {
+  if (window.go?.main?.App?.CancelUpdateDownload) {
+    try {
+      await window.go.main.App.CancelUpdateDownload();
+    } catch {
+      return;
+    }
+  }
+}
+
+export interface InstallUpdateResult {
+  ok: boolean;
+  state?: UpdateState;
+  runningCount?: number;
+  error?: string;
+}
+
+export async function installUpdate(confirmRunning = false): Promise<InstallUpdateResult> {
+  if (!window.go?.main?.App?.InstallUpdate) {
+    return { ok: false };
+  }
+  try {
+    const state = await window.go.main.App.InstallUpdate(confirmRunning);
+    return { ok: true, state };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : typeof err === "string" ? err : String(err ?? "");
+    const match = msg.match(/running_tasks:(\d+)/);
+    if (match) {
+      const runningCount = Number.parseInt(match[1], 10);
+      if (Number.isFinite(runningCount) && runningCount > 0) {
+        return { ok: false, runningCount, error: msg };
+      }
+    }
+    return { ok: false, error: msg || undefined };
+  }
+}
+
+export async function ackUpdatedNotice(): Promise<void> {
+  if (window.go?.main?.App?.AckUpdatedNotice) {
+    try {
+      await window.go.main.App.AckUpdatedNotice();
+    } catch {
+      return;
+    }
+  }
+}
+
 export function subscribeUpdateState(handler: (state: UpdateState) => void): (() => void) | null {
   return subscribeNativeEvent<UpdateState>("apw:update", handler);
 }
@@ -299,4 +367,56 @@ export function isBlockedBrowserShortcut(e: KeyboardEvent): boolean {
     return true;
   }
   return false;
+}
+
+const UPDATE_ERROR_MESSAGES: Record<string, { en: string; th: string }> = {
+  check_timeout: {
+    en: "Update check timed out",
+    th: "ตรวจหาอัปเดตไม่สำเร็จ (หมดเวลา)",
+  },
+  check_rate_limited: {
+    en: "GitHub rate limit reached. Try again later.",
+    th: "GitHub จำกัดจำนวนครั้ง ลองใหม่ภายหลัง",
+  },
+  check_failed: {
+    en: "Could not check for updates",
+    th: "ตรวจหาอัปเดตไม่สำเร็จ",
+  },
+  download_failed: {
+    en: "Update download failed",
+    th: "ดาวน์โหลดอัปเดตไม่สำเร็จ",
+  },
+  download_damaged: {
+    en: "Download was damaged, try again",
+    th: "ไฟล์ที่ดาวน์โหลดเสียหาย ลองใหม่อีกครั้ง",
+  },
+  download_blocked_host: {
+    en: "Blocked download from an untrusted host",
+    th: "บล็อกการดาวน์โหลดจากโฮสต์ที่ไม่ได้รับอนุญาต",
+  },
+  install_verify_failed: {
+    en: "Installer verification failed",
+    th: "ไม่สามารถยืนยันความถูกต้องของไฟล์ติดตั้งได้",
+  },
+  install_start_failed: {
+    en: "Could not start the installer",
+    th: "ไม่สามารถเปิดโปรแกรมติดตั้งได้",
+  },
+  not_supported: {
+    en: "Updates are not supported on this build or OS",
+    th: "ไม่รองรับการอัปเดตบนระบบนี้",
+  },
+};
+
+export function formatUpdateError(
+  errorCode: string | undefined,
+  rawError: string | undefined,
+  lang: "en" | "th"
+): string {
+  const code = (errorCode || "").trim();
+  const mapped = code ? UPDATE_ERROR_MESSAGES[code] : undefined;
+  if (mapped) {
+    return lang === "th" ? mapped.th : mapped.en;
+  }
+  return (rawError || "").trim();
 }

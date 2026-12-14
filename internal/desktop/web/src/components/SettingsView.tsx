@@ -28,7 +28,7 @@ import {
   type ProvidersPayload,
   type StatusPayload,
 } from '../lib/api';
-import type { UpdateState } from '../lib/shell';
+import { formatUpdateError, type UpdateState } from '../lib/shell';
 import { formatClock, formatLocalDate } from '../lib/time';
 import type { LangMode, ThemeMode } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
@@ -209,6 +209,9 @@ export interface SettingsViewProps {
   onOpenInstructions?: (path: string) => Promise<void> | void;
   updateState?: UpdateState | null;
   onCheckForUpdate?: () => Promise<void> | void;
+  onDownloadUpdate?: () => Promise<void> | void;
+  onCancelDownload?: () => Promise<void> | void;
+  onInstallUpdate?: () => Promise<void> | void;
   onSetUpdateAutoCheck?: (on: boolean) => Promise<void> | void;
   onOpenReleasePage?: () => Promise<void> | void;
   onOpenWhatsNew?: () => void;
@@ -259,6 +262,9 @@ export function SettingsView({
   onOpenInstructions,
   updateState = null,
   onCheckForUpdate,
+  onDownloadUpdate,
+  onCancelDownload,
+  onInstallUpdate,
   onSetUpdateAutoCheck,
   onOpenReleasePage,
   onOpenWhatsNew,
@@ -1582,6 +1588,27 @@ export function SettingsView({
                 const updateSupported = Boolean(updateState?.supported);
                 const updateChecking = Boolean(updateState?.checking);
                 const autoCheckOn = Boolean(updateState?.auto_check);
+                const updatePhase = updateState?.phase || 'idle';
+                const dlDone = updateState?.downloaded_bytes || 0;
+                const dlTotal = updateState?.total_bytes || updateState?.latest?.installer?.size || 0;
+                const dlPercent =
+                  updatePhase === 'verifying'
+                    ? 100
+                    : dlTotal > 0
+                      ? Math.min(100, Math.max(0, Math.round((dlDone / dlTotal) * 100)))
+                      : 0;
+                const updateBusy =
+                  updateChecking ||
+                  updatePhase === 'downloading' ||
+                  updatePhase === 'verifying' ||
+                  updatePhase === 'installing';
+                const handleUpdateAction = () => {
+                  if (onDownloadUpdate) {
+                    void onDownloadUpdate();
+                  } else {
+                    void onOpenReleasePage?.();
+                  }
+                };
                 const rawUpdateVer = (updateState?.current_version || rawVersion || '').trim();
                 const currentVerBadge = !rawUpdateVer
                   ? ''
@@ -1591,6 +1618,11 @@ export function SettingsView({
                       ? rawUpdateVer
                       : `v${rawUpdateVer}`;
                 const lastCheckedLabel = formatUpdateCheckedAt(updateState?.last_checked_at, lang);
+                const formattedUpdateError = formatUpdateError(
+                  updateState?.error_code,
+                  updateState?.error,
+                  lang
+                );
 
                 return (
                   <section data-testid="settings-update-card" className={cardClass}>
@@ -1619,9 +1651,44 @@ export function SettingsView({
                             <p className="text-zinc-600 dark:text-zinc-300">
                               {tr('Checking for updates...', 'กำลังตรวจหาอัปเดต...')}
                             </p>
-                          ) : updateState?.error ? (
+                          ) : updatePhase === 'failed' ? (
+                            <div className="space-y-1.5">
+                              <p className="text-rose-600 dark:text-rose-400">
+                                {formattedUpdateError || tr('Update failed.', 'อัปเดตไม่สำเร็จ')}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                <button
+                                  type="button"
+                                  data-testid="update-retry"
+                                  onClick={handleUpdateAction}
+                                  className="rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400"
+                                >
+                                  {tr('Try again', 'ลองอีกครั้ง')}
+                                </button>
+                                {onOpenWhatsNew && updateState?.latest && (
+                                  <button
+                                    type="button"
+                                    onClick={onOpenWhatsNew}
+                                    className="text-xs font-medium text-zinc-600 underline underline-offset-2 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
+                                  >
+                                    {tr("What's new", 'มีอะไรใหม่')}
+                                  </button>
+                                )}
+                                {onOpenReleasePage && (
+                                  <button
+                                    type="button"
+                                    data-testid="settings-update-release-page"
+                                    onClick={() => void onOpenReleasePage()}
+                                    className="text-xs font-medium text-zinc-600 underline underline-offset-2 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
+                                  >
+                                    {tr('Open release page', 'เปิดหน้า Release')}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ) : formattedUpdateError && !(updateState?.available && updateState.latest) ? (
                             <div className="flex flex-wrap items-center gap-2 text-rose-600 dark:text-rose-400">
-                              <span>{updateState.error}</span>
+                              <span>{formattedUpdateError}</span>
                               <button
                                 type="button"
                                 onClick={() => void onCheckForUpdate?.()}
@@ -1631,38 +1698,100 @@ export function SettingsView({
                               </button>
                             </div>
                           ) : updateState?.available && updateState.latest ? (
-                            <div className="flex flex-wrap items-center gap-2.5">
-                              <span className="font-medium text-sky-600 dark:text-sky-400">
-                                {tr(
-                                  `APW v${updateState.latest.version} is available`,
-                                  `มี APW v${updateState.latest.version} พร้อมให้อัปเดต`
-                                )}
-                              </span>
-                              {updateState.skipped && (
-                                <span
-                                  data-testid="settings-update-skipped"
-                                  className="text-xs text-zinc-500 dark:text-zinc-400"
-                                >
-                                  {tr('(skipped)', '(ข้ามไว้)')}
+                            <div className="space-y-2">
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                <span className="font-medium text-sky-600 dark:text-sky-400">
+                                  {tr(
+                                    `APW v${updateState.latest.version} is available`,
+                                    `มี APW v${updateState.latest.version} พร้อมให้อัปเดต`
+                                  )}
                                 </span>
-                              )}
-                              {onOpenWhatsNew && (
-                                <button
-                                  type="button"
-                                  onClick={onOpenWhatsNew}
-                                  className="text-xs font-medium text-zinc-600 underline underline-offset-2 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
-                                >
-                                  {tr("What's new", 'มีอะไรใหม่')}
-                                </button>
-                              )}
-                              {onOpenReleasePage && (
-                                <button
-                                  type="button"
-                                  onClick={() => void onOpenReleasePage()}
-                                  className="text-xs font-medium text-sky-600 underline underline-offset-2 hover:text-sky-500 dark:text-sky-400"
-                                >
-                                  {tr('Update', 'อัปเดต')}
-                                </button>
+                                {updateState.skipped && (
+                                  <span
+                                    data-testid="settings-update-skipped"
+                                    className="text-xs text-zinc-500 dark:text-zinc-400"
+                                  >
+                                    {tr('(skipped)', '(ข้ามไว้)')}
+                                  </span>
+                                )}
+                                {onOpenWhatsNew && (
+                                  <button
+                                    type="button"
+                                    onClick={onOpenWhatsNew}
+                                    className="text-xs font-medium text-zinc-600 underline underline-offset-2 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
+                                  >
+                                    {tr("What's new", 'มีอะไรใหม่')}
+                                  </button>
+                                )}
+                                {updatePhase !== 'downloading' &&
+                                  updatePhase !== 'verifying' &&
+                                  updatePhase !== 'ready' &&
+                                  updatePhase !== 'installing' &&
+                                  (onDownloadUpdate || onOpenReleasePage) && (
+                                    <button
+                                      type="button"
+                                      onClick={handleUpdateAction}
+                                      className="rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400"
+                                    >
+                                      {tr('Update', 'อัปเดต')}
+                                    </button>
+                                  )}
+                                {(updatePhase === 'ready' || updatePhase === 'installing') && (
+                                  <button
+                                    type="button"
+                                    data-testid="update-install"
+                                    disabled={updatePhase === 'installing'}
+                                    onClick={() => void onInstallUpdate?.()}
+                                    className="rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 dark:bg-emerald-500 dark:hover:bg-emerald-400"
+                                  >
+                                    {updatePhase === 'installing'
+                                      ? tr('Installing…', 'กำลังติดตั้ง…')
+                                      : tr('Install and restart', 'ติดตั้งและรีสตาร์ท')}
+                                  </button>
+                                )}
+                                {onOpenReleasePage && (
+                                  <button
+                                    type="button"
+                                    data-testid="settings-update-release-page"
+                                    onClick={() => void onOpenReleasePage()}
+                                    className="text-xs font-medium text-zinc-600 underline underline-offset-2 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
+                                  >
+                                    {tr('Open release page', 'เปิดหน้า Release')}
+                                  </button>
+                                )}
+                              </div>
+                              {(updatePhase === 'downloading' || updatePhase === 'verifying') && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <div
+                                    role="progressbar"
+                                    aria-valuenow={dlPercent}
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    aria-label={tr('Update download progress', 'ความคืบหน้าการดาวน์โหลดอัปเดต')}
+                                    data-testid="update-download-progress"
+                                    className="flex items-center gap-2"
+                                  >
+                                    <div className="h-1.5 w-36 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
+                                      <div
+                                        className="h-full bg-sky-600 transition-all dark:bg-sky-400"
+                                        style={{ width: `${dlPercent}%` }}
+                                      />
+                                    </div>
+                                    <span className="font-mono text-xs tabular-nums text-sky-700 dark:text-sky-300">
+                                      {updatePhase === 'verifying'
+                                        ? `${tr('Verifying', 'กำลังตรวจ')} ${dlPercent}%`
+                                        : `${dlPercent}%`}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    data-testid="update-download-cancel"
+                                    onClick={() => void onCancelDownload?.()}
+                                    className="text-xs font-medium text-zinc-600 underline underline-offset-2 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
+                                  >
+                                    {tr('Cancel', 'ยกเลิก')}
+                                  </button>
+                                </div>
                               )}
                             </div>
                           ) : (
@@ -1678,7 +1807,7 @@ export function SettingsView({
                           variant="secondary"
                           size="sm"
                           data-testid="settings-update-check"
-                          disabled={!updateSupported || updateChecking}
+                          disabled={!updateSupported || updateBusy}
                           onClick={() => void onCheckForUpdate?.()}
                         >
                           {updateChecking ? (

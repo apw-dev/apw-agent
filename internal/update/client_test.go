@@ -257,6 +257,9 @@ func TestFetchLatestCases(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for 403")
 		}
+		if got := ErrorCodeOf(err, ""); got != ErrCodeCheckRateLimited {
+			t.Fatalf("expected error code %q, got %q (err=%v)", ErrCodeCheckRateLimited, got, err)
+		}
 		if strings.Contains(err.Error(), "secret-ip") {
 			t.Fatalf("error must not leak response body: %v", err)
 		}
@@ -276,6 +279,9 @@ func TestFetchLatestCases(t *testing.T) {
 		_, err := FetchLatest(context.Background(), client, srv.URL, "0.1.0", "")
 		if err == nil {
 			t.Fatal("expected timeout error")
+		}
+		if got := ErrorCodeOf(err, ""); got != ErrCodeCheckTimeout {
+			t.Fatalf("expected error code %q, got %q (err=%v)", ErrCodeCheckTimeout, got, err)
 		}
 	})
 }

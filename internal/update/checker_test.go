@@ -3,8 +3,10 @@ package update
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -228,4 +230,174 @@ func TestCheckerDisabledCasesNeverHitNetwork(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckerStartupDownloadedReadyAndPostUpdateNotice(t *testing.T) {
+	tmp := t.TempDir()
+	cachePath := filepath.Join(tmp, "APW", "update.json")
+	updatesDir := filepath.Join(tmp, "updates")
+
+	installerBytes := []byte("installer-binary-payload")
+	sum := sha256Hex(installerBytes)
+	installerPath, err := InstallerPathFor(updatesDir, "0.1.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(installerPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(installerPath, installerBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := DefaultCache()
+	c.Latest = &ReleaseInfo{
+		Version: "0.1.2",
+		Tag:     "v0.1.2",
+		HTMLURL: "https://github.com/apw-dev/apw-agent/releases/tag/v0.1.2",
+		Installer: AssetInfo{
+			Name: "APW-Setup-0.1.2.exe",
+			URL:  "https://github.com/apw-dev/apw-agent/releases/download/v0.1.2/APW-Setup-0.1.2.exe",
+			Size: int64(len(installerBytes)),
+		},
+	}
+	c.Downloaded = &DownloadedInfo{
+		Version: "0.1.2",
+		Path:    installerPath,
+		SHA256:  sum,
+	}
+	if err := SaveCache(cachePath, c); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Before restart into 0.1.2: file verifies -> Phase is "ready".
+	chkOld := NewChecker(Config{
+		Version:    "0.1.1",
+		Revision:   "rev1",
+		GOOS:       "windows",
+		CachePath:  cachePath,
+		UpdatesDir: updatesDir,
+	})
+	st := chkOld.State()
+	if st.Phase != PhaseReady || !st.Available || st.JustUpdatedTo != "" {
+		t.Fatalf("expected Phase=ready, got %+v", st)
+	}
+
+	// 2. If file on disk is tampered, startup clears downloaded and returns Phase=idle.
+	if err := os.WriteFile(installerPath, []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chkTampered := NewChecker(Config{
+		Version:    "0.1.1",
+		Revision:   "rev1",
+		GOOS:       "windows",
+		CachePath:  cachePath,
+		UpdatesDir: updatesDir,
+	})
+	stTampered := chkTampered.State()
+	if stTampered.Phase != PhaseIdle {
+		t.Fatalf("expected tampered startup to revert Phase to idle, got %+v", stTampered)
+	}
+
+	// Restore valid downloaded state for post-update test.
+	if err := os.WriteFile(installerPath, installerBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := chkTampered.RecordDownload("0.1.2", installerPath, sum); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. After restart into 0.1.2: deletes download folder, clears downloaded, sets just_updated_to.
+	chkNew := NewChecker(Config{
+		Version:    "0.1.2",
+		Revision:   "rev2",
+		GOOS:       "windows",
+		CachePath:  cachePath,
+		UpdatesDir: updatesDir,
+	})
+	stNew := chkNew.State()
+	if stNew.JustUpdatedTo != "0.1.2" {
+		t.Fatalf("expected JustUpdatedTo=0.1.2, got %+v", stNew)
+	}
+	if stNew.Phase != PhaseIdle || stNew.Available {
+		t.Fatalf("expected idle and not available after update, got %+v", stNew)
+	}
+	if _, err := os.Stat(filepath.Dir(installerPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected download folder to be deleted after update, stat err = %v", err)
+	}
+	loaded, err := LoadCache(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Downloaded != nil || loaded.JustUpdatedTo != "0.1.2" {
+		t.Fatalf("unexpected cache after update: %+v", loaded)
+	}
+
+	// 4. AckUpdatedNotice clears just_updated_to and subsequent startups do not set it again.
+	if err := chkNew.AckUpdatedNotice(); err != nil {
+		t.Fatal(err)
+	}
+	if got := chkNew.State().JustUpdatedTo; got != "" {
+		t.Fatalf("expected JustUpdatedTo cleared after AckUpdatedNotice, got %q", got)
+	}
+	chkRestart2 := NewChecker(Config{
+		Version:    "0.1.2",
+		Revision:   "rev2",
+		GOOS:       "windows",
+		CachePath:  cachePath,
+		UpdatesDir: updatesDir,
+	})
+	if got := chkRestart2.State().JustUpdatedTo; got != "" {
+		t.Fatalf("expected no JustUpdatedTo on subsequent startup, got %q", got)
+	}
+}
+
+func TestCheckerCheckErrorCodes(t *testing.T) {
+	t.Run("rate limit sets check_rate_limited", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		}))
+		defer srv.Close()
+
+		tmp := t.TempDir()
+		chk := NewChecker(Config{
+			Version:    "0.1.1",
+			Revision:   "rev1",
+			GOOS:       "windows",
+			CachePath:  filepath.Join(tmp, "update.json"),
+			UpdatesDir: filepath.Join(tmp, "updates"),
+			APIBase:    srv.URL,
+			HTTPClient: srv.Client(),
+		})
+
+		st := chk.Check(context.Background(), true)
+		if st.ErrorCode != ErrCodeCheckRateLimited || st.Error == "" {
+			t.Fatalf("expected error_code=%q with non-empty error, got %+v", ErrCodeCheckRateLimited, st)
+		}
+	})
+
+	t.Run("timeout sets check_timeout", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(150 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		tmp := t.TempDir()
+		chk := NewChecker(Config{
+			Version:    "0.1.1",
+			Revision:   "rev1",
+			GOOS:       "windows",
+			CachePath:  filepath.Join(tmp, "update.json"),
+			UpdatesDir: filepath.Join(tmp, "updates"),
+			APIBase:    srv.URL,
+			HTTPClient: &http.Client{Timeout: 25 * time.Millisecond},
+		})
+
+		st := chk.Check(context.Background(), true)
+		if st.ErrorCode != ErrCodeCheckTimeout || st.Error == "" {
+			t.Fatalf("expected error_code=%q with non-empty error, got %+v", ErrCodeCheckTimeout, st)
+		}
+	})
 }

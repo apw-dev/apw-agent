@@ -2,6 +2,7 @@ Unicode true
 
 !include "wails_tools.nsh"
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 
 Name "${INFO_PRODUCTNAME}"
 OutFile "..\..\bin\APW-Setup-${INFO_PRODUCTVERSION}.exe"
@@ -75,6 +76,9 @@ Function un.EnsureAPWStopped
     !insertmacro apw.ensureStoppedBody "uninst"
 FunctionEnd
 
+!insertmacro GetParameters
+!insertmacro GetOptions
+
 Section "APW Desktop & Core CLI (required)" SecCore
     SectionIn RO
     !insertmacro wails.setShellContext
@@ -91,6 +95,13 @@ Section "APW Desktop & Core CLI (required)" SecCore
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}\Uninstall ${INFO_PRODUCTNAME}.lnk" "$INSTDIR\uninstall.exe"
 
     !insertmacro wails.writeUninstaller
+
+    ClearErrors
+    ${GetParameters} $0
+    ${GetOptions} $0 "/RELAUNCH" $1
+    IfErrors sec_core_done
+        Exec '"$INSTDIR\${PRODUCT_EXECUTABLE}"'
+sec_core_done:
 SectionEnd
 
 Section /o "Add to User PATH (optional)" SecPath

@@ -866,4 +866,261 @@ describe('SettingsView full-screen page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'ลองใหม่' }));
     expect(onCheckForUpdate).toHaveBeenCalledTimes(2);
   });
+
+  it('renders Settings update card Phase 2 download progress, ready install, and failed retry states', () => {
+    const onDownloadUpdate = vi.fn();
+    const onCancelDownload = vi.fn();
+    const onInstallUpdate = vi.fn();
+    const onOpenReleasePage = vi.fn();
+
+    const baseLatest = {
+      version: '0.1.2',
+      tag: 'v0.1.2',
+      html_url: 'https://github.com/apw-dev/apw-agent/releases/tag/v0.1.2',
+      installer: {
+        name: 'APW-Setup-0.1.2.exe',
+        url: 'https://github.com/apw-dev/apw-agent/releases/download/v0.1.2/APW-Setup-0.1.2.exe',
+        size: 200,
+      },
+    };
+
+    const { rerender } = render(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'en',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            available: true,
+            skipped: false,
+            latest: baseLatest,
+            phase: 'idle',
+          },
+          onDownloadUpdate,
+          onCancelDownload,
+          onInstallUpdate,
+          onOpenReleasePage,
+        })}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^update$/i }));
+    expect(onDownloadUpdate).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('settings-update-release-page'));
+    expect(onOpenReleasePage).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'en',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            available: true,
+            skipped: false,
+            latest: baseLatest,
+            phase: 'downloading',
+            downloaded_bytes: 150,
+            total_bytes: 200,
+          },
+          onDownloadUpdate,
+          onCancelDownload,
+          onInstallUpdate,
+          onOpenReleasePage,
+        })}
+      />
+    );
+
+    expect(screen.getByTestId('update-download-progress')).toHaveTextContent('75%');
+    fireEvent.click(screen.getByTestId('update-download-cancel'));
+    expect(onCancelDownload).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'en',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            available: true,
+            skipped: false,
+            latest: baseLatest,
+            phase: 'ready',
+            downloaded_bytes: 200,
+            total_bytes: 200,
+          },
+          onDownloadUpdate,
+          onCancelDownload,
+          onInstallUpdate,
+          onOpenReleasePage,
+        })}
+      />
+    );
+
+    const installBtn = screen.getByTestId('update-install');
+    expect(installBtn).toHaveTextContent('Install and restart');
+    fireEvent.click(installBtn);
+    expect(onInstallUpdate).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'en',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            available: true,
+            skipped: false,
+            latest: baseLatest,
+            phase: 'failed',
+            error: 'Download was damaged, try again',
+          },
+          onDownloadUpdate,
+          onCancelDownload,
+          onInstallUpdate,
+          onOpenReleasePage,
+        })}
+      />
+    );
+
+    const card = screen.getByTestId('settings-update-card');
+    expect(card).toHaveTextContent('Download was damaged, try again');
+    fireEvent.click(screen.getByTestId('update-retry'));
+    expect(onDownloadUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders localized Thai/English messages for update error codes and falls back on unknown', () => {
+    const latest = {
+      version: '0.1.2',
+      tag: 'v0.1.2',
+      published_at: '2026-12-14T09:00:00Z',
+      html_url: 'https://github.com/apw-dev/apw-agent/releases/tag/v0.1.2',
+      notes: 'Release notes',
+      installer: {
+        name: 'APW-Setup-0.1.2.exe',
+        url: 'https://github.com/apw-dev/apw-agent/releases/download/v0.1.2/APW-Setup-0.1.2.exe',
+        size: 200,
+      },
+    };
+    const onCheckForUpdate = vi.fn();
+    const onDownloadUpdate = vi.fn();
+    const onOpenReleasePage = vi.fn();
+
+    const { rerender } = render(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'th',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            available: true,
+            skipped: false,
+            latest,
+            phase: 'failed',
+            error_code: 'download_damaged',
+            error: 'download was damaged, try again',
+          },
+          onCheckForUpdate,
+          onDownloadUpdate,
+          onOpenReleasePage,
+        })}
+      />
+    );
+
+    expect(screen.getByTestId('settings-update-status')).toHaveTextContent(
+      'ไฟล์ที่ดาวน์โหลดเสียหาย ลองใหม่อีกครั้ง'
+    );
+
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'th',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            available: false,
+            skipped: false,
+            phase: 'idle',
+            error_code: 'check_rate_limited',
+            error: 'GitHub API rate limit exceeded (HTTP 403)',
+          },
+          onCheckForUpdate,
+          onDownloadUpdate,
+          onOpenReleasePage,
+        })}
+      />
+    );
+    expect(screen.getByTestId('settings-update-status')).toHaveTextContent(
+      'GitHub จำกัดจำนวนครั้ง ลองใหม่ภายหลัง'
+    );
+
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'en',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            available: false,
+            skipped: false,
+            phase: 'idle',
+            error_code: 'check_timeout',
+            error: 'raw timeout',
+          },
+          onCheckForUpdate,
+          onDownloadUpdate,
+          onOpenReleasePage,
+        })}
+      />
+    );
+    expect(screen.getByTestId('settings-update-status')).toHaveTextContent('Update check timed out');
+
+    rerender(
+      <SettingsView
+        {...makeStandaloneProps({
+          initialTab: 'machine',
+          lang: 'th',
+          updateState: {
+            supported: true,
+            current_version: '0.1.1',
+            auto_check: true,
+            checking: false,
+            available: true,
+            skipped: false,
+            latest,
+            phase: 'failed',
+            error_code: 'unknown',
+            error: 'Fallback raw error message',
+          },
+          onCheckForUpdate,
+          onDownloadUpdate,
+          onOpenReleasePage,
+        })}
+      />
+    );
+    expect(screen.getByTestId('settings-update-status')).toHaveTextContent(
+      'Fallback raw error message'
+    );
+  });
 });

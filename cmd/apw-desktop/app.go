@@ -416,7 +416,6 @@ func restoreGeometry(saved WindowState) {
 // a minimised one (closed from the taskbar) keeps everything as last saved.
 func (a *App) beforeClose(ctx context.Context) bool {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if h, ok := mainWindow(); ok && !isMinimised(h) {
 		if isMaximised(h) {
 			a.settings.Window.Maximised = true
@@ -433,8 +432,15 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		a.updateWatchCancel()
 		a.updateWatchCancel = nil
 	}
-	if a.host != nil {
-		a.host.Shutdown()
+	updater := a.updater
+	host := a.host
+	a.mu.Unlock()
+
+	if updater != nil {
+		updater.CancelUpdateDownload()
+	}
+	if host != nil {
+		host.Shutdown()
 	}
 	return false
 }

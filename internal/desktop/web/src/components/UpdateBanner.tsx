@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ArrowUpRight, Sparkles, X } from 'lucide-react';
 import { Button } from '../framework/primitives';
-import { openExternalURL, type ReleaseInfo, type UpdateState } from '../lib/shell';
+import { formatUpdateError, openExternalURL, type ReleaseInfo, type UpdateState } from '../lib/shell';
 import { formatLocalDate } from '../lib/time';
 import type { LangMode } from '../types/workspace';
 import { MarkdownContent } from './MarkdownMessage';
@@ -10,8 +10,11 @@ export interface WhatsNewModalProps {
   open: boolean;
   lang: LangMode;
   release: ReleaseInfo | null | undefined;
+  phase?: string;
   onClose: () => void;
   onOpenReleasePage: () => Promise<void> | void;
+  onDownloadUpdate?: () => Promise<void> | void;
+  onInstallUpdate?: () => Promise<void> | void;
   onOpenURL?: (url: string) => void;
 }
 
@@ -19,8 +22,11 @@ export function WhatsNewModal({
   open,
   lang,
   release,
+  phase = 'idle',
   onClose,
   onOpenReleasePage,
+  onDownloadUpdate,
+  onInstallUpdate,
   onOpenURL,
 }: WhatsNewModalProps) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
@@ -44,6 +50,18 @@ export function WhatsNewModal({
   const notes = (release.notes || '').trim();
   const publishedLabel = formatLocalDate(release.published_at, lang);
   const handleExternalURL = onOpenURL || openExternalURL;
+  const isBusy = phase === 'downloading' || phase === 'verifying' || phase === 'installing';
+  const handleModalUpdate = () => {
+    if (phase === 'ready' && onInstallUpdate) {
+      void onInstallUpdate();
+      return;
+    }
+    if (onDownloadUpdate) {
+      void onDownloadUpdate();
+      return;
+    }
+    void onOpenReleasePage();
+  };
 
   return (
     <div
@@ -105,6 +123,15 @@ export function WhatsNewModal({
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-zinc-200/80 px-5 py-3.5 dark:border-zinc-800/80">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => void onOpenReleasePage()}
+          >
+            <span>{tr('Open release page', 'เปิดหน้า Release')}</span>
+            <ArrowUpRight className="size-3.5" />
+          </Button>
           <Button type="button" variant="secondary" size="sm" onClick={onClose}>
             {tr('Close', 'ปิด')}
           </Button>
@@ -113,10 +140,15 @@ export function WhatsNewModal({
             variant="accent"
             size="sm"
             data-testid="update-whats-new-open"
-            onClick={() => void onOpenReleasePage()}
+            disabled={isBusy}
+            onClick={handleModalUpdate}
           >
-            <span>{tr('Update', 'อัปเดต')}</span>
-            <ArrowUpRight className="size-3.5" />
+            <span>
+              {phase === 'ready'
+                ? tr('Install and restart', 'ติดตั้งและรีสตาร์ท')
+                : tr('Update', 'อัปเดต')}
+            </span>
+            {!onDownloadUpdate && phase !== 'ready' && <ArrowUpRight className="size-3.5" />}
           </Button>
         </div>
       </div>
@@ -129,6 +161,9 @@ export interface UpdateBannerProps {
   state: UpdateState | null;
   dismissed?: boolean;
   onOpenReleasePage: () => Promise<void> | void;
+  onDownloadUpdate?: () => Promise<void> | void;
+  onCancelDownload?: () => Promise<void> | void;
+  onInstallUpdate?: () => Promise<void> | void;
   onSkipVersion: (version: string) => Promise<void> | void;
   onDismiss?: () => void;
   onOpenWhatsNew?: () => void;
@@ -140,6 +175,9 @@ export function UpdateBanner({
   state,
   dismissed,
   onOpenReleasePage,
+  onDownloadUpdate,
+  onCancelDownload,
+  onInstallUpdate,
   onSkipVersion,
   onDismiss,
   onOpenWhatsNew,
@@ -159,6 +197,26 @@ export function UpdateBanner({
   if (!available || !latest || isDismissed) {
     return null;
   }
+
+  const phase = state?.phase || 'idle';
+  const errorMessage = formatUpdateError(state?.error_code, state?.error, lang);
+  const downloaded = state?.downloaded_bytes || 0;
+  const total = state?.total_bytes || latest.installer?.size || 0;
+  const percent =
+    phase === 'verifying'
+      ? 100
+      : total > 0
+        ? Math.min(100, Math.max(0, Math.round((downloaded / total) * 100)))
+        : 0;
+  const canDownload = Boolean(onDownloadUpdate);
+
+  const handlePrimaryUpdate = () => {
+    if (onDownloadUpdate) {
+      void onDownloadUpdate();
+    } else {
+      void onOpenReleasePage();
+    }
+  };
 
   const handleOpenWhatsNew = () => {
     if (onOpenWhatsNew) {
@@ -189,9 +247,14 @@ export function UpdateBanner({
               `มี APW เวอร์ชัน ${latest.version} พร้อมให้อัปเดต`
             )}
           </span>
+          {phase === 'failed' && errorMessage && (
+            <span className="truncate text-xs text-rose-600 dark:text-rose-400">
+              · {errorMessage}
+            </span>
+          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <button
             type="button"
             data-testid="update-banner-whats-new"
@@ -201,14 +264,88 @@ export function UpdateBanner({
             {tr("What's new", 'มีอะไรใหม่')}
           </button>
 
+          {(phase === 'downloading' || phase === 'verifying') && (
+            <>
+              <div
+                role="progressbar"
+                aria-valuenow={percent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={tr('Update download progress', 'ความคืบหน้าการดาวน์โหลดอัปเดต')}
+                data-testid="update-download-progress"
+                className="flex items-center gap-2 rounded-md bg-sky-500/10 px-2 py-1"
+              >
+                <div className="h-1.5 w-20 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
+                  <div
+                    className="h-full bg-sky-600 transition-all dark:bg-sky-400"
+                    style={{ width: `${percent}%` }}
+                  />
+                </div>
+                <span className="font-mono text-[11px] font-medium tabular-nums text-sky-700 dark:text-sky-300">
+                  {phase === 'verifying'
+                    ? `${tr('Verifying', 'กำลังตรวจ')} ${percent}%`
+                    : `${percent}%`}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="update-download-cancel"
+                onClick={() => void onCancelDownload?.()}
+                className="rounded-md px-2 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              >
+                {tr('Cancel', 'ยกเลิก')}
+              </button>
+            </>
+          )}
+
+          {(phase === 'ready' || phase === 'installing') && (
+            <button
+              type="button"
+              data-testid="update-install"
+              disabled={phase === 'installing'}
+              onClick={() => void onInstallUpdate?.()}
+              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 dark:bg-emerald-500 dark:hover:bg-emerald-400"
+            >
+              {phase === 'installing'
+                ? tr('Installing…', 'กำลังติดตั้ง…')
+                : tr('Install and restart', 'ติดตั้งและรีสตาร์ท')}
+            </button>
+          )}
+
+          {phase === 'failed' && (
+            <button
+              type="button"
+              data-testid="update-retry"
+              onClick={handlePrimaryUpdate}
+              className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400"
+            >
+              {tr('Try again', 'ลองอีกครั้ง')}
+            </button>
+          )}
+
+          {phase !== 'downloading' &&
+            phase !== 'verifying' &&
+            phase !== 'ready' &&
+            phase !== 'installing' &&
+            phase !== 'failed' && (
+              <button
+                type="button"
+                data-testid="update-banner-open"
+                onClick={handlePrimaryUpdate}
+                className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400"
+              >
+                <span>{tr('Update', 'อัปเดต')}</span>
+                {!canDownload && <ArrowUpRight className="size-3" />}
+              </button>
+            )}
+
           <button
             type="button"
-            data-testid="update-banner-open"
+            data-testid="update-banner-release-page"
             onClick={() => void onOpenReleasePage()}
-            className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400"
+            className="rounded-md px-2 py-1 text-xs font-medium text-zinc-600 underline underline-offset-2 transition-colors hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100"
           >
-            <span>{tr('Update', 'อัปเดต')}</span>
-            <ArrowUpRight className="size-3" />
+            {tr('Open release page', 'เปิดหน้า Release')}
           </button>
 
           <button
@@ -238,8 +375,11 @@ export function UpdateBanner({
           open={localWhatsNewOpen}
           lang={lang}
           release={latest}
+          phase={phase}
           onClose={() => setLocalWhatsNewOpen(false)}
           onOpenReleasePage={onOpenReleasePage}
+          onDownloadUpdate={onDownloadUpdate}
+          onInstallUpdate={onInstallUpdate}
           onOpenURL={onOpenURL}
         />
       )}

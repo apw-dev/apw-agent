@@ -34,10 +34,15 @@ interface SessionDetailView {
   turns?: TurnView[];
 }
 import {
+  ackUpdatedNotice,
+  cancelUpdateDownload,
   checkForUpdate,
+  downloadUpdate,
   getNativeShellState,
   getUpdateState,
+  hasDownloadUpdateSupport,
   inDesktopShell,
+  installUpdate,
   openExternalURL,
   openReleasePage,
   openWorkspaceDir,
@@ -384,6 +389,10 @@ export default function App() {
   const [updateState, setUpdateState] = React.useState<UpdateState | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = React.useState('');
   const [whatsNewOpen, setWhatsNewOpen] = React.useState(false);
+  const [runningConfirmCount, setRunningConfirmCount] = React.useState<number | null>(null);
+  const [installingConfirmed, setInstallingConfirmed] = React.useState(false);
+  const [updatedToastVersion, setUpdatedToastVersion] = React.useState('');
+  const ackedUpdatedVersionRef = React.useRef('');
   const autoStartedTasksRef = React.useRef<Set<string>>(new Set());
   const lastMcpJsonRef = React.useRef<string>('');
   const applyingJobRef = React.useRef<string | null>(null);
@@ -608,6 +617,8 @@ export default function App() {
   const pendingDeleteMcpThreadIdRef = React.useRef<string | null>(pendingDeleteMcpThreadId);
   const deletingMcpThreadRef = React.useRef(deletingMcpThread);
   const searchOpenRef = React.useRef(searchOpen);
+  const runningConfirmCountRef = React.useRef<number | null>(runningConfirmCount);
+  const installingConfirmedRef = React.useRef(installingConfirmed);
 
   React.useEffect(() => {
     sectionRef.current = section;
@@ -620,7 +631,9 @@ export default function App() {
     pendingDeleteMcpThreadIdRef.current = pendingDeleteMcpThreadId;
     deletingMcpThreadRef.current = deletingMcpThread;
     searchOpenRef.current = searchOpen;
-  }, [pendingDeleteMcpThreadId, deletingMcpThread, searchOpen]);
+    runningConfirmCountRef.current = runningConfirmCount;
+    installingConfirmedRef.current = installingConfirmed;
+  }, [pendingDeleteMcpThreadId, deletingMcpThread, searchOpen, runningConfirmCount, installingConfirmed]);
 
   const openSettings = React.useCallback((tab?: SettingsTabId) => {
     if (sectionRef.current !== 'settings') {
@@ -1002,6 +1015,84 @@ export default function App() {
     await openReleasePage();
   }, []);
 
+  const handleDownloadUpdate = React.useCallback(async () => {
+    if (hasDownloadUpdateSupport()) {
+      const next = await downloadUpdate();
+      if (!unmountedRef.current && next) {
+        setUpdateState(next);
+      }
+      return;
+    }
+    await openReleasePage();
+  }, []);
+
+  const handleCancelUpdateDownload = React.useCallback(async () => {
+    await cancelUpdateDownload();
+    const next = await getUpdateState();
+    if (!unmountedRef.current && next) {
+      setUpdateState(next);
+    }
+  }, []);
+
+  const handleInstallUpdate = React.useCallback(async (confirmRunning = false) => {
+    if (confirmRunning) {
+      setInstallingConfirmed(true);
+    }
+    try {
+      const res = await installUpdate(confirmRunning);
+      if (unmountedRef.current) return;
+      if (res.state) {
+        setUpdateState(res.state);
+      }
+      if (!res.ok && res.runningCount && res.runningCount > 0 && !confirmRunning) {
+        setRunningConfirmCount(res.runningCount);
+        return;
+      }
+      if (res.ok) {
+        setRunningConfirmCount(null);
+        return;
+      }
+      if (confirmRunning) {
+        setRunningConfirmCount(null);
+      }
+      const refreshed = await getUpdateState();
+      if (!unmountedRef.current && refreshed) {
+        setUpdateState(refreshed);
+      } else if (res.error) {
+        setUpdateState((prev) =>
+          prev ? { ...prev, phase: 'failed', error: res.error, error_code: undefined } : prev
+        );
+      }
+    } finally {
+      if (!unmountedRef.current && confirmRunning) {
+        setInstallingConfirmed(false);
+      }
+    }
+  }, []);
+
+  React.useEffect(() => {
+    const raw = (updateState?.just_updated_to || '').trim();
+    if (!raw || ackedUpdatedVersionRef.current === raw) {
+      return;
+    }
+    ackedUpdatedVersionRef.current = raw;
+    const normalized = /^v/i.test(raw) ? raw : `v${raw}`;
+    setUpdatedToastVersion(normalized);
+    void ackUpdatedNotice();
+  }, [updateState?.just_updated_to]);
+
+  React.useEffect(() => {
+    if (!updatedToastVersion) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setUpdatedToastVersion('');
+    }, 8000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [updatedToastVersion]);
+
   React.useEffect(() => {
     if (!mcpStatus?.running) return;
     let cancelled = false;
@@ -1112,6 +1203,13 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
+        if (runningConfirmCountRef.current !== null) {
+          if (!installingConfirmedRef.current) {
+            e.preventDefault();
+            setRunningConfirmCount(null);
+          }
+          return;
+        }
         if (pendingDeleteMcpThreadIdRef.current) {
           if (!deletingMcpThreadRef.current) {
             e.preventDefault();
@@ -1807,6 +1905,9 @@ export default function App() {
             dismissedUpdateVersion === updateState.latest.version
         )}
         onOpenReleasePage={handleOpenReleasePage}
+        onDownloadUpdate={handleDownloadUpdate}
+        onCancelDownload={handleCancelUpdateDownload}
+        onInstallUpdate={() => handleInstallUpdate(false)}
         onSkipVersion={handleSkipUpdateVersion}
         onDismiss={() => {
           if (updateState?.latest?.version) {
@@ -2235,9 +2336,17 @@ export default function App() {
               providers={providers}
               mcp={mcpStatus}
               agents={agents}
-              escDisabled={searchOpen || Boolean(pendingDeleteMcpThreadId) || whatsNewOpen}
+              escDisabled={
+                searchOpen ||
+                Boolean(pendingDeleteMcpThreadId) ||
+                whatsNewOpen ||
+                runningConfirmCount !== null
+              }
               updateState={updateState}
               onCheckForUpdate={handleCheckForUpdate}
+              onDownloadUpdate={handleDownloadUpdate}
+              onCancelDownload={handleCancelUpdateDownload}
+              onInstallUpdate={() => handleInstallUpdate(false)}
               onSetUpdateAutoCheck={handleSetUpdateAutoCheck}
               onOpenReleasePage={handleOpenReleasePage}
               onOpenWhatsNew={() => setWhatsNewOpen(true)}
@@ -2464,12 +2573,91 @@ export default function App() {
         </div>
       )}
 
+      {runningConfirmCount !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="update-running-confirm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !installingConfirmed) {
+              setRunningConfirmCount(null);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-[min(440px,100%)] overflow-hidden rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-[#121318]">
+            <p className="text-[0.9375rem] leading-relaxed font-medium text-zinc-900 dark:text-zinc-100">
+              {lang === 'th'
+                ? `มีงานที่กำลังทำงานอยู่ ${runningConfirmCount} งานที่จะหยุดลงและสามารถทำต่อภายหลังได้ ติดตั้งเลยหรือไม่?`
+                : `${runningConfirmCount} running ${runningConfirmCount === 1 ? 'task' : 'tasks'} will stop and can be resumed later. Install now?`}
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={installingConfirmed}
+                onClick={() => setRunningConfirmCount(null)}
+              >
+                {lang === 'th' ? 'ยกเลิก' : 'Cancel'}
+              </Button>
+              <Button
+                type="button"
+                variant="accent"
+                size="sm"
+                data-testid="update-running-confirm-ok"
+                disabled={installingConfirmed}
+                onClick={() => void handleInstallUpdate(true)}
+              >
+                {lang === 'th' ? 'ติดตั้งเลย' : 'Install now'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {updatedToastVersion && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="updated-toast"
+          className="fixed right-4 bottom-4 z-50 flex items-center gap-3 rounded-xl border border-emerald-500/30 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-lg dark:border-emerald-400/30 dark:bg-[#14161c] dark:text-zinc-100"
+        >
+          <span
+            aria-hidden="true"
+            className="size-2 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400"
+          />
+          <span>
+            {lang === 'th'
+              ? `อัปเดตเป็น ${updatedToastVersion} แล้ว`
+              : `Updated to ${updatedToastVersion}`}
+          </span>
+          <button
+            type="button"
+            aria-label={lang === 'th' ? 'ปิด' : 'Close'}
+            onClick={() => setUpdatedToastVersion('')}
+            className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
+
       <WhatsNewModal
         open={whatsNewOpen}
         lang={lang}
         release={updateState?.latest}
+        phase={updateState?.phase}
         onClose={() => setWhatsNewOpen(false)}
         onOpenReleasePage={handleOpenReleasePage}
+        onDownloadUpdate={() => {
+          setWhatsNewOpen(false);
+          return handleDownloadUpdate();
+        }}
+        onInstallUpdate={() => {
+          setWhatsNewOpen(false);
+          return handleInstallUpdate(false);
+        }}
         onOpenURL={(u) => openExternalURL(u)}
       />
     </div>
