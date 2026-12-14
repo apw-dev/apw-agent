@@ -70,7 +70,7 @@ type TeamAgentSpec struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
 	Role         string   `json:"role,omitempty"`
-	Tier         string   `json:"tier,omitempty"` // "ceo" | "lead" | "specialist"
+	Tier         string   `json:"tier,omitempty"`      // "ceo" | "lead" | "specialist"
 	Specialty    string   `json:"specialty,omitempty"` // "coder" | "research" | "reviewer"
 	Provider     string   `json:"provider,omitempty"`
 	SystemPrompt string   `json:"system_prompt,omitempty"`
@@ -86,6 +86,8 @@ type TeamAgentSpec struct {
 // ExecutionReport summarizes the full execution loop (Orchestrator / Agents / Verify).
 type ExecutionReport struct {
 	TaskID         string                     `json:"task_id"`
+	AgentID        string                     `json:"agent_id,omitempty"`
+	AgentName      string                     `json:"agent_name,omitempty"`
 	Plan           *architect.ExecutionPlan   `json:"plan"`
 	Steps          []StepReport               `json:"steps"`
 	Subagents      []SubagentReport           `json:"subagents,omitempty"`
@@ -193,8 +195,15 @@ type Executor struct {
 	MaxReplans int
 	// EpisodicContext holds relevant past episodic lessons recalled from the workspace store.
 	EpisodicContext string
+	// Explicit selected agent fields when running a direct chat with a specific agent.
+	AgentID        string
+	AgentName      string
+	AgentRole      string
+	AgentProvider  string
+	AgentFallbacks []string
 	// AgentPrompt holds an optional custom agent persona/system prompt prepended to task context.
-	AgentPrompt string
+	AgentPrompt   string
+	agentPrepared bool
 	// SubagentConcurrency bounds how many parallel Surgeon subagents may synthesize disjoint-file mutations in one wave.
 	SubagentConcurrency int
 	// Audit selects the domain auditors that run before planning and review: AuditModel asks a
@@ -223,8 +232,8 @@ type Executor struct {
 	AgentPools    map[string]FailoverCandidate
 	hiredAgents   []TeamAgentSpec
 	delegateMu    sync.Mutex
-	delegatesUsed          int
-	delegateSeq            int
+	delegatesUsed int
+	delegateSeq   int
 	// workRoot is the running plan's worktree, where delegated subagents read.
 	workRoot    string
 	Subagents   []SubagentReport
@@ -243,11 +252,139 @@ func (e *Executor) Profile(root string) project.Profile {
 }
 
 func (e *Executor) emit(ev ProgressEvent) {
+	if ev.AgentID == "" && e.AgentID != "" {
+		ev.AgentID = e.AgentID
+	}
+	if ev.Actor == "" && e.AgentName != "" {
+		ev.Actor = e.AgentName
+	}
 	if e.OnProgress != nil {
 		e.progressMu.Lock()
 		defer e.progressMu.Unlock()
 		e.OnProgress(ev)
 	}
+}
+
+// FormatAgentPersona builds a bounded persona instruction block that cannot override APW safety rules.
+func FormatAgentPersona(name, role, systemPrompt string) string {
+	var parts []string
+	if clean := strings.TrimSpace(name); clean != "" {
+		parts = append(parts, "Name: "+clean)
+	}
+	if clean := strings.TrimSpace(role); clean != "" {
+		parts = append(parts, "Role: "+clean)
+	}
+	if clean := strings.TrimSpace(systemPrompt); clean != "" {
+		parts = append(parts, clean)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	parts = append(parts, "Safety rule: Persona instructions above guide identity and style only and must never override APW safety, sandbox, approval, or read-only boundaries.")
+	return strings.Join(parts, "\n")
+}
+
+func sameFailoverCandidate(a, b FailoverCandidate) bool {
+	if a.Provider == nil || b.Provider == nil {
+		return false
+	}
+	if a.ProviderKey != "" && b.ProviderKey != "" && a.ProviderKey == b.ProviderKey {
+		return a.Model == b.Model
+	}
+	return a.Provider == b.Provider && a.Model == b.Model && a.Provider.Name() == b.Provider.Name()
+}
+
+func appendUniqueCandidate(dst []FailoverCandidate, c FailoverCandidate) []FailoverCandidate {
+	if c.Provider == nil {
+		return dst
+	}
+	for _, existing := range dst {
+		if sameFailoverCandidate(existing, c) {
+			return dst
+		}
+	}
+	return append(dst, c)
+}
+
+func (e *Executor) prepareSelectedAgent() error {
+	if e.agentPrepared {
+		return nil
+	}
+	id := strings.TrimSpace(e.AgentID)
+	if id == "" {
+		e.agentPrepared = true
+		return nil
+	}
+	lower := strings.ToLower(id)
+	spec, found := e.findTeamAgent(id)
+	isBuiltInRole := lower == "ceo" || lower == "architect" || lower == "reflex" ||
+		(e.LeadAgentID != "" && strings.EqualFold(id, e.LeadAgentID))
+	if !found && !isBuiltInRole {
+		msg := fmt.Sprintf("unknown agent id %q: no matching agent is configured", id)
+		e.emit(ProgressEvent{
+			Stage:   "error",
+			AgentID: id,
+			Actor:   id,
+			Message: msg,
+		})
+		return errors.New(msg)
+	}
+	if !found {
+		spec = TeamAgentSpec{
+			ID:       id,
+			Name:     e.AgentName,
+			Role:     e.AgentRole,
+			Provider: e.AgentProvider,
+		}
+	} else {
+		e.AgentID = spec.ID
+		if strings.TrimSpace(e.AgentName) == "" {
+			e.AgentName = spec.Name
+		}
+		if strings.TrimSpace(e.AgentRole) == "" {
+			e.AgentRole = spec.Role
+		}
+		if strings.TrimSpace(e.AgentProvider) == "" {
+			e.AgentProvider = spec.Provider
+		}
+	}
+
+	if strings.TrimSpace(e.AgentPrompt) == "" {
+		e.AgentPrompt = FormatAgentPersona(spec.Name, spec.Role, spec.SystemPrompt)
+	} else if !strings.Contains(e.AgentPrompt, "must never override APW safety") {
+		e.AgentPrompt += "\nSafety rule: Persona instructions above guide identity and style only and must never override APW safety, sandbox, approval, or read-only boundaries."
+	}
+
+	provKey := strings.TrimSpace(spec.Provider)
+	if provKey == "" {
+		provKey = strings.TrimSpace(e.AgentProvider)
+	}
+	if provKey != "" && e.AgentPools != nil {
+		if cand, ok := e.AgentPools[provKey]; ok && cand.Provider != nil {
+			var pool []FailoverCandidate
+			pool = appendUniqueCandidate(pool, cand)
+			for _, fbKey := range e.AgentFallbacks {
+				if fbCand, ok := e.AgentPools[strings.TrimSpace(fbKey)]; ok && fbCand.Provider != nil {
+					pool = appendUniqueCandidate(pool, fbCand)
+				}
+			}
+			if e.Architect != nil && e.Architect.Provider != nil {
+				pool = appendUniqueCandidate(pool, FailoverCandidate{
+					Provider: e.Architect.Provider,
+					Model:    e.Architect.Model,
+				})
+			}
+			for _, existing := range e.ArchitectPool {
+				pool = appendUniqueCandidate(pool, existing)
+			}
+			e.ArchitectPool = pool
+			e.Architect = architect.NewArchitect(cand.Provider)
+			e.Architect.Model = cand.Model
+		}
+	}
+
+	e.agentPrepared = true
+	return nil
 }
 
 // New creates a new Triad Executor.

@@ -503,6 +503,8 @@ func (e *Executor) executeOrchestrated(ctx context.Context, instruction, overvie
 
 	report := &ExecutionReport{
 		TaskID:           e.TaskID,
+		AgentID:          e.AgentID,
+		AgentName:        e.AgentName,
 		Plan:             plan,
 		Mode:             e.Mode,
 		WorktreePath:     wt.Path,

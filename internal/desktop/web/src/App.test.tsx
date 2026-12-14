@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
-import type { AgentProfile, MCPCallLog, MCPStatusPayload, MCPThread, SessionSummary } from './lib/api';
+import type { AgentProfile, MCPCallLog, MCPStatusPayload, MCPThread, SessionSummary, TaskEvent, TaskJob } from './lib/api';
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -40,6 +40,7 @@ function setupAppFetchMock({
   daemonRunning = true,
   onFetch,
   onDeleteMcpThread,
+  onRunPost,
 }: {
   agents?: AgentProfile[];
   initialSessions?: SessionSummary[];
@@ -49,11 +50,20 @@ function setupAppFetchMock({
   daemonRunning?: boolean | (() => boolean);
   onFetch?: (path: string, method: string) => void;
   onDeleteMcpThread?: (id: string) => { status: number; body: unknown } | void;
+  onRunPost?: (body: {
+    request_id?: string;
+    session_id?: string;
+    agent_id?: string;
+    instruction?: string;
+    mode?: string;
+  }) => TaskJob | void;
 } = {}) {
   let sessions: SessionSummary[] = [...initialSessions];
   let liveMcpThreads: MCPThread[] = [...mcpThreads];
   let liveMcpCalls: MCPCallLog[] = [...mcpCalls];
   const liveMcpCurrentThreads: Record<string, string> = { ...mcpCurrentThreads };
+  let storedJobs: TaskJob[] = [];
+  const storedEventsByJob: Record<string, TaskEvent[]> = {};
   let seq = 0;
 
   const mcpStatusBase: Omit<MCPStatusPayload, 'threads' | 'recent_calls' | 'current_threads'> = {
@@ -126,7 +136,55 @@ function setupAppFetchMock({
       return jsonResponse({ pending: [], always_allowed: [] });
     }
     if (path === '/v1/tasks') {
-      return jsonResponse({ tasks: [] });
+      return jsonResponse({ tasks: storedJobs });
+    }
+    if (path.startsWith('/v1/tasks/') && path.endsWith('/events')) {
+      const id = decodeURIComponent(path.slice('/v1/tasks/'.length, -'/events'.length));
+      return jsonResponse({ events: storedEventsByJob[id] || [] });
+    }
+    if (path.startsWith('/v1/tasks/') && method === 'GET') {
+      const id = decodeURIComponent(path.slice('/v1/tasks/'.length));
+      const found = storedJobs.find((j) => j.id === id);
+      return found ? jsonResponse(found) : jsonResponse({ error: 'not found' }, 404);
+    }
+    if (path === '/api/run' && method === 'POST') {
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        request_id?: string;
+        session_id?: string;
+        agent_id?: string;
+        instruction?: string;
+        mode?: string;
+      };
+      seq += 1;
+      const defaultJob: TaskJob = {
+        id: `task-test-${seq}`,
+        session_id: body.session_id || '',
+        ...(body.agent_id ? { agent_id: body.agent_id } : {}),
+        instruction: body.instruction || '',
+        mode: body.mode || 'execute',
+        status: 'succeeded',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        report: {
+          task_id: `task-test-${seq}`,
+          ...(body.agent_id ? { agent_id: body.agent_id } : {}),
+          passed: true,
+          answered: true,
+          summary: body.agent_id ? `Direct reply from ${body.agent_id}` : 'Team reply from CEO',
+        },
+      };
+      const job = onRunPost?.(body) || defaultJob;
+      storedJobs = [job, ...storedJobs];
+      storedEventsByJob[job.id] = [
+        {
+          seq: 1,
+          task_id: job.id,
+          stage: 'analyzing',
+          message: 'Started',
+          data: body.agent_id ? { agent_id: body.agent_id } : {},
+        },
+      ];
+      return jsonResponse(job);
     }
     if (path === '/api/mcp') {
       return jsonResponse({
@@ -685,5 +743,79 @@ describe('App chat clarity integration', () => {
       expect(screen.queryByTestId('mcp-thread-item')).not.toBeInTheDocument();
       expect(screen.getByTestId('workspace-empty-state')).toBeInTheDocument();
     });
+  });
+
+  it('(k) sends agent_id on POST /api/run in chat-with-agent mode, labels the card with that agent, and keeps CEO label in team mode', async () => {
+    const nvidiaAgent: AgentProfile = {
+      id: 'nvidia-tester',
+      name: 'ทดสอบ Nvidia',
+      role: 'QA Specialist',
+      tier: 'specialist',
+      provider: 'nvidia-api',
+      avatar: 'diamond',
+      expression: 'sparkle',
+      color: '#10B981',
+    };
+    const runPosts: Array<{
+      request_id?: string;
+      session_id?: string;
+      agent_id?: string;
+      instruction?: string;
+      mode?: string;
+    }> = [];
+
+    setupAppFetchMock({
+      agents: [LEAD_AGENT, nvidiaAgent],
+      onRunPost: (body) => {
+        runPosts.push(body);
+        return undefined;
+      },
+    });
+
+    render(<App />);
+
+    // 1. Default team mode: sends no agent_id and labels the card CEO Orchestrator
+    const composer = await screen.findByTestId('composer-input');
+    fireEvent.change(composer, { target: { value: 'Plan team feature' } });
+    fireEvent.click(screen.getByTestId('composer-send-btn'));
+
+    await waitFor(() => {
+      expect(runPosts).toHaveLength(1);
+    });
+    expect(runPosts[0].agent_id).toBeUndefined();
+
+    const teamCard = await screen.findByTestId('task-card');
+    expect(within(teamCard).getByText('CEO Orchestrator')).toBeInTheDocument();
+
+    // 2. Switch to specialist agent via agent picker ("chat with agent") and send small talk
+    fireEvent.click(screen.getByTestId('workspace-agent-picker'));
+    let nvidiaOption: HTMLElement | undefined;
+    await waitFor(() => {
+      nvidiaOption = screen
+        .getAllByTestId('workspace-agent-option')
+        .find((el) => el.getAttribute('data-agent-id') === 'nvidia-tester');
+      expect(nvidiaOption).toBeDefined();
+    });
+    fireEvent.click(nvidiaOption!);
+
+    const directInput = screen.getByTestId('composer-input');
+    fireEvent.change(directInput, { target: { value: 'ทดสอบ' } });
+    fireEvent.click(screen.getByTestId('composer-send-btn'));
+
+    await waitFor(() => {
+      expect(runPosts).toHaveLength(2);
+    });
+    expect(runPosts[1].agent_id).toBe('nvidia-tester');
+
+    await waitFor(() => {
+      expect(screen.getByText('Direct reply from nvidia-tester')).toBeInTheDocument();
+    });
+
+    const mainPane = screen.getByRole('main');
+    const replyBubble = within(mainPane).getByText('Direct reply from nvidia-tester');
+    const specialistCard = replyBubble.closest('[data-testid="task-card"]') as HTMLElement;
+    expect(specialistCard).not.toBeNull();
+    expect(within(specialistCard).getByText('ทดสอบ Nvidia')).toBeInTheDocument();
+    expect(within(specialistCard).queryByText('CEO Orchestrator')).toBeNull();
   });
 });

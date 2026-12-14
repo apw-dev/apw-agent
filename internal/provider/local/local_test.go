@@ -431,4 +431,259 @@ func TestListModels_OpenAIAndOllama(t *testing.T) {
 	})
 }
 
+func newTestOpenAIProvider(t *testing.T, serverURL string, maxRetries *int) *Provider {
+	t.Helper()
+	t.Setenv("APW_TEST_OPENAI_API_KEY", "test-fake-openai-key")
+	p, err := New(config.ProviderConfig{
+		Type:       config.ProviderOpenAI,
+		Endpoint:   serverURL,
+		Model:      "meta/llama-3.3-70b-instruct",
+		APIKeyEnv:  "APW_TEST_OPENAI_API_KEY",
+		TimeoutSec: 5,
+		MaxRetries: maxRetries,
+	})
+	if err != nil {
+		t.Fatalf("New OpenAI provider failed: %v", err)
+	}
+	return p
+}
 
+func TestOpenAIProvider_Ask_429RetryBackoffAndJitter(t *testing.T) {
+	t.Run("defaults_and_recovers_after_429_burst", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer test-fake-openai-key" {
+				t.Errorf("unexpected Authorization header: %q", r.Header.Get("Authorization"))
+			}
+			if calls.Add(1) <= 3 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model": "meta/llama-3.3-70b-instruct",
+				"choices": [{"message": {"role": "assistant", "content": "recovered from 429"}, "finish_reason": "stop"}]
+			}`))
+		}))
+		defer srv.Close()
+
+		p := newTestOpenAIProvider(t, srv.URL, nil)
+		if p.Name() != "openai" {
+			t.Fatalf("Name() = %q, want openai", p.Name())
+		}
+		if p.MaxRetries != defaultMaxRetries {
+			t.Fatalf("MaxRetries = %d, want %d", p.MaxRetries, defaultMaxRetries)
+		}
+		if p.BaseDelay != defaultOpenAIBaseDelay {
+			t.Fatalf("BaseDelay = %v, want %v", p.BaseDelay, defaultOpenAIBaseDelay)
+		}
+		if p.MaxRetryDelay != maxRetryDelay {
+			t.Fatalf("MaxRetryDelay = %v, want %v", p.MaxRetryDelay, maxRetryDelay)
+		}
+
+		p.BaseDelay = 10 * time.Millisecond
+		start := time.Now()
+		res, err := p.Ask(context.Background(), core.ModelRequest{
+			RequestID: "req-openai-429-ok",
+			Prompt:    "ping",
+		})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("expected retry to recover from 429, got: %v", err)
+		}
+		if calls.Load() != 4 {
+			t.Fatalf("calls = %d, want 4", calls.Load())
+		}
+		if res.Content != "recovered from 429" || !res.Completed {
+			t.Fatalf("unexpected response: %+v", res)
+		}
+		// 10ms + 20ms + 40ms minimum exponential backoff before jitter
+		if elapsed < 65*time.Millisecond {
+			t.Fatalf("expected exponential backoff >= 65ms, elapsed %v", elapsed)
+		}
+	})
+
+	t.Run("exhausts_retries_and_honors_zero_override", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+
+		p := newTestOpenAIProvider(t, srv.URL, nil)
+		p.BaseDelay = 2 * time.Millisecond
+		_, err := p.Ask(context.Background(), core.ModelRequest{Prompt: "ping"})
+		if err == nil || !strings.Contains(err.Error(), "429") || !strings.Contains(err.Error(), "openai") {
+			t.Fatalf("expected transient openai 429 error, got: %v", err)
+		}
+		if calls.Load() != 4 {
+			t.Fatalf("calls = %d, want 4 (1 + 3 retries)", calls.Load())
+		}
+
+		calls.Store(0)
+		zero := 0
+		pNoRetry := newTestOpenAIProvider(t, srv.URL, &zero)
+		if pNoRetry.MaxRetries != 0 {
+			t.Fatalf("MaxRetries = %d, want 0", pNoRetry.MaxRetries)
+		}
+		_, err = pNoRetry.Ask(context.Background(), core.ModelRequest{Prompt: "ping"})
+		if err == nil || !strings.Contains(err.Error(), "429") {
+			t.Fatalf("expected 429 error with retries disabled, got: %v", err)
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("calls with max_retries=0 = %d, want 1", calls.Load())
+		}
+	})
+}
+
+func TestOpenAIProvider_Ask_429RetryAfterAndCap(t *testing.T) {
+	if got := parseRetryAfter("5"); got != 5*time.Second {
+		t.Fatalf("parseRetryAfter(\"5\") = %v, want 5s", got)
+	}
+	if got := parseRetryAfter("1.5"); got != 1500*time.Millisecond {
+		t.Fatalf("parseRetryAfter(\"1.5\") = %v, want 1.5s", got)
+	}
+	if got := parseRetryAfter("0"); got != 0 {
+		t.Fatalf("parseRetryAfter(\"0\") = %v, want 0", got)
+	}
+	if got := parseRetryAfter("-2"); got != 0 {
+		t.Fatalf("parseRetryAfter(\"-2\") = %v, want 0", got)
+	}
+	if got := parseRetryAfter("not-a-date"); got != 0 {
+		t.Fatalf("parseRetryAfter(\"not-a-date\") = %v, want 0", got)
+	}
+	futureDate := time.Now().Add(8 * time.Second).UTC().Format(http.TimeFormat)
+	if got := parseRetryAfter(futureDate); got < 5*time.Second || got > 9*time.Second {
+		t.Fatalf("parseRetryAfter(HTTP-date) = %v, want ~8s", got)
+	}
+
+	t.Run("honors_retry_after_header", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model": "meta/llama-3.3-70b-instruct",
+				"choices": [{"message": {"role": "assistant", "content": "after 1s"}, "finish_reason": "stop"}]
+			}`))
+		}))
+		defer srv.Close()
+
+		one := 1
+		p := newTestOpenAIProvider(t, srv.URL, &one)
+		p.BaseDelay = 1 * time.Millisecond // proves Retry-After: 1s drove the delay rather than BaseDelay
+		start := time.Now()
+		res, err := p.Ask(context.Background(), core.ModelRequest{Prompt: "ping"})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("Ask failed: %v", err)
+		}
+		if calls.Load() != 2 || res.Content != "after 1s" {
+			t.Fatalf("calls=%d, res=%+v", calls.Load(), res)
+		}
+		if elapsed < 900*time.Millisecond {
+			t.Fatalf("expected Retry-After wait ~1s, elapsed only %v", elapsed)
+		}
+	})
+
+	t.Run("caps_large_retry_after_at_max_retry_delay", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.Header().Set("Retry-After", "120")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"model": "meta/llama-3.3-70b-instruct",
+				"choices": [{"message": {"role": "assistant", "content": "capped"}, "finish_reason": "stop"}]
+			}`))
+		}))
+		defer srv.Close()
+
+		p := newTestOpenAIProvider(t, srv.URL, nil)
+		if p.MaxRetryDelay != 20*time.Second {
+			t.Fatalf("default MaxRetryDelay = %v, want 20s", p.MaxRetryDelay)
+		}
+		p.MaxRetryDelay = 30 * time.Millisecond
+		start := time.Now()
+		res, err := p.Ask(context.Background(), core.ModelRequest{Prompt: "ping"})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("Ask failed: %v", err)
+		}
+		if calls.Load() != 2 || res.Content != "capped" {
+			t.Fatalf("calls=%d, res=%+v", calls.Load(), res)
+		}
+		if elapsed > 400*time.Millisecond {
+			t.Fatalf("expected Retry-After to be capped, elapsed %v", elapsed)
+		}
+	})
+
+	t.Run("respects_context_cancel_during_retry_after_wait", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+
+		p := newTestOpenAIProvider(t, srv.URL, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(25 * time.Millisecond)
+			cancel()
+		}()
+
+		start := time.Now()
+		_, err := p.Ask(ctx, core.ModelRequest{Prompt: "ping"})
+		elapsed := time.Since(start)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got: %v", err)
+		}
+		if elapsed > 500*time.Millisecond {
+			t.Fatalf("expected cancel to abort 20s backoff wait promptly, elapsed %v", elapsed)
+		}
+	})
+}
+
+func TestOpenAIProvider_Ask_Stream429Retry(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			"data: {\"model\":\"meta/llama-3.3-70b-instruct\",\"choices\":[{\"delta\":{\"content\":\"Stream \"}}]}\n\n" +
+				"data: {\"model\":\"meta/llama-3.3-70b-instruct\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n" +
+				"data: [DONE]\n\n",
+		))
+	}))
+	defer srv.Close()
+
+	p := newTestOpenAIProvider(t, srv.URL, nil)
+	p.BaseDelay = 5 * time.Millisecond
+	var tokens []string
+	res, err := p.Ask(context.Background(), core.ModelRequest{
+		RequestID: "req-stream-429",
+		Prompt:    "hi",
+		OnToken: func(tok string) {
+			tokens = append(tokens, tok)
+		},
+	})
+	if err != nil {
+		t.Fatalf("streaming retry failed: %v", err)
+	}
+	if calls.Load() != 2 || res.Content != "Stream ok" || strings.Join(tokens, "") != "Stream ok" {
+		t.Fatalf("calls=%d, content=%q, tokens=%v", calls.Load(), res.Content, tokens)
+	}
+}

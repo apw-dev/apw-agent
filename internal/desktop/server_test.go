@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/config"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +12,12 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/apiwat/apw-agent/internal/app"
+	"github.com/apiwat/apw-agent/internal/architect"
+	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apiwat/apw-agent/internal/store"
 )
 
 func TestServer_Endpoints(t *testing.T) {
@@ -495,6 +499,120 @@ func TestServer_ChannelsAPI(t *testing.T) {
 	}
 }
 
+func TestHandleRunUntrustedAllowsSmallTalkAndQuestionsBlocksEdits(t *testing.T) {
+	doPost := func(t *testing.T, srv *Server, path, body string) (int, string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080"+path, strings.NewReader(body))
+		req.Host = "127.0.0.1:8080"
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.Header.Set("Origin", "http://127.0.0.1:8080")
+		req.Header.Set("Authorization", "Bearer "+srv.Token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+
+	t.Run("allows_small_talk_and_questions_blocks_edits_and_verify", func(t *testing.T) {
+		ws := t.TempDir()
+		cfgPath := filepath.Join(ws, "apw.json")
+		cfgJSON := `{"workspace": ` + mustQuote(ws) + `, "policy": {"trusted": false}, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+		if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend, err := app.Open(context.Background(), cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer backend.Close()
+
+		srv := NewServer(cfgPath, "test")
+		srv.Backend = backend
+
+		for i, msg := range []string{"ทดสอบ", "สวัสดีครับ", "How does the cache expire?"} {
+			body := fmt.Sprintf(`{"request_id":"req-ok-%d","instruction":%s,"mode":"execute"}`, i, mustQuote(msg))
+			code, respBody := doPost(t, srv, "/api/run", body)
+			if code != http.StatusOK {
+				t.Fatalf("POST /api/run (%q) = %d: %s", msg, code, respBody)
+			}
+			var job store.Job
+			if err := json.Unmarshal([]byte(respBody), &job); err != nil {
+				t.Fatalf("decode job (%q): %v (%s)", msg, err, respBody)
+			}
+			if job.Instruction != msg || core.TaskMode(job.Mode) != core.ModeExecute {
+				t.Fatalf("unexpected job for %q: %+v", msg, job)
+			}
+		}
+
+		for i, msg := range []string{"แก้ปุ่ม login", "add a new feature"} {
+			body := fmt.Sprintf(`{"request_id":"req-deny-%d","instruction":%s,"mode":"execute"}`, i, mustQuote(msg))
+			code, respBody := doPost(t, srv, "/api/run", body)
+			if code != http.StatusConflict || !strings.Contains(respBody, `"untrusted"`) {
+				t.Fatalf("expected 409 untrusted for %q, got %d: %s", msg, code, respBody)
+			}
+		}
+
+		code, respBody := doPost(t, srv, "/api/verify", `{}`)
+		if code != http.StatusConflict || !strings.Contains(respBody, `"untrusted"`) {
+			t.Fatalf("expected 409 untrusted for /api/verify, got %d: %s", code, respBody)
+		}
+
+		if _, err := backend.Submit(context.Background(), "local", app.Request{
+			RequestID:   "svc-edit",
+			Instruction: "แก้ปุ่ม login",
+			Mode:        core.ModeExecute,
+		}); err == nil || !strings.Contains(err.Error(), "not trusted") {
+			t.Fatalf("expected Submit to reject untrusted execute task, got %v", err)
+		}
+
+		if _, err := backend.Submit(context.Background(), "local", app.Request{
+			RequestID:   "svc-verify",
+			Instruction: "Verify project",
+			Mode:        core.ModeVerify,
+		}); err == nil || !strings.Contains(err.Error(), "not trusted") {
+			t.Fatalf("expected Submit to reject untrusted verify task, got %v", err)
+		}
+	})
+
+	t.Run("route_off_blocks_small_talk_on_untrusted", func(t *testing.T) {
+		ws := t.TempDir()
+		cfgPath := filepath.Join(ws, "apw.json")
+		cfgJSON := `{"workspace": ` + mustQuote(ws) + `, "policy": {"trusted": false}, "planning": {"route": "off"}, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+		if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend, err := app.Open(context.Background(), cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer backend.Close()
+
+		srv := NewServer(cfgPath, "test")
+		srv.Backend = backend
+
+		code, respBody := doPost(t, srv, "/api/run", `{"request_id":"req-off","instruction":"ทดสอบ","mode":"execute"}`)
+		if code != http.StatusConflict || !strings.Contains(respBody, `"untrusted"`) {
+			t.Fatalf("expected 409 untrusted when route=off, got %d: %s", code, respBody)
+		}
+
+		if _, err := backend.Submit(context.Background(), "local", app.Request{
+			RequestID:   "svc-off",
+			Instruction: "ทดสอบ",
+			Mode:        core.ModeExecute,
+		}); err == nil || !strings.Contains(err.Error(), "not trusted") {
+			t.Fatalf("expected Submit to reject small talk when route=off, got %v", err)
+		}
+	})
+}
+
 func TestHandleFilesTreeAndSkillViewing(t *testing.T) {
 	ws := t.TempDir()
 	cfgPath := filepath.Join(ws, "apw.json")
@@ -553,5 +671,83 @@ func TestHandleFilesTreeAndSkillViewing(t *testing.T) {
 	srv.handleFile(recAuth, httptest.NewRequest(http.MethodGet, "/api/file?path=.apw/auth.json", nil))
 	if recAuth.Code != http.StatusForbidden {
 		t.Fatalf("expected .apw/auth.json to remain 403, got %d", recAuth.Code)
+	}
+}
+
+type recordingRunAPI struct {
+	submitted []app.Request
+}
+
+func (a *recordingRunAPI) Plan(context.Context, string, string) (*architect.ExecutionPlan, error) {
+	return nil, nil
+}
+func (a *recordingRunAPI) Submit(_ context.Context, owner string, req app.Request) (*store.Job, error) {
+	a.submitted = append(a.submitted, req)
+	return &store.Job{
+		SessionID: req.SessionID,
+		AgentID:   req.AgentID,
+		Task: core.Task{
+			ID:          "task-recorded",
+			Instruction: req.Instruction,
+			Mode:        string(req.Mode),
+			Status:      core.StatusQueued,
+		},
+		Owner:     owner,
+		RequestID: req.RequestID,
+		Action:    "run",
+	}, nil
+}
+func (a *recordingRunAPI) Get(context.Context, string, string) (*store.Job, error) {
+	return nil, nil
+}
+func (a *recordingRunAPI) List(context.Context, string) ([]store.Job, error) { return nil, nil }
+func (a *recordingRunAPI) Events(context.Context, string, string, int64) ([]store.Event, error) {
+	return nil, nil
+}
+func (a *recordingRunAPI) Cancel(context.Context, string, string) error { return nil }
+func (a *recordingRunAPI) Resume(context.Context, string, string) (*store.Job, error) {
+	return nil, nil
+}
+func (a *recordingRunAPI) Apply(context.Context, string, string) (*store.Job, error) { return nil, nil }
+
+func TestHandleRunPassesAgentID(t *testing.T) {
+	ws := t.TempDir()
+	cfgPath := filepath.Join(ws, "apw.json")
+	cfgJSON := `{"workspace": ` + mustQuote(ws) + `, "policy": {"trusted": true}, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	recBackend := &recordingRunAPI{}
+	srv := NewServer(cfgPath, "test")
+	srv.Backend = recBackend
+
+	// 1. Direct chat with explicit agent_id preserves it through Submit and response JSON.
+	rec1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/api/run", strings.NewReader(`{"request_id":"req-1","session_id":"conv-1","agent_id":"nvidia-tester","instruction":"ทดสอบ","mode":"execute"}`))
+	srv.handleRun(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("handleRun with agent_id status = %d: %s", rec1.Code, rec1.Body.String())
+	}
+	if len(recBackend.submitted) != 1 || recBackend.submitted[0].AgentID != "nvidia-tester" || recBackend.submitted[0].SessionID != "conv-1" {
+		t.Fatalf("submitted = %+v", recBackend.submitted)
+	}
+	var returned store.Job
+	if err := json.Unmarshal(rec1.Body.Bytes(), &returned); err != nil {
+		t.Fatal(err)
+	}
+	if returned.AgentID != "nvidia-tester" {
+		t.Fatalf("returned job.agent_id = %q, want nvidia-tester", returned.AgentID)
+	}
+
+	// 2. Backwards-compatible payload without agent_id keeps AgentID empty.
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/api/run", strings.NewReader(`{"request_id":"req-2","session_id":"conv-2","instruction":"build check","mode":"preview"}`))
+	srv.handleRun(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("handleRun without agent_id status = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if len(recBackend.submitted) != 2 || recBackend.submitted[1].AgentID != "" {
+		t.Fatalf("submitted[1] = %+v, want empty AgentID", recBackend.submitted[1])
 	}
 }

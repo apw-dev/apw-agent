@@ -128,9 +128,13 @@ function mergeTaskReport(prev?: TaskReport, next?: TaskReport): TaskReport | und
   const acceptance = next.acceptance?.length ? next.acceptance : prev.acceptance;
   const baseline = next.baseline || prev.baseline;
   const worktree_path = next.worktree_path || prev.worktree_path;
+  const agent_id = next.agent_id || prev.agent_id;
+  const agent_name = next.agent_name || prev.agent_name;
   return {
     ...prev,
     ...next,
+    agent_id,
+    agent_name,
     diff,
     modified_files,
     summary,
@@ -179,6 +183,7 @@ function isJobUnchanged(a: TaskJob | null, b: TaskJob | null): boolean {
     a.updated_at !== b.updated_at ||
     a.error !== b.error ||
     a.session_id !== b.session_id ||
+    a.agent_id !== b.agent_id ||
     a.instruction !== b.instruction
   ) {
     return false;
@@ -187,6 +192,8 @@ function isJobUnchanged(a: TaskJob | null, b: TaskJob | null): boolean {
   const br = b.report;
   if (ar === br) return true;
   return (
+    (ar?.agent_id || '') === (br?.agent_id || '') &&
+    (ar?.agent_name || '') === (br?.agent_name || '') &&
     (ar?.diff || '') === (br?.diff || '') &&
     Boolean(ar?.applied) === Boolean(br?.applied) &&
     Boolean(ar?.passed) === Boolean(br?.passed) &&
@@ -1381,6 +1388,11 @@ export default function App() {
     }
     setHighlightedTaskId('');
 
+    const explicitAgentId =
+      !isTeamMode && activeAgent?.id && !isLeadAgentEntry(activeAgent.id, agents, leadAgent.id)
+        ? activeAgent.id
+        : '';
+
     let sessId = activeSessionId;
     if (!sessId) {
       const created = await postAPI<{ id: string }>('/api/sessions', {
@@ -1394,6 +1406,16 @@ export default function App() {
         setActiveSessionDetail(null);
         lastBoundSessionRef.current = '';
         updateHistorySelection({ kind: 'session', id: sessId });
+        const optimisticSession: SessionSummary = {
+          id: sessId,
+          updated_at: new Date().toISOString(),
+          turn_count: 1,
+          first_instruction: text,
+          last_instruction: text,
+          kind: isTeamMode ? 'group' : 'direct',
+          agent: isTeamMode ? '' : explicitAgentId || activeAgent.id,
+        };
+        setSessions((prev) => (prev.some((s) => s.id === sessId) ? prev : [optimisticSession, ...prev]));
       }
     }
     setStreamFilter((f) => (f === 'mcp' ? 'all' : f));
@@ -1402,6 +1424,7 @@ export default function App() {
     const runRes = await postAPI<TaskJob>('/api/run', {
       request_id: reqId,
       session_id: sessId,
+      ...(explicitAgentId ? { agent_id: explicitAgentId } : {}),
       instruction: text,
       mode: runMode,
     });
@@ -1734,8 +1757,13 @@ export default function App() {
           onSelectJob={(j) => {
             setApplyError('');
             setSelectedMcpThreads({});
-            setIsTeamMode(true);
-            setActiveAgentId(leadAgent.id);
+            const jobSession = j.session_id ? sessions.find((s) => s.id === j.session_id) : undefined;
+            const jobAgentId = (j.agent_id || j.report?.agent_id || jobSession?.agent || '').trim();
+            const jobIsLead = jobAgentId
+              ? isLeadAgentEntry(jobAgentId, agents, leadAgent.id)
+              : true;
+            setIsTeamMode(jobIsLead);
+            setActiveAgentId(jobIsLead ? leadAgent.id : jobAgentId);
             setStreamFilter('all');
             if (j.session_id) {
               if (j.session_id !== activeSessionIdRef.current) {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,5 +143,90 @@ func TestParallelAuditorSubagentWaves(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("runReadSubagentWave: %v", err)
+	}
+}
+
+type apiRateLimitedTestProvider struct {
+	inFlight    atomic.Int32
+	maxInFlight atomic.Int32
+	calls       atomic.Int32
+	sleep       time.Duration
+	mu          sync.Mutex
+	starts      []time.Time
+}
+
+func (p *apiRateLimitedTestProvider) Name() string { return "openai" }
+func (p *apiRateLimitedTestProvider) Close() error { return nil }
+func (p *apiRateLimitedTestProvider) Ask(_ context.Context, _ core.ModelRequest) (*core.ModelResponse, error) {
+	p.mu.Lock()
+	p.starts = append(p.starts, time.Now())
+	p.mu.Unlock()
+	p.calls.Add(1)
+
+	cur := p.inFlight.Add(1)
+	for {
+		prev := p.maxInFlight.Load()
+		if cur <= prev || p.maxInFlight.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	time.Sleep(p.sleep)
+	p.inFlight.Add(-1)
+	return &core.ModelResponse{Completed: true, Content: "- No issues found in domain"}, nil
+}
+
+func TestSingleAPIProviderAuditorsRespectConcurrencyLimitAndStagger(t *testing.T) {
+	dir := t.TempDir()
+	for _, rel := range []string{"backend/api.go", "frontend/App.tsx", "docs/spec.md"} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("// sample "+rel+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prevStagger := singleAPIRouteStartupStagger
+	singleAPIRouteStartupStagger = 30 * time.Millisecond
+	defer func() {
+		singleAPIRouteStartupStagger = prevStagger
+	}()
+
+	prov := &apiRateLimitedTestProvider{sleep: 90 * time.Millisecond}
+	e := New(dir, prov, prov, "meta/llama-3.3-70b-instruct", "meta/llama-3.3-70b-instruct", 4)
+	e.Audit = AuditModel
+
+	auditOut := e.runDomainAuditSubagents(context.Background(), "Audit workspace")
+	if prov.calls.Load() != 3 {
+		t.Fatalf("expected 3 domain model audit calls, got %d", prov.calls.Load())
+	}
+	if prov.maxInFlight.Load() > singleAPIRouteConcurrencyLimit {
+		t.Fatalf("maxInFlight = %d, want <= %d for single API provider route", prov.maxInFlight.Load(), singleAPIRouteConcurrencyLimit)
+	}
+
+	prov.mu.Lock()
+	starts := append([]time.Time(nil), prov.starts...)
+	prov.mu.Unlock()
+	if len(starts) != 3 {
+		t.Fatalf("expected 3 recorded call timestamps, got %d", len(starts))
+	}
+	earliest, latest := starts[0], starts[0]
+	for _, ts := range starts[1:] {
+		if ts.Before(earliest) {
+			earliest = ts
+		}
+		if ts.After(latest) {
+			latest = ts
+		}
+	}
+	if latest.Sub(earliest) < singleAPIRouteStartupStagger {
+		t.Fatalf("expected staggered start times (>= %v), got spread %v", singleAPIRouteStartupStagger, latest.Sub(earliest))
+	}
+
+	for _, role := range []string{"Backend Codebase Auditor", "Frontend Codebase Auditor", "Architecture & Spec Auditor"} {
+		if !strings.Contains(auditOut, role) {
+			t.Fatalf("expected %q in audit output:\n%s", role, auditOut)
+		}
 	}
 }

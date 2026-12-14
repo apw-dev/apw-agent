@@ -130,6 +130,7 @@ export interface SessionSummary {
 export interface TurnView {
   index: number;
   task_id?: string;
+  agent_id?: string;
   timestamp: string;
   instruction: string;
   success: boolean;
@@ -228,6 +229,8 @@ export interface OrchestratorTurnRecord {
 
 export interface TaskReport {
   task_id?: string;
+  agent_id?: string;
+  agent_name?: string;
   mode?: string;
   passed?: boolean;
   unverified?: boolean;
@@ -254,6 +257,7 @@ export interface TaskReport {
 export interface TaskJob {
   id: string;
   session_id?: string;
+  agent_id?: string;
   instruction: string;
   mode: string;
   status: string;

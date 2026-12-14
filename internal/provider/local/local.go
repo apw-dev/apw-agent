@@ -22,20 +22,23 @@ import (
 )
 
 const (
-	defaultEndpoint   = "http://127.0.0.1:11434"
-	defaultMaxRetries = 3
-	defaultBaseDelay  = 200 * time.Millisecond
+	defaultEndpoint        = "http://127.0.0.1:11434"
+	defaultMaxRetries      = 3
+	defaultBaseDelay       = 200 * time.Millisecond
+	defaultOpenAIBaseDelay = 1500 * time.Millisecond
+	maxRetryDelay          = 20 * time.Second
 )
 
 // Provider implements provider.Provider using an OpenAI-compatible /v1/chat/completions endpoint.
 type Provider struct {
-	cfg        config.ProviderConfig
-	endpoint   string
-	apiKey     string
-	timeout    time.Duration
-	client     *http.Client
-	MaxRetries int
-	BaseDelay  time.Duration
+	cfg           config.ProviderConfig
+	endpoint      string
+	apiKey        string
+	timeout       time.Duration
+	client        *http.Client
+	MaxRetries    int
+	BaseDelay     time.Duration
+	MaxRetryDelay time.Duration
 }
 
 // New creates a Local or OpenAI-compatible Provider from a validated ProviderConfig.
@@ -67,14 +70,27 @@ func New(cfg config.ProviderConfig) (*Provider, error) {
 		timeout = time.Duration(cfg.TimeoutSec) * time.Second
 	}
 
+	maxRetries := defaultMaxRetries
+	if cfg.MaxRetries != nil {
+		maxRetries = *cfg.MaxRetries
+		if maxRetries < 0 {
+			maxRetries = 0
+		}
+	}
+	baseDelay := defaultBaseDelay
+	if cfg.Type == config.ProviderOpenAI {
+		baseDelay = defaultOpenAIBaseDelay
+	}
+
 	return &Provider{
-		cfg:        cfg,
-		endpoint:   endpoint,
-		apiKey:     apiKey,
-		timeout:    timeout,
-		client:     &http.Client{},
-		MaxRetries: defaultMaxRetries,
-		BaseDelay:  defaultBaseDelay,
+		cfg:           cfg,
+		endpoint:      endpoint,
+		apiKey:        apiKey,
+		timeout:       timeout,
+		client:        &http.Client{},
+		MaxRetries:    maxRetries,
+		BaseDelay:     baseDelay,
+		MaxRetryDelay: maxRetryDelay,
 	}, nil
 }
 
@@ -217,14 +233,19 @@ func (p *Provider) Ask(ctx context.Context, req core.ModelRequest) (*core.ModelR
 			return nil, lastErr
 		}
 
+		capDelay := p.retryCap()
 		if retryDelay <= 0 {
 			retryDelay = p.backoffDelay(attempt)
+		} else if retryDelay > capDelay {
+			retryDelay = capDelay
 		}
 
+		timer := time.NewTimer(retryDelay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil, ctx.Err()
-		case <-time.After(retryDelay):
+		case <-timer.C:
 		}
 	}
 
@@ -282,7 +303,7 @@ func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte,
 
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
-		return nil, retryAfter, true, fmt.Errorf("transient local status %d", resp.StatusCode)
+		return nil, retryAfter, true, fmt.Errorf("transient %s status %d", p.Name(), resp.StatusCode)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -325,14 +346,42 @@ func (p *Provider) doOnce(ctx context.Context, requestID string, payload []byte,
 	}, 0, false, nil
 }
 
+func (p *Provider) retryCap() time.Duration {
+	if p.MaxRetryDelay > 0 {
+		return p.MaxRetryDelay
+	}
+	return maxRetryDelay
+}
+
 func (p *Provider) backoffDelay(attempt int) time.Duration {
 	base := p.BaseDelay
 	if base <= 0 {
 		base = defaultBaseDelay
 	}
-	delay := base * (1 << attempt)
+	capDelay := p.retryCap()
+	if base >= capDelay {
+		return capDelay
+	}
+	shift := attempt
+	if shift < 0 {
+		shift = 0
+	} else if shift > 30 {
+		shift = 30
+	}
+	delay := base
+	for i := 0; i < shift; i++ {
+		if delay > capDelay/2 {
+			delay = capDelay
+			break
+		}
+		delay *= 2
+	}
 	jitter := time.Duration(rand.Int64N(int64(base)/2 + 1))
-	return delay + jitter
+	total := delay + jitter
+	if total > capDelay || total < 0 {
+		return capDelay
+	}
+	return total
 }
 
 func parseRetryAfter(val string) time.Duration {
@@ -340,8 +389,26 @@ func parseRetryAfter(val string) time.Duration {
 	if val == "" {
 		return 0
 	}
-	if secs, err := strconv.Atoi(val); err == nil && secs >= 0 {
+	if secs, err := strconv.Atoi(val); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		const maxSecs = 3600
+		if secs > maxSecs {
+			secs = maxSecs
+		}
 		return time.Duration(secs) * time.Second
+	}
+	if secs, err := strconv.ParseFloat(val, 64); err == nil && secs > 0 {
+		if secs >= 3600 {
+			return time.Hour
+		}
+		return time.Duration(secs * float64(time.Second))
+	}
+	if at, err := http.ParseTime(val); err == nil {
+		if d := time.Until(at); d > 0 {
+			return d
+		}
 	}
 	return 0
 }

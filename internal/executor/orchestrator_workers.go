@@ -181,11 +181,18 @@ func (e *Executor) runOrchestratorWorkers(
 	}
 
 	outcomes := make([]parallelWorkerOutcome, len(parallelSpecs))
+	sem, stagger := e.subagentFanOutThrottle(len(parallelSpecs))
 	var wg sync.WaitGroup
 	for i, spec := range parallelSpecs {
 		wg.Add(1)
 		go func(slot int, spec workerSpec) {
 			defer wg.Done()
+			release, ok := acquireThrottleSlot(ctx, sem, stagger, slot)
+			if !ok {
+				outcomes[slot] = parallelWorkerOutcome{spec: spec, err: ctx.Err()}
+				return
+			}
+			defer release()
 			id := e.nextWorkerID(spec.Role)
 			firstTarget := ""
 			if len(spec.TargetFiles) > 0 {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { AgentWorkspaceView } from './AgentWorkspaceView';
-import type { AgentProfile, MCPCallLog, MCPThread, StatusPayload } from '../lib/api';
+import type { AgentProfile, MCPCallLog, MCPThread, StatusPayload, TaskJob, TurnView } from '../lib/api';
 
 afterEach(() => {
   cleanup();
@@ -815,5 +815,97 @@ describe('AgentWorkspaceView chat clarity', () => {
     );
     fireEvent.click(screen.getByTestId('workspace-more-menu'));
     expect(screen.queryByTestId('mcp-thread-delete-menu-item')).not.toBeInTheDocument();
+  });
+});
+
+describe('AgentWorkspaceView running shimmer indicator', () => {
+  it('applies apw-shimmer-text only to running task status and not finished or failed states', () => {
+    const runningJob: TaskJob = {
+      id: 'job-running',
+      session_id: 'sess-1',
+      instruction: 'Check build',
+      mode: 'execute',
+      status: 'analyzing',
+    };
+    const failedJob: TaskJob = {
+      id: 'job-failed',
+      session_id: 'sess-1',
+      instruction: 'Fix broken build',
+      mode: 'execute',
+      status: 'failed',
+    };
+    const turns: TurnView[] = [
+      {
+        index: 0,
+        task_id: 'job-applied',
+        timestamp: '2026-12-14T01:00:00Z',
+        instruction: 'Refactor helper',
+        success: true,
+        applied: true,
+        summary: 'Applied helper change',
+      },
+      {
+        index: 1,
+        task_id: 'job-failed',
+        timestamp: '2026-12-14T01:01:00Z',
+        instruction: 'Fix broken build',
+        success: false,
+        applied: false,
+        summary: 'Build error',
+      },
+      {
+        index: 2,
+        task_id: 'job-running',
+        timestamp: '2026-12-14T01:02:00Z',
+        instruction: 'Check build',
+        success: false,
+        applied: false,
+        summary: '',
+      },
+    ];
+
+    const baseProps = makeBaseProps();
+    const { container, rerender } = render(
+      <AgentWorkspaceView
+        {...baseProps}
+        lang="th"
+        turns={turns}
+        job={runningJob}
+        jobs={[runningJob, failedJob]}
+      />
+    );
+
+    const runningCard = container.querySelector('[data-task-id="job-running"]') as HTMLElement;
+    const appliedCard = container.querySelector('[data-task-id="job-applied"]') as HTMLElement;
+    const failedCard = container.querySelector('[data-task-id="job-failed"]') as HTMLElement;
+
+    const runningStatus = within(runningCard).getByTestId('task-status');
+    const appliedStatus = within(appliedCard).getByTestId('task-status');
+    const failedStatus = within(failedCard).getByTestId('task-status');
+
+    expect(runningStatus).toHaveTextContent('กำลังทำงาน...');
+    expect(runningStatus).toHaveClass('apw-shimmer-text');
+
+    expect(appliedStatus).toHaveTextContent('Applied');
+    expect(appliedStatus).not.toHaveClass('apw-shimmer-text');
+
+    expect(failedStatus).toHaveTextContent('ล้มเหลว');
+    expect(failedStatus).not.toHaveClass('apw-shimmer-text');
+
+    rerender(
+      <AgentWorkspaceView
+        {...baseProps}
+        lang="en"
+        turns={turns}
+        job={runningJob}
+        jobs={[runningJob, failedJob]}
+      />
+    );
+
+    const enRunningStatus = within(
+      container.querySelector('[data-task-id="job-running"]') as HTMLElement
+    ).getByTestId('task-status');
+    expect(enRunningStatus).toHaveTextContent('Running...');
+    expect(enRunningStatus).toHaveClass('apw-shimmer-text');
   });
 });

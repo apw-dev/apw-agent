@@ -20,6 +20,51 @@ import (
 // spawned for disjoint-file mutation waves.
 const DefaultSubagentConcurrency = 4
 
+const singleAPIRouteConcurrencyLimit = 2
+
+var singleAPIRouteStartupStagger = 250 * time.Millisecond
+
+func (e *Executor) singleAPIRouteProvider() bool {
+	cands := e.directiveCandidates()
+	if len(cands) == 0 {
+		return false
+	}
+	primary := candidateGroup(cands[0])
+	return primary == "openai" || primary == "api"
+}
+
+func (e *Executor) subagentFanOutThrottle(count int) (chan struct{}, time.Duration) {
+	if count <= 1 || !e.singleAPIRouteProvider() {
+		return nil, 0
+	}
+	limit := singleAPIRouteConcurrencyLimit
+	if e.SubagentConcurrency > 0 && e.SubagentConcurrency < limit {
+		limit = e.SubagentConcurrency
+	}
+	return make(chan struct{}, limit), singleAPIRouteStartupStagger
+}
+
+func acquireThrottleSlot(ctx context.Context, sem chan struct{}, stagger time.Duration, slot int) (func(), bool) {
+	if stagger > 0 && slot > 0 {
+		timer := time.NewTimer(time.Duration(slot) * stagger)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return func() {}, false
+		case <-timer.C:
+		}
+	}
+	if sem == nil {
+		return func() {}, true
+	}
+	select {
+	case <-ctx.Done():
+		return func() {}, false
+	case sem <- struct{}{}:
+		return func() { <-sem }, true
+	}
+}
+
 // Domain auditor modes (Executor.Audit).
 const (
 	AuditStatic = "static"
@@ -312,6 +357,11 @@ func (e *Executor) runDomainAuditSubagents(ctx context.Context, instruction stri
 	})
 
 	summaries := make([]string, len(buckets))
+	var sem chan struct{}
+	var stagger time.Duration
+	if e.Audit == AuditModel {
+		sem, stagger = e.subagentFanOutThrottle(len(buckets))
+	}
 	var wg sync.WaitGroup
 	for i, b := range buckets {
 		wg.Add(1)
@@ -352,7 +402,13 @@ func (e *Executor) runDomainAuditSubagents(ctx context.Context, instruction stri
 			detail := fmt.Sprintf("Audited %d files (%d AST symbols): %s", len(dom.files), symCount, strings.Join(preview, ", "))
 			summaries[slot] = fmt.Sprintf("- %s: %s", dom.role, detail)
 			if e.Audit == AuditModel {
+				release, ok := acquireThrottleSlot(ctx, sem, stagger, slot)
+				if !ok {
+					summaries[slot] = ""
+					return
+				}
 				findings, err := e.askRoleTextSafe(ctx, "audit: "+dom.role, e.auditPrompt(dom.role, instruction, dom.files[:limit]), e.AuditTimeout)
+				release()
 				if err != nil {
 					status = "failed"
 					detail = "model audit failed: " + err.Error()
@@ -676,12 +732,19 @@ func (e *Executor) runSubagentWave(
 
 	readSnapshot := e.ReadContext
 	results := make([]subagentSynthesis, len(wave))
+	sem, stagger := e.subagentFanOutThrottle(len(wave))
 	var wg sync.WaitGroup
 	for wIdx, subIdx := range wave {
 		wg.Add(1)
 		go func(slot, idx int) {
 			defer wg.Done()
 			st := subtasks[idx]
+			release, ok := acquireThrottleSlot(ctx, sem, stagger, slot)
+			if !ok {
+				results[slot] = subagentSynthesis{subtaskIndex: idx, subtask: st, err: ctx.Err()}
+				return
+			}
+			defer release()
 			role := subagentRoleForFile(st.TargetFile, st.Action)
 			subID := fmt.Sprintf("surgeon-%s-%d", st.ID, idx+1)
 			e.recordSubagent(SubagentReport{

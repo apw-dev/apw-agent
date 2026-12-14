@@ -25,6 +25,13 @@ func (e *Executor) Execute(ctx context.Context, instruction, overview string) (*
 	if e.TaskID == "" {
 		e.TaskID = fmt.Sprintf("task-%d", time.Now().UnixNano())
 	}
+	if err := e.prepareSelectedAgent(); err != nil {
+		return nil, err
+	}
+	if e.Route == RouteAuto && e.Mode != core.ModeVerify && isSmallTalk(instruction) {
+		e.emit(ProgressEvent{Stage: "routed", Message: "This is conversational small talk: replying directly without planning or editing files"})
+		return e.review(ctx, instruction, overview, true)
+	}
 	if e.Mode == core.ModeReview {
 		return e.review(ctx, instruction, overview, false)
 	}
@@ -131,14 +138,20 @@ func (e *Executor) review(ctx context.Context, instruction, overview string, ans
 			overview += "\n" + auditCtx
 		}
 	}
-	e.emit(ProgressEvent{Stage: "reviewing", Message: "Reading source without executing repository code"})
-	searchHint := instruction
-	if auditCtx != "" {
-		searchHint += "\n" + auditCtx
-	}
-	source := overview + "\n" + ProjectOverviewForTask(e.Workspace, searchHint, e.Profile(e.Workspace))
-	if pinned := expandPromptMentions(e.Workspace, searchHint, nil); pinned != "" && !strings.Contains(source, pinned) {
-		source += "\n" + pinned
+	var source string
+	if answer && isSmallTalk(instruction) {
+		e.emit(ProgressEvent{Stage: "reviewing", Message: "Replying directly without reading workspace files or editing code"})
+		source = strings.TrimSpace(overview)
+	} else {
+		e.emit(ProgressEvent{Stage: "reviewing", Message: "Reading source without executing repository code"})
+		searchHint := instruction
+		if auditCtx != "" {
+			searchHint += "\n" + auditCtx
+		}
+		source = overview + "\n" + ProjectOverviewForTask(e.Workspace, searchHint, e.Profile(e.Workspace))
+		if pinned := expandPromptMentions(e.Workspace, searchHint, nil); pinned != "" && !strings.Contains(source, pinned) {
+			source += "\n" + pinned
+		}
 	}
 	basePrompt := "Review the supplied source only. Do NOT run external shell commands, OS file tools, tests, or modify files. If key files are listed under [context budget reached; ...] and you must read them before reviewing, you may reply once with ONLY {\"lookup\":{\"grep\":[{\"pattern\":\"...\"}],\"glob\":[\"**/*\"],\"read\":[{\"file\":\"relative/path\",\"start\":1,\"end\":200}],\"symbol\":[]}} and APW will provide them safely. Cite file paths and evidence. Distinguish confirmed bugs from uncertainty. Write your review findings in the same language as the user's Instruction while keeping file paths and code symbols in their original form.\nInstruction: " + instruction + "\n" + source
 	if answer {
@@ -227,7 +240,7 @@ func (e *Executor) review(ctx context.Context, instruction, overview string, ans
 		summary = turnReply
 		break
 	}
-	return &ExecutionReport{TaskID: e.TaskID, Mode: core.ModeReview, Passed: true, Answered: answer, Summary: summary, Subagents: e.snapshotSubagents()}, nil
+	return &ExecutionReport{TaskID: e.TaskID, AgentID: e.AgentID, AgentName: e.AgentName, Mode: core.ModeReview, Passed: true, Answered: answer, Summary: summary, Subagents: e.snapshotSubagents()}, nil
 }
 
 func (e *Executor) Resume(ctx context.Context, cp PlanCheckpoint) (*ExecutionReport, error) {
@@ -297,7 +310,7 @@ func (e *Executor) runPreparedPlan(ctx context.Context, plan *architect.Executio
 	e.workRoot = wt.Path
 	defer func() { e.workRoot = "" }()
 	modified := append([]string{}, files...)
-	report := &ExecutionReport{TaskID: plan.TaskID, Plan: plan, Mode: e.Mode, WorktreePath: wt.Path, Baseline: e.VerificationBaseline, Steps: append([]StepReport{}, e.RecoveredSteps...), Subagents: e.snapshotSubagents(), Research: e.ResearchSources}
+	report := &ExecutionReport{TaskID: plan.TaskID, AgentID: e.AgentID, AgentName: e.AgentName, Plan: plan, Mode: e.Mode, WorktreePath: wt.Path, Baseline: e.VerificationBaseline, Steps: append([]StepReport{}, e.RecoveredSteps...), Subagents: e.snapshotSubagents(), Research: e.ResearchSources}
 	save := func() error {
 		report.ModifiedFiles = append([]string{}, modified...)
 		report.Subagents = e.snapshotSubagents()

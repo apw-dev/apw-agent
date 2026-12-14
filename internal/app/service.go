@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/apiwat/apw-agent/internal/session"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -24,6 +24,7 @@ import (
 	"github.com/apiwat/apw-agent/internal/provider/factory"
 	"github.com/apiwat/apw-agent/internal/research"
 	"github.com/apiwat/apw-agent/internal/sandbox"
+	"github.com/apiwat/apw-agent/internal/session"
 	"github.com/apiwat/apw-agent/internal/store"
 	"github.com/apiwat/apw-agent/internal/surgeon"
 	"github.com/apiwat/apw-agent/internal/workspace"
@@ -31,6 +32,7 @@ import (
 
 type Request struct {
 	SessionID   string        `json:"session_id,omitempty"`
+	AgentID     string        `json:"agent_id,omitempty"`
 	RequestID   string        `json:"request_id"`
 	Instruction string        `json:"instruction"`
 	Mode        core.TaskMode `json:"mode"`
@@ -46,6 +48,7 @@ type API interface {
 	Apply(context.Context, string, string) (*store.Job, error)
 }
 type Factory func(*config.Config) (*executor.Executor, func(), error)
+
 const defaultMaxParallelTasks = 3
 
 type Service struct {
@@ -233,16 +236,27 @@ func (s *Service) Submit(ctx context.Context, owner string, r Request) (*store.J
 	if s.ctx.Err() != nil {
 		return nil, errors.New("service is shutting down")
 	}
-	if owner == "" || len(owner) > 128 || len(r.SessionID) > 128 || r.RequestID == "" || len(r.RequestID) > 256 || strings.TrimSpace(r.Instruction) == "" || len(r.Instruction) > 32*1024 || !r.Mode.Valid() {
+	agentID := strings.TrimSpace(r.AgentID)
+	if owner == "" || len(owner) > 128 || len(r.SessionID) > 128 || len(agentID) > 64 || r.RequestID == "" || len(r.RequestID) > 256 || strings.TrimSpace(r.Instruction) == "" || len(r.Instruction) > 32*1024 || !r.Mode.Valid() {
 		return nil, errors.New("owner, request ID, instruction, and valid mode are required")
 	}
-	if (r.Mode == core.ModeExecute || r.Mode == core.ModeVerify) && !cfg.Policy.Trusted {
+	if !cfg.Policy.Trusted && (r.Mode == core.ModeVerify || (r.Mode == core.ModeExecute && !directAnswerAllowed(cfg, r.Instruction))) {
 		return nil, errors.New("workspace is not trusted for build/test; use review/preview or apw trust")
 	}
-	if err := noModelError(cfg); err != nil {
-		return nil, err
+	hasAgentProvider := false
+	if agentID != "" {
+		if ag, ok := cfg.FindAgent(agentID); ok && strings.TrimSpace(ag.Provider) != "" {
+			if p, exists := cfg.Providers[strings.TrimSpace(ag.Provider)]; exists && p.Model != "" && strings.TrimSpace(ag.Provider) != config.BuiltinProvider {
+				hasAgentProvider = true
+			}
+		}
 	}
-	j, _, err := s.Store.CreateJob(ctx, store.Job{Task: core.Task{ID: NewID(), Workspace: s.Config.Workspace, Instruction: r.Instruction, Mode: string(r.Mode)}, Owner: owner, RequestID: r.RequestID, SessionID: r.SessionID})
+	if !hasAgentProvider {
+		if err := noModelError(cfg); err != nil {
+			return nil, err
+		}
+	}
+	j, _, err := s.Store.CreateJob(ctx, store.Job{Task: core.Task{ID: NewID(), Workspace: s.Config.Workspace, Instruction: r.Instruction, Mode: string(r.Mode)}, Owner: owner, RequestID: r.RequestID, SessionID: r.SessionID, AgentID: agentID})
 	if err == nil {
 		s.signal()
 	}
@@ -549,45 +563,102 @@ func (s *Service) run(j *store.Job) {
 	}
 	var customAgent config.AgentProfile
 	var isCustomAgent bool
+	requestedAgent := strings.TrimSpace(j.AgentID)
+	effectiveAgent := requestedAgent
+	if effectiveAgent == "" && sess.Kind == "direct" {
+		effectiveAgent = strings.TrimSpace(sess.Agent)
+	}
+	var isLeadSession bool
+	if requestedAgent != "" {
+		customAgent, isCustomAgent = cfg.FindAgent(requestedAgent)
+		isBuiltInRole := requestedAgent == "ceo" || requestedAgent == "architect" || requestedAgent == "reflex" ||
+			(cfg.LeadAgentID != "" && requestedAgent == cfg.LeadAgentID)
+		if !isCustomAgent && !isBuiltInRole {
+			msg := fmt.Sprintf("unknown agent id %q: no matching agent is configured", requestedAgent)
+			_ = s.Store.AddEventPhase(context.Background(), j.ID, "error", msg, executor.ProgressEvent{
+				Stage:   "error",
+				AgentID: requestedAgent,
+				Actor:   requestedAgent,
+				Message: msg,
+			}, core.StatusFailed)
+			s.persistJob(j.ID, core.StatusFailed, nil, msg)
+			return
+		}
+		isLeadSession = requestedAgent == "ceo" ||
+			(cfg.LeadAgentID != "" && requestedAgent == cfg.LeadAgentID) ||
+			(isCustomAgent && (customAgent.IsLead || customAgent.Tier == "ceo" || customAgent.Tier == "lead"))
+	} else if sess.Kind == "direct" {
+		role := strings.TrimSpace(sess.Agent)
+		if role == "" {
+			role = "architect"
+		}
+		effectiveAgent = role
+		customAgent, isCustomAgent = cfg.FindAgent(role)
+		isLeadSession = role == "ceo" ||
+			(cfg.LeadAgentID != "" && role == cfg.LeadAgentID) ||
+			(isCustomAgent && (customAgent.IsLead || customAgent.Tier == "ceo" || customAgent.Tier == "lead"))
+	} else {
+		isLeadSession = true
+	}
+
+	fullProviderCfg := cfg
 	if core.TaskMode(j.Mode) == core.ModeVerify || j.Action == "apply" {
 		e = executor.New(cfg.Workspace, nil, nil, "", "", cfg.Budget.MaxRepairs)
 	} else {
-		providerCfg := cfg
-		if core.TaskMode(j.Mode) == core.ModeReview {
-			providerCfg = readOnlyConfig(cfg)
-		}
-		if sess.Kind == "direct" {
-			cfgCopy := *providerCfg
-			providerCfg = &cfgCopy
-			role := sess.Agent
-			if role == "" {
-				role = "architect"
+		cfgCopy := *cfg
+		providerCfg := &cfgCopy
+		useSessionProvider := sess.Kind == "direct" && sess.Provider != "" && (requestedAgent == "" || requestedAgent == sess.Agent)
+		if useSessionProvider {
+			if _, ok := cfg.Providers[sess.Provider]; !ok {
+				msg := "conversation provider is no longer configured: " + sess.Provider
+				_ = s.Store.AddEventPhase(context.Background(), j.ID, "error", msg, executor.ProgressEvent{
+					Stage:   "error",
+					AgentID: effectiveAgent,
+					Actor:   customAgent.Name,
+					Message: msg,
+				}, core.StatusFailed)
+				s.persistJob(j.ID, core.StatusFailed, nil, msg)
+				return
 			}
-			customAgent, isCustomAgent = cfg.FindAgent(role)
-			if sess.Provider != "" {
-				if _, ok := cfg.Providers[sess.Provider]; !ok {
-					s.persistJob(j.ID, core.StatusFailed, nil, "conversation provider is no longer configured: "+sess.Provider)
+			providerCfg.Failover.Architect = buildAgentFailoverChain(sess.Provider, customAgent.Fallbacks, cfg)
+			providerCfg.Roles.Architect = sess.Provider
+			providerCfg.Roles.Reflex = sess.Provider
+		} else if isCustomAgent && strings.TrimSpace(customAgent.Provider) != "" {
+			provKey := strings.TrimSpace(customAgent.Provider)
+			if _, ok := cfg.Providers[provKey]; !ok {
+				if requestedAgent != "" {
+					msg := fmt.Sprintf("provider %q for agent %q is not configured", provKey, customAgent.ID)
+					_ = s.Store.AddEventPhase(context.Background(), j.ID, "error", msg, executor.ProgressEvent{
+						Stage:   "error",
+						AgentID: customAgent.ID,
+						Actor:   customAgent.Name,
+						Message: msg,
+					}, core.StatusFailed)
+					s.persistJob(j.ID, core.StatusFailed, nil, msg)
 					return
 				}
-				providerCfg.Roles.Architect = sess.Provider
-				providerCfg.Roles.Reflex = sess.Provider
-			} else if isCustomAgent && customAgent.Provider != "" {
-				if _, ok := cfg.Providers[customAgent.Provider]; ok {
-					providerCfg.Roles.Architect = customAgent.Provider
-					providerCfg.Roles.Reflex = customAgent.Provider
-				} else {
-					providerCfg.Roles.Architect = cfg.Roles.Architect
-					providerCfg.Roles.Reflex = cfg.Roles.Architect
-				}
-			} else if role == "reflex" {
-				providerCfg.Roles.Architect = cfg.Roles.Reflex
-				providerCfg.Roles.Reflex = cfg.Roles.Reflex
-			} else {
 				providerCfg.Roles.Architect = cfg.Roles.Architect
 				providerCfg.Roles.Reflex = cfg.Roles.Architect
+			} else {
+				providerCfg.Failover.Architect = buildAgentFailoverChain(provKey, customAgent.Fallbacks, cfg)
+				providerCfg.Roles.Architect = provKey
+				if cfg.Roles.Reflex == "" || cfg.Roles.Reflex == config.BuiltinProvider {
+					providerCfg.Roles.Reflex = provKey
+				}
 			}
+		} else if requestedAgent == "" && sess.Kind == "direct" && sess.Agent == "reflex" {
+			providerCfg.Roles.Architect = cfg.Roles.Reflex
+			providerCfg.Roles.Reflex = cfg.Roles.Reflex
+		} else if requestedAgent == "" && sess.Kind == "direct" {
+			providerCfg.Roles.Architect = cfg.Roles.Architect
+			providerCfg.Roles.Reflex = cfg.Roles.Architect
 		}
-		e, closeProvider, err = s.factory(providerCfg)
+		fullProviderCfg = providerCfg
+		factoryCfg := providerCfg
+		if core.TaskMode(j.Mode) == core.ModeReview || (!cfg.Policy.Trusted && core.TaskMode(j.Mode) == core.ModeExecute && directAnswerAllowed(cfg, j.Instruction)) {
+			factoryCfg = readOnlyConfig(providerCfg)
+		}
+		e, closeProvider, err = s.factory(factoryCfg)
 	}
 	if sess.Owner == "" {
 		sess.Owner = j.Owner
@@ -595,10 +666,19 @@ func (s *Service) run(j *store.Job) {
 	if sess.Conversation == "" {
 		sess.Conversation = j.SessionID
 	}
+	turnAgentID := requestedAgent
+	if turnAgentID == "" && isCustomAgent {
+		turnAgentID = customAgent.ID
+	}
 	if j.Action == "run" && j.SessionID != "" {
+		if sess.Kind == "" && requestedAgent != "" && !isLeadSession {
+			sess.Kind = "direct"
+			sess.Agent = requestedAgent
+		}
 		s.sessionMu.Lock()
 		sess.RecordTurn(session.Turn{
 			TaskID:      j.ID,
+			AgentID:     turnAgentID,
 			Timestamp:   current.CreatedAt,
 			Instruction: j.Instruction,
 		})
@@ -614,26 +694,51 @@ func (s *Service) run(j *store.Job) {
 		e.Sandbox = sandbox.FromConfig(cfg.Sandbox)
 		e.BrowserCheck = cfg.Verify.Browser
 		e.EpisodicContext = s.Store.RecallEpisodicContext(ctx, j.Owner, j.Instruction, 5)
+		var prePools map[string]executor.FailoverCandidate
+		if len(e.AgentPools) > 0 {
+			prePools = make(map[string]executor.FailoverCandidate, len(e.AgentPools))
+			for k, v := range e.AgentPools {
+				prePools[k] = v
+			}
+		}
 		if closeTeam, _ := e.ConfigureTeamAgents(cfg); closeTeam != nil {
 			defer closeTeam()
 		}
+		for k, pre := range prePools {
+			if pre.Provider == nil {
+				continue
+			}
+			if e.AgentPools == nil {
+				e.AgentPools = map[string]executor.FailoverCandidate{}
+			}
+			e.AgentPools[k] = pre
+		}
 		if isCustomAgent {
-			var parts []string
-			if customAgent.Name != "" {
-				parts = append(parts, "Name: "+customAgent.Name)
+			ensureExecutorTeamAgent(e, customAgent)
+			e.AgentID = customAgent.ID
+			e.AgentName = customAgent.Name
+			e.AgentRole = customAgent.Role
+			e.AgentProvider = customAgent.Provider
+			e.AgentFallbacks = append([]string(nil), customAgent.Fallbacks...)
+			e.AgentPrompt = executor.FormatAgentPersona(customAgent.Name, customAgent.Role, customAgent.SystemPrompt)
+			if customAgent.Provider != "" && fullProviderCfg.Roles.Architect == customAgent.Provider && e.Architect != nil && e.Architect.Provider != nil {
+				if e.AgentPools == nil {
+					e.AgentPools = map[string]executor.FailoverCandidate{}
+				}
+				cur, exists := e.AgentPools[customAgent.Provider]
+				if !exists || cur.Provider == nil || (cur.Provider.Name() == config.BuiltinProvider && e.Architect.Provider.Name() != config.BuiltinProvider) {
+					e.AgentPools[customAgent.Provider] = executor.FailoverCandidate{
+						Provider:    e.Architect.Provider,
+						Model:       e.Architect.Model,
+						ProviderKey: customAgent.Provider,
+					}
+				}
 			}
-			if customAgent.Role != "" {
-				parts = append(parts, "Role: "+customAgent.Role)
-			}
-			if customAgent.SystemPrompt != "" {
-				parts = append(parts, customAgent.SystemPrompt)
-			}
-			e.AgentPrompt = strings.Join(parts, "\n")
+		} else if requestedAgent != "" && !isLeadSession {
+			e.AgentID = requestedAgent
 		}
 		configurePlanning(e, cfg)
-		isLeadSession := sess.Kind == "group" || sess.Agent == "ceo" || sess.Agent == cfg.LeadAgentID ||
-			customAgent.IsLead || customAgent.Tier == "ceo" || customAgent.Tier == "lead"
-		if sess.Kind == "direct" && !isLeadSession {
+		if !isLeadSession {
 			e.OrchestratorMode = ""
 		} else {
 			if isCustomAgent {
@@ -653,6 +758,12 @@ func (s *Service) run(j *store.Job) {
 		e.Mode = core.TaskMode(j.Mode)
 		e.Trusted = cfg.Policy.Trusted
 		e.OnProgress = func(ev executor.ProgressEvent) {
+			if ev.AgentID == "" && e.AgentID != "" {
+				ev.AgentID = e.AgentID
+			}
+			if ev.Actor == "" && e.AgentName != "" {
+				ev.Actor = e.AgentName
+			}
 			status := core.TaskStatus("")
 			switch ev.Stage {
 			case "analyzing", "reviewing", "review_attempt", "review_done", "review_failed", "review_fallback":
@@ -677,11 +788,13 @@ func (s *Service) run(j *store.Job) {
 		if j.Action != "apply" {
 			e.OnProgress(executor.ProgressEvent{
 				Stage:   "analyzing",
+				AgentID: e.AgentID,
+				Actor:   e.AgentName,
 				Message: "เริ่มดำเนินการ: กำลังวิเคราะห์โปรเจกต์และเตรียมสภาพแวดล้อม...",
 			})
 		}
 		if core.TaskMode(j.Mode) == core.ModeReview && j.Action != "apply" {
-			closeFallbacks, skipped := e.AddArchitectFallbacks(cfg)
+			closeFallbacks, skipped := e.AddArchitectFallbacks(fullProviderCfg)
 			defer closeFallbacks()
 			for _, skipErr := range skipped {
 				e.OnProgress(executor.ProgressEvent{Stage: "review_fallback", Message: "Unavailable fallback skipped: " + skipErr.Error()})
@@ -732,8 +845,11 @@ func (s *Service) run(j *store.Job) {
 		}
 	}
 	if sess != nil && (report != nil || err != nil) {
-		turn := session.Turn{TaskID: j.ID, Timestamp: current.CreatedAt, Instruction: j.Instruction}
+		turn := session.Turn{TaskID: j.ID, AgentID: turnAgentID, Timestamp: current.CreatedAt, Instruction: j.Instruction}
 		if report != nil {
+			if report.AgentID != "" {
+				turn.AgentID = report.AgentID
+			}
 			turn.ModifiedFiles = report.ModifiedFiles
 			turn.Summary = report.Summary
 			turn.Success = report.Passed
@@ -869,6 +985,17 @@ func (s *Service) loadTaskConfig() (*config.Config, error) {
 // Unused repair providers or their missing credentials must not block read-only work.
 // Architect fallbacks are added afterwards by Executor.AddArchitectFallbacks, which
 // skips any fallback that cannot be constructed.
+func directAnswerAllowed(cfg *config.Config, instruction string) bool {
+	if cfg == nil {
+		return false
+	}
+	route := cfg.Planning.Route
+	if route == "" {
+		route = executor.RouteAuto
+	}
+	return route == executor.RouteAuto && executor.ShouldRouteDirectAnswer(instruction)
+}
+
 func readOnlyConfig(cfg *config.Config) *config.Config {
 	copyCfg := *cfg
 	if r, ok := cfg.Providers[cfg.Roles.Reflex]; !ok {
@@ -884,4 +1011,61 @@ func readOnlyConfig(cfg *config.Config) *config.Config {
 	copyCfg.Failover.Reflex = nil
 	copyCfg.Failover.Architect = nil
 	return &copyCfg
+}
+
+func buildAgentFailoverChain(primary string, fallbacks []string, cfg *config.Config) []string {
+	var out []string
+	seen := map[string]bool{}
+	if primary != "" {
+		seen[primary] = true
+	}
+	add := func(key string) {
+		key = strings.TrimSpace(key)
+		if key == "" || key == config.BuiltinProvider || seen[key] {
+			return
+		}
+		if cfg != nil {
+			if _, ok := cfg.Providers[key]; !ok {
+				return
+			}
+		}
+		seen[key] = true
+		out = append(out, key)
+	}
+	for _, k := range fallbacks {
+		add(k)
+	}
+	if cfg != nil {
+		add(cfg.Roles.Architect)
+		for _, k := range cfg.Failover.Architect {
+			add(k)
+		}
+		add(cfg.Roles.Reflex)
+	}
+	return out
+}
+
+func ensureExecutorTeamAgent(e *executor.Executor, ag config.AgentProfile) {
+	if e == nil || ag.ID == "" {
+		return
+	}
+	for _, existing := range e.TeamAgents {
+		if strings.EqualFold(existing.ID, ag.ID) {
+			return
+		}
+	}
+	e.TeamAgents = append(e.TeamAgents, executor.TeamAgentSpec{
+		ID:           ag.ID,
+		Name:         ag.Name,
+		Role:         ag.Role,
+		Tier:         ag.Tier,
+		Provider:     ag.Provider,
+		SystemPrompt: ag.SystemPrompt,
+		Avatar:       ag.Avatar,
+		Expression:   ag.Expression,
+		Color:        ag.Color,
+		Capabilities: append([]string(nil), ag.Capabilities...),
+		AutoHired:    ag.AutoHired,
+		Ephemeral:    ag.Ephemeral,
+	})
 }

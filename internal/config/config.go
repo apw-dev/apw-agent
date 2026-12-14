@@ -32,6 +32,7 @@ type ProviderConfig struct {
 	Model      string       `json:"model"`
 	APIKeyEnv  string       `json:"api_key_env,omitempty"` // env var name, never the raw key
 	TimeoutSec int          `json:"timeout_sec,omitempty"` // default 120
+	MaxRetries *int         `json:"max_retries,omitempty"` // nil uses provider default (3)
 }
 
 // APIKey resolves the secret key from the environment variable named in APIKeyEnv, or from .apw/auth.json.
@@ -191,7 +192,7 @@ type Config struct {
 	Agents      []AgentProfile            `json:"agents,omitempty"`
 	LeadAgentID string                    `json:"lead_agent_id,omitempty"`
 	Failover    FailoverConfig            `json:"failover,omitempty"`
-	Policy    struct {
+	Policy      struct {
 		Trusted bool `json:"trusted"`
 	} `json:"policy"`
 	Roles struct {
@@ -639,6 +640,9 @@ func (c *Config) Validate() error {
 	}
 
 	for name, p := range c.Providers {
+		if p.MaxRetries != nil && *p.MaxRetries < 0 {
+			return fmt.Errorf("config: provider %q max_retries cannot be negative", name)
+		}
 		switch p.Type {
 		case ProviderAPI, ProviderOpenAI:
 			if strings.TrimSpace(p.APIKeyEnv) == "" {

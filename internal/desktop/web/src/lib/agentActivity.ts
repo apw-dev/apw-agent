@@ -63,6 +63,13 @@ export function deriveAgentActivity(
 
   const agentJobs: TaskJob[] = [];
   for (const job of jobs) {
+    const explicit = (job.agent_id || job.report?.agent_id || '').trim().toLowerCase();
+    if (explicit) {
+      if (explicit === targetId) {
+        agentJobs.push(job);
+      }
+      continue;
+    }
     if (!job.session_id) continue;
     if (sessionAgentById.get(job.session_id) === targetId) {
       agentJobs.push(job);

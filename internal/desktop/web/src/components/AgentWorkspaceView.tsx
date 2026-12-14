@@ -838,7 +838,7 @@ export function AgentWorkspaceView({
   const findAgentMeta = (agentId?: string, actorName?: string): AgentProfile => {
     const usableExplicit = actorName && actorName !== 'Agent' ? actorName : '';
     if (!agentId && !usableExplicit) {
-      return leadAgent;
+      return headerAgent;
     }
     const resolved = resolveAgentProfileById({
       agentId,
@@ -922,12 +922,16 @@ export function AgentWorkspaceView({
     return items;
   }, [isMcpView, groupedMcpTurns, turns, job, jobs]);
 
-  const renderJobDetails = () => {
+  const renderJobDetails = (cardAgent: AgentProfile = headerAgent) => {
     if (!job || isCancelledStatus(job.status)) return null;
     const visibleFeed = showAllFeed ? liveInsights.teamFeed : liveInsights.teamFeed.slice(-10);
+    const showTeamPanel =
+      isTeamMode &&
+      (!job.agent_id || isLeadActive) &&
+      (!job.report?.agent_id || job.report.agent_id === leadAgent.id);
     return (
       <div className="space-y-3">
-        {isTeamMode && (
+        {showTeamPanel && (
           <TeamActivityPanel
             lang={lang}
             jobId={job.id}
@@ -960,7 +964,7 @@ export function AgentWorkspaceView({
                   title={liveInsights.focus ? undefined : job.status}
                   className="truncate font-medium text-zinc-700 dark:text-zinc-200"
                 >
-                  {liveInsights.focus || `${leadAgent.name} · ${friendlyTaskStatus(job.status, lang)}`}
+                  {liveInsights.focus || `${cardAgent.name} · ${friendlyTaskStatus(job.status, lang)}`}
                 </span>
               </div>
               <span className="flex items-center gap-1 shrink-0 text-[0.75rem] tabular-nums text-zinc-400 dark:text-zinc-500">
@@ -1611,6 +1615,7 @@ export function AgentWorkspaceView({
               entryKey,
               instruction,
               turnId,
+              turnAgentId,
               isActiveTurn,
               turnJob,
               turnApplied,
@@ -1621,6 +1626,7 @@ export function AgentWorkspaceView({
               entryKey: string;
               instruction: string;
               turnId: string;
+              turnAgentId?: string;
               isActiveTurn: boolean;
               turnJob?: TaskJob;
               turnApplied: boolean;
@@ -1628,6 +1634,30 @@ export function AgentWorkspaceView({
               turnSummary: string;
               requireCardContent: boolean;
             }) => {
+              const explicitCardAgentId = (
+                turnJob?.agent_id ||
+                turnJob?.report?.agent_id ||
+                turnAgentId ||
+                ''
+              ).trim();
+              const cardAgent: AgentProfile = explicitCardAgentId
+                ? (() => {
+                    const resolved = resolveAgentProfileById({
+                      agentId: explicitCardAgentId,
+                      explicitName: turnJob?.report?.agent_name,
+                      agents: allTeam,
+                      leadAgent,
+                    });
+                    return {
+                      ...resolved.profile,
+                      id: resolved.profile.id || explicitCardAgentId,
+                      name:
+                        resolved.displayName ||
+                        turnJob?.report?.agent_name ||
+                        explicitCardAgentId,
+                    };
+                  })()
+                : headerAgent;
               const rawStatus = turnJob?.status || (turnApplied ? 'succeeded' : '');
               const turnCancelled = Boolean(turnJob && isCancelledStatus(turnJob.status));
               const turnRunning = isActiveTurn
@@ -1658,7 +1688,7 @@ export function AgentWorkspaceView({
               const statusClass = turnCancelled
                 ? 'text-zinc-500 dark:text-zinc-400'
                 : turnRunning
-                  ? 'text-sky-500 dark:text-sky-400'
+                  ? 'apw-shimmer-text font-medium'
                   : effectiveSuccess || effectiveApplied
                     ? 'text-emerald-600 dark:text-emerald-400'
                     : turnJob && isPreviewStatus(turnJob.status)
@@ -1684,10 +1714,10 @@ export function AgentWorkspaceView({
                           '-m-2 rounded-xl bg-sky-500/5 p-2 ring-2 ring-sky-500/70'
                       )}
                     >
-                      <AgentAvatar avatar={profileToAvatarConfig(headerAgent)} size="sm" className="mt-0.5" />
+                      <AgentAvatar avatar={profileToAvatarConfig(cardAgent)} size="sm" className="mt-0.5" />
                       <div className="min-w-0 flex-1 space-y-3">
                         <div className="flex items-center gap-2 text-[0.875rem] text-zinc-500">
-                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">{headerAgent.name}</span>
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">{cardAgent.name}</span>
                           <span>·</span>
                           <span
                             data-testid="task-status"
@@ -1703,7 +1733,7 @@ export function AgentWorkspaceView({
                           </p>
                         ) : (
                           <>
-                            {isActiveTurn && renderJobDetails()}
+                            {isActiveTurn && renderJobDetails(cardAgent)}
                             {effectiveSummary && (
                               <MarkdownContent
                                 content={effectiveSummary}
@@ -1800,6 +1830,7 @@ export function AgentWorkspaceView({
                   entryKey: item.key,
                   instruction: t.instruction,
                   turnId: t.task_id || '',
+                  turnAgentId: t.agent_id || matchedJob?.agent_id || matchedJob?.report?.agent_id,
                   isActiveTurn,
                   turnJob: matchedJob,
                   turnApplied: t.applied,
@@ -1812,6 +1843,7 @@ export function AgentWorkspaceView({
                 entryKey: item.key,
                 instruction: item.job.instruction,
                 turnId: item.job.id,
+                turnAgentId: item.job.agent_id || item.job.report?.agent_id,
                 isActiveTurn: true,
                 turnJob: item.job,
                 turnApplied: Boolean(item.job.report?.applied),
@@ -1924,8 +1956,12 @@ export function AgentWorkspaceView({
                 }}
                 placeholder={
                   isRunning
-                    ? tr('Steer the running CEO & team live (Enter to steer)...', 'พิมพ์สั่งแทรก/ปรับทิศทางทีมที่กำลังรันอยู่ได้ทันที...')
-                    : tr('Ask the CEO & Agent Team to build, refactor, or verify (@ to tag an agent)...', 'สั่งงานทีม CEO แก้โค้ด สร้างฟีเจอร์ หรือพิมพ์ @ เพื่อแท็ก Agent...')
+                    ? showTeamHeader
+                      ? tr('Steer the running CEO & team live (Enter to steer)...', 'พิมพ์สั่งแทรก/ปรับทิศทางทีมที่กำลังรันอยู่ได้ทันที...')
+                      : tr(`Message ${headerAgent.name}...`, `ส่งข้อความถึง ${headerAgent.name}...`)
+                    : showTeamHeader
+                      ? tr('Ask the CEO & Agent Team to build, refactor, or verify (@ to tag an agent)...', 'สั่งงานทีม CEO แก้โค้ด สร้างฟีเจอร์ หรือพิมพ์ @ เพื่อแท็ก Agent...')
+                      : tr(`Chat with ${headerAgent.name} or ask for a task...`, `คุยกับ ${headerAgent.name} หรือสั่งงาน...`)
                 }
                 className="min-h-[38px] max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[0.96875rem] leading-[1.6] text-zinc-900 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
               />

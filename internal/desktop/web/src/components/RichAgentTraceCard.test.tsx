@@ -648,3 +648,179 @@ describe('MCP team room handoff bubble, acting-as label, grouping, and structure
     expect(isRawSnakeCaseToolName(rosterPreviewEn)).toBe(false);
   });
 });
+
+describe('McpGroupedTurnCard running shimmer status', () => {
+  it('applies apw-shimmer-text only to running live status and running trace verb, not finished states', () => {
+    const runningCall: MCPCallLog = {
+      id: 'call-run-1',
+      timestamp: '2026-12-14T02:00:00Z',
+      agent_id: 'builder',
+      agent_name: 'Core Builder',
+      tool: 'read_file',
+      kind: 'read',
+      status: 'running',
+      success: true,
+      duration_ms: 0,
+      file_path: 'src/App.tsx',
+    };
+
+    const { rerender } = render(
+      <McpGroupedTurnCard
+        lang="en"
+        group={makeGroup([runningCall])}
+        agent={BUILDER_AGENT}
+        allAgents={[BUILDER_AGENT]}
+      />
+    );
+
+    const liveStatus = screen.getByTestId('mcp-live-status');
+    const liveLabel = liveStatus.querySelector('.apw-shimmer-text');
+    expect(liveLabel).not.toBeNull();
+    expect(liveLabel).toHaveTextContent('Running');
+
+    const runningRow = screen.getByTestId('mcp-trace-row');
+    expect(runningRow).toHaveTextContent('Running read_file("src/App.tsx")');
+    const runningVerb = runningRow.querySelector('.apw-shimmer-text');
+    expect(runningVerb).not.toBeNull();
+    expect(runningVerb).toHaveTextContent('Running');
+
+    rerender(
+      <McpGroupedTurnCard
+        lang="th"
+        group={makeGroup([runningCall])}
+        agent={BUILDER_AGENT}
+        allAgents={[BUILDER_AGENT]}
+      />
+    );
+    expect(screen.getByTestId('mcp-live-status').querySelector('.apw-shimmer-text')).toHaveTextContent('กำลังทำงาน');
+
+    const doneCall: MCPCallLog = {
+      ...runningCall,
+      id: 'call-done-1',
+      status: 'done',
+      duration_ms: 15,
+    };
+    const finishCall: MCPCallLog = {
+      id: 'call-finish-1',
+      timestamp: '2026-12-14T02:00:05Z',
+      agent_id: 'builder',
+      agent_name: 'Core Builder',
+      tool: 'finish_turn',
+      kind: 'finish',
+      status: 'done',
+      success: true,
+      duration_ms: 5,
+      output: 'Done inspecting App.tsx',
+    };
+
+    rerender(
+      <McpGroupedTurnCard
+        lang="en"
+        group={makeGroup([doneCall, finishCall])}
+        agent={BUILDER_AGENT}
+        allAgents={[BUILDER_AGENT]}
+      />
+    );
+
+    expect(screen.queryByTestId('mcp-live-status')).toBeNull();
+    const doneStatus = screen.getByTestId('mcp-turn-status');
+    expect(doneStatus).not.toHaveClass('apw-shimmer-text');
+    expect(doneStatus.querySelector('.apw-shimmer-text')).toBeNull();
+
+    const finishedToggle = screen.getByTestId('mcp-turn-summary-toggle');
+    if (finishedToggle.getAttribute('aria-expanded') === 'false') {
+      fireEvent.click(finishedToggle);
+    }
+    const finishedRow = screen.getByTestId('mcp-trace-row');
+    expect(finishedRow).toHaveTextContent('Ran read_file("src/App.tsx")');
+    expect(finishedRow.querySelector('.apw-shimmer-text')).toBeNull();
+  });
+
+  it('displays explicit agent name from group agentId instead of CEO Orchestrator, while keeping CEO label for team tasks', () => {
+    const leadAgent: AgentProfile = {
+      id: 'ceo',
+      name: 'CEO Orchestrator',
+      role: 'Lead Coordinator',
+      tier: 'ceo',
+      is_lead: true,
+      avatar: 'dolphin',
+      expression: 'pill',
+      color: '#5EB2F7',
+    };
+    const nvidiaAgent: AgentProfile = {
+      id: 'nvidia-tester',
+      name: 'ทดสอบ Nvidia',
+      role: 'QA Specialist',
+      tier: 'specialist',
+      provider: 'nvidia-api',
+      avatar: 'diamond',
+      expression: 'sparkle',
+      color: '#10B981',
+    };
+
+    const specialistCall: MCPCallLog = {
+      id: 'call-nv-1',
+      timestamp: '2026-12-14T03:00:00Z',
+      agent_id: 'nvidia-tester',
+      agent_name: 'ทดสอบ Nvidia',
+      tool: 'finish_turn',
+      kind: 'finish',
+      status: 'done',
+      success: true,
+      duration_ms: 5,
+      output: 'สวัสดีครับ',
+    };
+
+    const { rerender } = render(
+      <McpGroupedTurnCard
+        lang="th"
+        group={{
+          id: 'turn-nv',
+          agentId: 'nvidia-tester',
+          agentName: 'ทดสอบ Nvidia',
+          startedAt: '2026-12-14T03:00:00Z',
+          endedAt: '2026-12-14T03:00:05Z',
+          calls: [specialistCall],
+        }}
+        agent={leadAgent}
+        allAgents={[leadAgent, nvidiaAgent]}
+        leadAgent={leadAgent}
+      />
+    );
+
+    expect(screen.getByText('ทดสอบ Nvidia')).toBeInTheDocument();
+    expect(screen.queryByText('CEO Orchestrator')).toBeNull();
+
+    const teamCall: MCPCallLog = {
+      id: 'call-ceo-1',
+      timestamp: '2026-12-14T03:05:00Z',
+      agent_id: '',
+      agent_name: '',
+      tool: 'finish_turn',
+      kind: 'finish',
+      status: 'done',
+      success: true,
+      duration_ms: 5,
+      output: 'Team plan completed',
+    };
+
+    rerender(
+      <McpGroupedTurnCard
+        lang="th"
+        group={{
+          id: 'turn-ceo',
+          agentId: '',
+          agentName: '',
+          startedAt: '2026-12-14T03:05:00Z',
+          endedAt: '2026-12-14T03:05:05Z',
+          calls: [teamCall],
+        }}
+        agent={leadAgent}
+        allAgents={[leadAgent, nvidiaAgent]}
+        leadAgent={leadAgent}
+      />
+    );
+
+    expect(screen.getByText('CEO Orchestrator')).toBeInTheDocument();
+  });
+});

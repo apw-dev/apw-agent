@@ -336,3 +336,23 @@ func TestOrchestratorConfigDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("unexpected orchestrator overrides: %+v", cfg2.Orchestrator)
 	}
 }
+
+func TestProviderMaxRetriesConfig(t *testing.T) {
+	cfg, err := Load(writeTempConfig(t, `{"providers":{"nim":{"type":"openai","endpoint":"https://example.invalid/v1","model":"meta/llama-3.3-70b","api_key_env":"NIM_KEY","max_retries":5},"off":{"type":"openai","endpoint":"https://example.invalid/v1","model":"meta/llama-3.3-70b","api_key_env":"NIM_KEY","max_retries":0},"d":{"type":"mock"}},"roles":{"architect":"nim","reflex":"d"}}`))
+	if err != nil {
+		t.Fatalf("valid max_retries config failed: %v", err)
+	}
+	if cfg.Providers["nim"].MaxRetries == nil || *cfg.Providers["nim"].MaxRetries != 5 {
+		t.Fatalf("nim MaxRetries = %v, want 5", cfg.Providers["nim"].MaxRetries)
+	}
+	if cfg.Providers["off"].MaxRetries == nil || *cfg.Providers["off"].MaxRetries != 0 {
+		t.Fatalf("off MaxRetries = %v, want 0", cfg.Providers["off"].MaxRetries)
+	}
+	if cfg.Providers["d"].MaxRetries != nil {
+		t.Fatalf("default mock MaxRetries = %v, want nil", cfg.Providers["d"].MaxRetries)
+	}
+
+	if _, err := Load(writeTempConfig(t, `{"providers":{"nim":{"type":"openai","endpoint":"https://example.invalid/v1","model":"m","api_key_env":"K","max_retries":-1},"d":{"type":"mock"}},"roles":{"architect":"nim","reflex":"d"}}`)); err == nil || !strings.Contains(err.Error(), "max_retries") {
+		t.Fatalf("expected negative max_retries validation error, got %v", err)
+	}
+}

@@ -1100,42 +1100,47 @@ function parseReadLineRange(argsPreview?: string): string {
   return '';
 }
 
-function formatTraceRowLabel(call: MCPCallLog, isRunning = false): string {
-  const verb = isRunning ? 'Running' : 'Ran';
+function splitTraceRowLabel(call: MCPCallLog, isRunning = false): { verb: string; detail: string } {
+  const verb = isRunning ? (call.tool === 'delegate_as_agent' ? 'Delegating' : 'Running') : 'Ran';
   switch (call.tool) {
     case 'read_file': {
       const range = parseReadLineRange(call.args_preview);
-      return `${verb} read_file("${call.file_path || ''}"${range})`;
+      return { verb, detail: `read_file("${call.file_path || ''}"${range})` };
     }
     case 'batch_read_files':
-      return `${verb} batch_read_files(${call.files?.length ? `${call.files.length} files` : 'parallel'})`;
+      return { verb, detail: `batch_read_files(${call.files?.length ? `${call.files.length} files` : 'parallel'})` };
     case 'write_file':
-      return `${verb} write_file on ${call.file_path || 'file'}`;
+      return { verb, detail: `write_file on ${call.file_path || 'file'}` };
     case 'patch_file':
-      return `${verb} patch_file on ${call.file_path || 'file'}`;
+      return { verb, detail: `patch_file on ${call.file_path || 'file'}` };
     case 'list_files':
-      return `${verb} list_files(${call.files?.length ? `${call.files.length} files` : ''})`;
+      return { verb, detail: `list_files(${call.files?.length ? `${call.files.length} files` : ''})` };
     case 'search_code':
-      return `${verb} ${call.prompt_text || 'search_code(...)'}`;
+      return { verb, detail: call.prompt_text || 'search_code(...)' };
     case 'run_command': {
       const cmd = (call.prompt_text || 'run_command(...)').replace(/^Run\s+/i, '');
-      return `${verb} ${cmd}`;
+      return { verb, detail: cmd };
     }
     case 'git_diff':
-      return `${verb} git_diff()`;
+      return { verb, detail: 'git_diff()' };
     case 'workspace_info':
-      return `${verb} workspace_info()`;
+      return { verb, detail: 'workspace_info()' };
     case 'list_team_agents':
-      return `${verb} list_team_agents()`;
+      return { verb, detail: 'list_team_agents()' };
     case 'delegate_as_agent':
-      return `${isRunning ? 'Delegating' : 'Ran'} ${call.prompt_text || 'delegate_as_agent(...)'}`;
+      return { verb, detail: call.prompt_text || 'delegate_as_agent(...)' };
     case 'get_task_status':
-      return `${verb} ${call.summary || 'get_task_status(...)'}`;
+      return { verb, detail: call.summary || 'get_task_status(...)' };
     case 'finish_turn':
-      return `${verb} finish_turn()`;
+      return { verb, detail: 'finish_turn()' };
     default:
-      return `${verb} ${call.prompt_text || call.tool}`;
+      return { verb, detail: call.prompt_text || call.tool };
   }
+}
+
+function formatTraceRowLabel(call: MCPCallLog, isRunning = false): string {
+  const { verb, detail } = splitTraceRowLabel(call, isRunning);
+  return `${verb} ${detail}`;
 }
 
 const RAW_SNAKE_TOOL_RE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
@@ -1489,13 +1494,63 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
 
   const toggleRow = (id: string) => setExpandedRows((prev) => ({ ...prev, [id]: !prev[id] }));
 
+  const effectiveLead = React.useMemo<AgentProfile>(
+    () =>
+      leadAgent ||
+      allAgents.find(
+        (a) => a.is_lead || a.tier === 'ceo' || a.tier === 'lead' || a.id.toLowerCase() === 'ceo'
+      ) || { id: 'ceo', name: 'CEO Orchestrator' },
+    [leadAgent, allAgents]
+  );
+
+  const cardAgent = React.useMemo<AgentProfile>(() => {
+    const groupAgentId = (
+      group.agentId ||
+      group.calls.find((c) => Boolean(c.agent_id?.trim()))?.agent_id ||
+      ''
+    ).trim();
+    const groupAgentName = (
+      group.agentName ||
+      group.calls.find((c) => Boolean(c.agent_name?.trim()))?.agent_name ||
+      ''
+    ).trim();
+    const fallbackAgentId = (agent?.id || '').trim();
+    const fallbackAgentName = (agent?.name || '').trim();
+    const explicitId = groupAgentId || fallbackAgentId;
+    const explicitName =
+      groupAgentName ||
+      (!groupAgentId || groupAgentId.toLowerCase() === fallbackAgentId.toLowerCase()
+        ? fallbackAgentName
+        : '');
+
+    if (!explicitId && !explicitName) {
+      return effectiveLead;
+    }
+    const resolved = resolveAgentProfileById({
+      agentId: explicitId,
+      explicitName,
+      agents: allAgents,
+      leadAgent: effectiveLead,
+    });
+    const sameAsPassed =
+      Boolean(explicitId) && explicitId.toLowerCase() === fallbackAgentId.toLowerCase();
+    return {
+      ...resolved.profile,
+      id: resolved.profile.id || explicitId || effectiveLead.id,
+      name: resolved.displayName || explicitName || explicitId || effectiveLead.name,
+      avatar: resolved.profile.avatar || (sameAsPassed ? agent?.avatar : undefined),
+      expression: resolved.profile.expression || (sameAsPassed ? agent?.expression : undefined),
+      color: resolved.profile.color || (sameAsPassed ? agent?.color : undefined),
+    };
+  }, [group.agentId, group.agentName, group.calls, agent, allAgents, effectiveLead]);
+
   const lastCall = group.calls[group.calls.length - 1];
   const hasFinishTurn = isMcpFinishCall(lastCall) && lastCall?.status !== 'running';
   const finishCall = hasFinishTurn ? lastCall : undefined;
   const finishStatus = React.useMemo(() => getFinishTurnStatus(finishCall), [finishCall]);
   const finishClient = React.useMemo(
-    () => resolveFinishClientName(finishCall?.client_name, agent.name, lang),
-    [finishCall?.client_name, agent.name, lang]
+    () => resolveFinishClientName(finishCall?.client_name, cardAgent.name, lang),
+    [finishCall?.client_name, cardAgent.name, lang]
   );
   const finishEvidence = React.useMemo<FinishEvidence>(
     () => (finishCall ? evaluateFinishEvidence(group.calls) : { status: 'none' }),
@@ -1517,12 +1572,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
     [group.delegatedByName, group.calls]
   );
   const actingAsLabel = React.useMemo(() => {
-    if (!delegatedBy) return '';
-    const effectiveLead: AgentProfile =
-      leadAgent ||
-      allAgents.find(
-        (a) => a.is_lead || a.tier === 'ceo' || a.tier === 'lead' || a.id.toLowerCase() === 'ceo'
-      ) || { id: 'ceo', name: 'CEO Orchestrator' };
+    if (!delegatedBy || delegatedBy.toLowerCase() === cardAgent.id.toLowerCase()) return '';
     const leadResolved = resolveAgentProfileById({
       agentId: delegatedBy,
       explicitName: delegatedByName,
@@ -1532,9 +1582,9 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
     const rawClientName = group.calls.find((c) => Boolean(c.client_name?.trim()))?.client_name;
     const actorName = resolveFinishClientName(rawClientName, leadResolved.displayName, lang);
     return lang === 'th'
-      ? `${actorName} ทำในบท ${agent.name}`
-      : `${actorName} acting as ${agent.name}`;
-  }, [delegatedBy, delegatedByName, leadAgent, allAgents, group.calls, agent.name, lang]);
+      ? `${actorName} ทำในบท ${cardAgent.name}`
+      : `${actorName} acting as ${cardAgent.name}`;
+  }, [delegatedBy, delegatedByName, effectiveLead, allAgents, group.calls, cardAgent.id, cardAgent.name, lang]);
 
   const revealEvidenceCall = React.useCallback((callId: string) => {
     if (!callId) return;
@@ -1928,7 +1978,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
                 className={cn(
                   'truncate font-mono text-[12px]',
                   isRowRunning
-                    ? 'font-medium text-sky-600 dark:text-sky-300'
+                    ? 'apw-shimmer-text font-medium text-zinc-700 dark:text-zinc-200'
                     : !call.success
                       ? 'text-rose-500 dark:text-rose-400'
                       : isMutation
@@ -1995,8 +2045,8 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
     <div className="min-w-0 max-w-full space-y-3.5" data-testid="mcp-grouped-turn">
       {/* Header: Avatar + Agent Name + Time + MCP + Status */}
       <div className="flex flex-wrap items-center gap-2 text-[0.875rem]">
-        <AgentAvatar avatar={profileToAvatarConfig(agent)} size="sm" />
-        <span className="font-semibold text-zinc-900 dark:text-zinc-100">{agent.name}</span>
+        <AgentAvatar avatar={profileToAvatarConfig(cardAgent)} size="sm" />
+        <span className="font-semibold text-zinc-900 dark:text-zinc-100">{cardAgent.name}</span>
         {actingAsLabel && (
           <span
             data-testid="mcp-acting-as-label"
@@ -2012,10 +2062,10 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
         {isCallRunning ? (
           <span
             data-testid="mcp-live-status"
-            className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-300"
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
           >
             <Loader2 className="size-3 animate-spin" />
-            <span>{tr('Running', 'กำลังทำงาน')}</span>
+            <span className="apw-shimmer-text">{tr('Running', 'กำลังทำงาน')}</span>
           </span>
         ) : isThinkingLive ? (
           <span

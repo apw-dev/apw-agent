@@ -646,3 +646,193 @@ func TestCancelWorktreeCleanupBestEffort(t *testing.T) {
 		})
 	}
 }
+
+func TestSubmitAndRunWithAgentID(t *testing.T) {
+	t.Run("routes_agent_provider_first_with_persona_and_failover", func(t *testing.T) {
+		cfg := appConfig(t)
+		cfg.Policy.Trusted = true
+		cfg.Planning.Route = executor.RouteAuto
+		cfg.Providers = map[string]config.ProviderConfig{
+			"ws-arch":    {Type: config.ProviderMock, Model: "workspace-arch-model"},
+			"ws-reflex":  {Type: config.ProviderMock, Model: "workspace-reflex-model"},
+			"nvidia-api": {Type: config.ProviderMock, Model: "meta/llama-3.3-70b"},
+		}
+		cfg.Roles.Architect = "ws-arch"
+		cfg.Roles.Reflex = "ws-reflex"
+		cfg.Agents = []config.AgentProfile{
+			{
+				ID:           "nvidia-tester",
+				Name:         "ทดสอบ Nvidia",
+				Role:         "QA Specialist",
+				Tier:         "specialist",
+				Provider:     "nvidia-api",
+				SystemPrompt: "Respond warmly as NVIDIA QA assistant.",
+			},
+		}
+
+		var observedArchRole string
+		var observedFailovers []string
+		var nvidiaReqs []core.ModelRequest
+		var wsReqs []core.ModelRequest
+		nvidiaProv := &testProvider{ask: func(_ context.Context, r core.ModelRequest) (*core.ModelResponse, error) {
+			nvidiaReqs = append(nvidiaReqs, r)
+			return &core.ModelResponse{Completed: true, Content: "สวัสดีครับ พร้อมช่วยทดสอบแล้ว"}, nil
+		}}
+		wsProv := &testProvider{ask: func(_ context.Context, r core.ModelRequest) (*core.ModelResponse, error) {
+			wsReqs = append(wsReqs, r)
+			return &core.ModelResponse{Completed: true, Content: "fallback"}, nil
+		}}
+
+		customFactory := func(c *config.Config) (*executor.Executor, func(), error) {
+			observedArchRole = c.Roles.Architect
+			observedFailovers = append([]string(nil), c.Failover.Architect...)
+			arch := nvidiaProv
+			archModel := c.Providers[c.Roles.Architect].Model
+			if c.Roles.Architect != "nvidia-api" {
+				arch = wsProv
+			}
+			e := executor.New(c.Workspace, arch, wsProv, archModel, "workspace-reflex-model", c.Budget.MaxRepairs)
+			e.Trusted = c.Policy.Trusted
+			e.AgentPools = map[string]executor.FailoverCandidate{
+				"nvidia-api": {Provider: nvidiaProv, Model: "meta/llama-3.3-70b", ProviderKey: "nvidia-api"},
+				"ws-arch":    {Provider: wsProv, Model: "workspace-arch-model", ProviderKey: "ws-arch"},
+			}
+			return e, func() {}, nil
+		}
+
+		s, err := Open(context.Background(), cfg, customFactory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+
+		job, err := s.Submit(context.Background(), "local", Request{
+			RequestID:   "agent-ping-1",
+			SessionID:   "conv-nvidia-1",
+			AgentID:     "nvidia-tester",
+			Instruction: "ทดสอบ",
+			Mode:        core.ModeExecute,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job.AgentID != "nvidia-tester" {
+			t.Fatalf("submitted job.AgentID = %q, want nvidia-tester", job.AgentID)
+		}
+
+		done := awaitStatus(t, s, job.ID, "local", core.StatusSucceeded)
+		if done.AgentID != "nvidia-tester" {
+			t.Fatalf("persisted job.AgentID = %q, want nvidia-tester", done.AgentID)
+		}
+		if observedArchRole != "nvidia-api" {
+			t.Fatalf("observed Roles.Architect = %q, want nvidia-api", observedArchRole)
+		}
+		if len(observedFailovers) == 0 || observedFailovers[0] != "ws-arch" {
+			t.Fatalf("expected workspace architect failover preserved, got %v", observedFailovers)
+		}
+		if len(nvidiaReqs) != 1 || len(wsReqs) != 0 {
+			t.Fatalf("expected 1 nvidia call and 0 workspace calls, got nvidia=%d ws=%d", len(nvidiaReqs), len(wsReqs))
+		}
+		if !strings.Contains(nvidiaReqs[0].Prompt, "QA Specialist") || !strings.Contains(nvidiaReqs[0].Prompt, "Respond warmly as NVIDIA QA assistant.") {
+			t.Fatalf("persona missing from prompt:\n%s", nvidiaReqs[0].Prompt)
+		}
+
+		var rep executor.ExecutionReport
+		if err := json.Unmarshal(done.Report, &rep); err != nil {
+			t.Fatal(err)
+		}
+		if rep.AgentID != "nvidia-tester" || rep.AgentName != "ทดสอบ Nvidia" || !rep.Answered || rep.WorktreePath != "" {
+			t.Fatalf("unexpected report: %+v", rep)
+		}
+
+		events, err := s.Events(context.Background(), job.ID, "local", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawAgentEvent bool
+		for _, ev := range events {
+			var payload executor.ProgressEvent
+			if json.Unmarshal(ev.Data, &payload) == nil && payload.AgentID == "nvidia-tester" {
+				sawAgentEvent = true
+				break
+			}
+		}
+		if !sawAgentEvent {
+			t.Fatalf("expected stored events to carry agent_id nvidia-tester, got %+v", events)
+		}
+
+		// Verify Requeue (used by Resume/Apply) preserves AgentID in SQLite task_context.
+		requeued, err := s.Store.Requeue(context.Background(), job.ID, "local", "resume", core.StatusSucceeded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if requeued.AgentID != "nvidia-tester" {
+			t.Fatalf("requeued AgentID = %q, want nvidia-tester", requeued.AgentID)
+		}
+	})
+
+	t.Run("unknown_agent_id_emits_error_event_and_fails", func(t *testing.T) {
+		cfg := appConfig(t)
+		cfg.Providers = map[string]config.ProviderConfig{
+			"ws": {Type: config.ProviderMock, Model: "APW Engine"},
+		}
+		cfg.Roles.Architect = "ws"
+		cfg.Roles.Reflex = "ws"
+
+		called := false
+		prov := &testProvider{ask: func(_ context.Context, _ core.ModelRequest) (*core.ModelResponse, error) {
+			called = true
+			return &core.ModelResponse{Completed: true, Content: "should not run"}, nil
+		}}
+
+		s, err := Open(context.Background(), cfg, reviewFactory(prov))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+
+		job, err := s.Submit(context.Background(), "local", Request{
+			RequestID:   "unknown-agent-req",
+			SessionID:   "conv-unknown",
+			AgentID:     "does-not-exist-999",
+			Instruction: "ทดสอบ",
+			Mode:        core.ModePreview,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		deadline := time.Now().Add(15 * time.Second)
+		var latest *store.Job
+		for time.Now().Before(deadline) {
+			latest, err = s.Get(context.Background(), job.ID, "local")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if latest.Status == core.StatusFailed {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if latest == nil || latest.Status != core.StatusFailed || !strings.Contains(latest.Error, "unknown agent id") {
+			t.Fatalf("expected StatusFailed with unknown agent id error, got %+v", latest)
+		}
+		if called {
+			t.Fatal("model provider must not be invoked when agent_id is unknown")
+		}
+		events, err := s.Events(context.Background(), job.ID, "local", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawErrorEvent bool
+		for _, ev := range events {
+			if ev.Stage == "error" && strings.Contains(ev.Message, "unknown agent id") {
+				sawErrorEvent = true
+				break
+			}
+		}
+		if !sawErrorEvent {
+			t.Fatalf("expected error event for unknown agent_id, got %+v", events)
+		}
+	})
+}

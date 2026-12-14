@@ -13,6 +13,7 @@ import (
 
 type Job struct {
 	SessionID string `json:"session_id,omitempty"`
+	AgentID   string `json:"agent_id,omitempty"`
 	core.Task
 	Owner           string          `json:"owner"`
 	RequestID       string          `json:"request_id"`
@@ -41,7 +42,7 @@ func (s *Store) JobSchema() error {
 task_id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_id TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'run',
 report BLOB, error TEXT NOT NULL DEFAULT '', cancel_requested INTEGER NOT NULL DEFAULT 0,
 UNIQUE(owner,request_id));
-CREATE TABLE IF NOT EXISTS task_context (task_id TEXT PRIMARY KEY,session_id TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS task_context (task_id TEXT PRIMARY KEY,session_id TEXT NOT NULL DEFAULT '',agent_id TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS task_events (seq INTEGER PRIMARY KEY AUTOINCREMENT,task_id TEXT NOT NULL,stage TEXT NOT NULL,message TEXT NOT NULL,data BLOB);
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(task_id,seq);
 CREATE INDEX IF NOT EXISTS tasks_status_created ON tasks(status,created_at);
@@ -52,10 +53,39 @@ CREATE INDEX IF NOT EXISTS outbox_due ON outbox(account,sent,next_at);`)
 	if err != nil {
 		return err
 	}
+	if err := s.ensureColumn("task_context", "agent_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	return s.AutonomySchema()
 }
 
-const jobSelect = `SELECT t.id,t.workspace,t.instruction,t.mode,t.status,t.created_at,t.updated_at,r.owner,r.request_id,r.action,r.report,r.error,r.cancel_requested,COALESCE(c.session_id,'') FROM tasks t JOIN task_runs r ON r.task_id=t.id LEFT JOIN task_context c ON c.task_id=t.id `
+func (s *Store) ensureColumn(table, column, columnDef string) error {
+	rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, columnDef))
+	return err
+}
+
+const jobSelect = `SELECT t.id,t.workspace,t.instruction,t.mode,t.status,t.created_at,t.updated_at,r.owner,r.request_id,r.action,r.report,r.error,r.cancel_requested,COALESCE(c.session_id,''),COALESCE(c.agent_id,'') FROM tasks t JOIN task_runs r ON r.task_id=t.id LEFT JOIN task_context c ON c.task_id=t.id `
 
 type scanner interface{ Scan(...any) error }
 
@@ -63,7 +93,7 @@ func scanJob(row scanner) (*Job, error) {
 	var j Job
 	var report []byte
 	var created, updated int64
-	err := row.Scan(&j.ID, &j.Workspace, &j.Instruction, &j.Mode, &j.Status, &created, &updated, &j.Owner, &j.RequestID, &j.Action, &report, &j.Error, &j.CancelRequested, &j.SessionID)
+	err := row.Scan(&j.ID, &j.Workspace, &j.Instruction, &j.Mode, &j.Status, &created, &updated, &j.Owner, &j.RequestID, &j.Action, &report, &j.Error, &j.CancelRequested, &j.SessionID, &j.AgentID)
 	j.Report = report
 	j.CreatedAt = time.Unix(0, created)
 	j.UpdatedAt = time.Unix(0, updated)
@@ -78,7 +108,7 @@ func (s *Store) CreateJob(ctx context.Context, j Job) (*Job, bool, error) {
 	defer tx.Rollback()
 	existing, err := scanJob(tx.QueryRowContext(ctx, jobSelect+`WHERE r.owner=? AND r.request_id=?`, j.Owner, j.RequestID))
 	if err == nil {
-		if existing.Instruction != j.Instruction || existing.Mode != j.Mode || existing.SessionID != j.SessionID {
+		if existing.Instruction != j.Instruction || existing.Mode != j.Mode || existing.SessionID != j.SessionID || existing.AgentID != j.AgentID {
 			return nil, false, errors.New("idempotency key reused with a different task")
 		}
 		return existing, false, nil
@@ -99,7 +129,7 @@ func (s *Store) CreateJob(ctx context.Context, j Job) (*Job, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO task_context(task_id,session_id) VALUES(?,?)", j.ID, j.SessionID); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO task_context(task_id,session_id,agent_id) VALUES(?,?,?)", j.ID, j.SessionID, j.AgentID); err != nil {
 		return nil, false, err
 	}
 	if err = tx.Commit(); err != nil {

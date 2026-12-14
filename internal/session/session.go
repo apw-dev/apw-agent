@@ -31,6 +31,7 @@ const (
 type Turn struct {
 	Index          int       `json:"index"`
 	TaskID         string    `json:"task_id,omitempty"`
+	AgentID        string    `json:"agent_id,omitempty"`
 	Timestamp      time.Time `json:"timestamp"`
 	Instruction    string    `json:"instruction"`
 	PlanID         string    `json:"plan_id,omitempty"`
@@ -116,6 +117,9 @@ func (s *Session) RecordTurn(t Turn) {
 				}
 				if t.Instruction == "" {
 					t.Instruction = s.History[i].Instruction
+				}
+				if t.AgentID == "" {
+					t.AgentID = s.History[i].AgentID
 				}
 				if t.PlanID == "" {
 					t.PlanID = s.History[i].PlanID

@@ -408,10 +408,22 @@ func runnableMode(m core.TaskMode) bool {
 
 const untrustedMessage = "This workspace is not trusted for build and test commands. Trust it first, or use preview, review or unverified mode."
 
+func directAnswerAllowed(cfg *config.Config, instruction string) bool {
+	if cfg == nil {
+		return false
+	}
+	route := cfg.Planning.Route
+	if route == "" {
+		route = executor.RouteAuto
+	}
+	return route == executor.RouteAuto && executor.ShouldRouteDirectAnswer(instruction)
+}
+
 func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
 		RequestID   string        `json:"request_id"`
 		SessionID   string        `json:"session_id,omitempty"`
+		AgentID     string        `json:"agent_id,omitempty"`
 		Instruction string        `json:"instruction"`
 		Mode        core.TaskMode `json:"mode"`
 	}
@@ -429,7 +441,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "config_error", err.Error())
 			return
 		}
-		if !cfg.Policy.Trusted {
+		if !cfg.Policy.Trusted && !directAnswerAllowed(cfg, payload.Instruction) {
 			writeError(w, http.StatusConflict, "untrusted", untrustedMessage)
 			return
 		}
@@ -442,6 +454,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	job, err := backend.Submit(r.Context(), "local", app.Request{
 		RequestID:   payload.RequestID,
 		SessionID:   payload.SessionID,
+		AgentID:     strings.TrimSpace(payload.AgentID),
 		Instruction: payload.Instruction,
 		Mode:        payload.Mode,
 	})
