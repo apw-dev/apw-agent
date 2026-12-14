@@ -143,6 +143,7 @@ Release acceptance is recorded in `docs/acceptance.md` in the repository and `AC
    ```powershell
    $notesPath = ".apw\releases\release-notes-v$Version.md"
    # Write release notes to $notesPath (Highlights, Changes since previous beta, Assets with SHA-256, Known issues)
+   # Use --prerelease for -beta/-rc versions; for a stable version (e.g. 0.1.0) use --latest instead.
    gh release create "v$Version" -R apw-dev/apw-agent --prerelease --verify-tag `
      --title "APW $Version" --notes-file $notesPath `
      $installerPath $installerShaPath $zipPath $zipShaPath
