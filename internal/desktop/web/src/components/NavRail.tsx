@@ -514,7 +514,8 @@ export function NavRail({
           onClick={onOpenSettings}
           title={tr('Settings', 'ตั้งค่า')}
           aria-label={tr('Settings', 'ตั้งค่า')}
-          className={railBtnClass(false)}
+          aria-pressed={section === 'settings'}
+          className={railBtnClass(section === 'settings')}
         >
           <Settings className="size-5 shrink-0" strokeWidth={1.75} />
           <span className="sr-only">{tr('Settings', 'ตั้งค่า')}</span>

@@ -1,8 +1,13 @@
 import * as React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "./App";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsView } from "./components/SettingsView";
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+});
 
 function mockDesktopApi(statusPayload: Record<string, unknown>) {
   return vi.fn(async (input: RequestInfo | URL) => {
@@ -35,10 +40,9 @@ function mockDesktopApi(statusPayload: Record<string, unknown>) {
   });
 }
 
-function renderSettingsModal(overrides: Partial<React.ComponentProps<typeof SettingsModal>> = {}) {
+function renderSettingsView(overrides: Partial<React.ComponentProps<typeof SettingsView>> = {}) {
   return render(
-    <SettingsModal
-      open={true}
+    <SettingsView
       initialTab="ceo"
       lang="en"
       theme="dark"
@@ -63,7 +67,7 @@ function renderSettingsModal(overrides: Partial<React.ComponentProps<typeof Sett
   );
 }
 
-describe("SettingsModal version badge", () => {
+describe("SettingsView version badge", () => {
   it("shows v0.1.0 badge in Settings from mocked /api/status", async () => {
     vi.stubGlobal("fetch", mockDesktopApi({ version: "0.1.0", daemon_running: true, workspace: "D:/Mycelium", trusted: true }));
     try {
@@ -72,7 +76,13 @@ describe("SettingsModal version badge", () => {
       fireEvent.click(settingsBtn);
 
       await waitFor(() => {
-        expect(screen.getByText(/ตั้งค่า APW|APW Settings/)).toBeInTheDocument();
+        expect(screen.getByTestId("settings-view")).toBeInTheDocument();
+        expect(screen.getByRole("heading", { level: 1, name: /^(ตั้งค่า|Settings)$/ })).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTestId("settings-nav-machine"));
+
+      await waitFor(() => {
         const badge = screen.getByTestId("settings-version-badge");
         expect(badge).toHaveTextContent("v0.1.0");
         expect(badge).toHaveClass("select-text");
@@ -93,15 +103,20 @@ describe("SettingsModal version badge", () => {
       fireEvent.click(settingsBtn);
 
       await waitFor(() => {
-        expect(screen.getByText("ตั้งค่า APW")).toBeInTheDocument();
+        expect(screen.getByRole("heading", { level: 1, name: "ตั้งค่า" })).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTestId("settings-nav-machine"));
+      await waitFor(() => {
         expect(screen.getByTestId("settings-version-badge")).toHaveTextContent("รุ่นพัฒนา");
       });
 
-      fireEvent.click(screen.getByRole("button", { name: /ธีมและภาษา/i }));
+      fireEvent.click(screen.getByTestId("settings-nav-appearance"));
       fireEvent.click(screen.getByRole("button", { name: "English" }));
+      fireEvent.click(screen.getByTestId("settings-nav-machine"));
 
       await waitFor(() => {
-        expect(screen.getByText("APW Settings")).toBeInTheDocument();
+        expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
         const badge = screen.getByTestId("settings-version-badge");
         expect(badge).toHaveTextContent("dev build");
         expect(badge).toHaveAttribute("title", "APW version dev build");
@@ -121,7 +136,11 @@ describe("SettingsModal version badge", () => {
       fireEvent.click(settingsBtn);
 
       await waitFor(() => {
-        expect(screen.getByText(/ตั้งค่า APW|APW Settings/)).toBeInTheDocument();
+        expect(screen.getByTestId("settings-view")).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId("settings-nav-machine"));
+      await waitFor(() => {
+        expect(screen.getByTestId("settings-daemon-status")).toBeInTheDocument();
       });
       expect(screen.queryByTestId("settings-version-badge")).not.toBeInTheDocument();
     } finally {
@@ -131,9 +150,8 @@ describe("SettingsModal version badge", () => {
   });
 
   it("formats prefixed, unprefixed, dev, and empty version props cleanly", () => {
-    const baseProps: React.ComponentProps<typeof SettingsModal> = {
-      open: true,
-      initialTab: "ceo",
+    const baseProps: React.ComponentProps<typeof SettingsView> = {
+      initialTab: "machine",
       lang: "en",
       theme: "dark",
       status: null,
@@ -154,33 +172,33 @@ describe("SettingsModal version badge", () => {
       onInitInstructions: vi.fn().mockResolvedValue(undefined),
     };
 
-    const { rerender } = renderSettingsModal({ ...baseProps, version: "0.1.0-beta.4" });
+    const { rerender } = renderSettingsView({ ...baseProps, version: "0.1.0-beta.4" });
     expect(screen.getByTestId("settings-version-badge")).toHaveTextContent("v0.1.0-beta.4");
 
-    rerender(<SettingsModal {...baseProps} version="v0.1.0-beta.4" />);
+    rerender(<SettingsView {...baseProps} version="v0.1.0-beta.4" />);
     expect(screen.getByTestId("settings-version-badge")).toHaveTextContent("v0.1.0-beta.4");
 
-    rerender(<SettingsModal {...baseProps} version="dev" lang="en" />);
+    rerender(<SettingsView {...baseProps} version="dev" lang="en" />);
     expect(screen.getByTestId("settings-version-badge")).toHaveTextContent("dev build");
 
-    rerender(<SettingsModal {...baseProps} version="dev" lang="th" />);
+    rerender(<SettingsView {...baseProps} version="dev" lang="th" />);
     expect(screen.getByTestId("settings-version-badge")).toHaveTextContent("รุ่นพัฒนา");
 
-    rerender(<SettingsModal {...baseProps} version="" />);
+    rerender(<SettingsView {...baseProps} version="" />);
     expect(screen.queryByTestId("settings-version-badge")).not.toBeInTheDocument();
 
-    rerender(<SettingsModal {...baseProps} version={undefined} />);
+    rerender(<SettingsView {...baseProps} version={undefined} />);
     expect(screen.queryByTestId("settings-version-badge")).not.toBeInTheDocument();
     cleanup();
   });
 });
 
-describe("SettingsModal CEO tab", () => {
+describe("SettingsView CEO tab", () => {
   it("shows built-in CEO card first and displays all agents without any toggle", () => {
     const onSetLeadAgent = vi.fn().mockResolvedValue(undefined);
     const onUseBuiltinCEO = vi.fn().mockResolvedValue(undefined);
     try {
-      renderSettingsModal({
+      renderSettingsView({
         lang: "en",
         agents: [
           { id: "ceo", name: "CEO Orchestrator", is_lead: true, tier: "ceo", provider: "openai-gpt" },
@@ -246,7 +264,7 @@ describe("SettingsModal CEO tab", () => {
     };
 
     try {
-      const { rerender } = renderSettingsModal({ lang: "th", ...baseProps });
+      const { rerender } = renderSettingsView({ lang: "th", ...baseProps });
 
       expect(screen.queryByTestId("ceo-show-all-agents")).not.toBeInTheDocument();
       const builtinCard = screen.getByTestId("ceo-builtin-card");
@@ -258,8 +276,7 @@ describe("SettingsModal CEO tab", () => {
       expect(screen.getByLabelText("โมเดลหลักของ CEO")).toBeEnabled();
 
       rerender(
-        <SettingsModal
-          open={true}
+        <SettingsView
           initialTab="ceo"
           lang="en"
           theme="dark"
@@ -360,6 +377,8 @@ describe("SettingsModal CEO tab", () => {
       const settingsBtn = await screen.findByRole("button", { name: /^(ตั้งค่า|Settings)$/i });
       fireEvent.click(settingsBtn);
 
+      fireEvent.click(await screen.findByTestId("settings-nav-team"));
+
       const builtinCard = await screen.findByTestId("ceo-builtin-card");
       await waitFor(() => {
         expect(screen.getByTestId("ceo-agent-card-sec")).toBeInTheDocument();
@@ -396,7 +415,7 @@ describe("SettingsModal CEO tab", () => {
     };
 
     try {
-      const { rerender } = renderSettingsModal({ lang: "en", ...baseOverrides });
+      const { rerender } = renderSettingsView({ lang: "en", ...baseOverrides });
       const warning = screen.getByTestId("ceo-provider-mismatch");
       expect(warning).toHaveTextContent(
         'This agent\'s model "agy:gemini-2.5" is not a configured provider, so the CEO actually runs on "chatgpt-sub:gpt-6-luna".'
@@ -414,8 +433,7 @@ describe("SettingsModal CEO tab", () => {
       });
 
       rerender(
-        <SettingsModal
-          open={true}
+        <SettingsView
           initialTab="ceo"
           lang="th"
           theme="dark"
@@ -454,8 +472,7 @@ describe("SettingsModal CEO tab", () => {
       };
       const configuredAgents = [{ id: "ceo", name: "CEO Orchestrator", is_lead: true, provider: "agy:gemini-2.5" }];
       rerender(
-        <SettingsModal
-          open={true}
+        <SettingsView
           initialTab="ceo"
           lang="en"
           theme="dark"
@@ -493,8 +510,7 @@ describe("SettingsModal CEO tab", () => {
       });
 
       rerender(
-        <SettingsModal
-          open={true}
+        <SettingsView
           initialTab="ceo"
           lang="th"
           theme="dark"
@@ -522,8 +538,7 @@ describe("SettingsModal CEO tab", () => {
       // Empty provider on lead agent -> no mismatch warning, no agent hint, select enabled, Save includes lead_provider
       onSaveModels.mockClear();
       rerender(
-        <SettingsModal
-          open={true}
+        <SettingsView
           initialTab="ceo"
           lang="en"
           theme="dark"
@@ -573,7 +588,7 @@ describe("SettingsModal CEO tab", () => {
     const onClose = vi.fn();
     const onManageAgents = vi.fn();
     try {
-      const { rerender } = renderSettingsModal({ lang: "en", onClose, onManageAgents });
+      const { rerender } = renderSettingsView({ lang: "en", onClose, onManageAgents });
       const link = screen.getByTestId("settings-manage-agents-link");
       expect(link).toHaveTextContent("Manage agents…");
       fireEvent.click(link);
@@ -581,8 +596,7 @@ describe("SettingsModal CEO tab", () => {
       expect(onManageAgents).toHaveBeenCalledTimes(1);
 
       rerender(
-        <SettingsModal
-          open={true}
+        <SettingsView
           initialTab="ceo"
           lang="th"
           theme="dark"
@@ -615,11 +629,12 @@ describe("SettingsModal CEO tab", () => {
       const settingsBtn = await screen.findByRole("button", { name: /^(ตั้งค่า|Settings)$/i });
       fireEvent.click(settingsBtn);
 
+      fireEvent.click(await screen.findByTestId("settings-nav-team"));
       const link = await screen.findByTestId("settings-manage-agents-link");
       fireEvent.click(link);
 
       await waitFor(() => {
-        expect(screen.queryByText(/ตั้งค่า APW|APW Settings/)).not.toBeInTheDocument();
+        expect(screen.queryByTestId("settings-view")).not.toBeInTheDocument();
         expect(screen.getByTestId("agent-manager")).toBeInTheDocument();
       });
     } finally {

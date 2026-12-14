@@ -21,6 +21,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Trash2,
   UserPlus,
   Users,
   X,
@@ -137,6 +138,7 @@ export function AgentWorkspaceView({
   mcpFocusSeq = 0,
   onNewMcpThread,
   onSelectMcpThread,
+  onDeleteMcpThread,
   streamFilter: streamFilterProp,
   onChangeStreamFilter,
   highlightedTaskId = '',
@@ -182,6 +184,7 @@ export function AgentWorkspaceView({
   mcpFocusSeq?: number;
   onNewMcpThread?: (agentId: string) => Promise<MCPThread | null | void> | void;
   onSelectMcpThread?: (thread: MCPThread) => void;
+  onDeleteMcpThread?: (id: string) => void;
   streamFilter?: 'all' | 'chat' | 'mcp';
   onChangeStreamFilter?: (f: 'all' | 'chat' | 'mcp') => void;
   highlightedTaskId?: string;
@@ -1497,6 +1500,25 @@ export function AgentWorkspaceView({
                   <ShieldAlert className="size-4 shrink-0" />
                   <span>{tr('Not trusted · Trust Repo', 'ยังไม่เชื่อถือ · เชื่อถือ Repo')}</span>
                 </button>
+              )}
+
+              {isMcpView && displayMcpThread && (
+                <>
+                  <div className="my-1 border-t border-zinc-200/70 dark:border-zinc-800/70" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="mcp-thread-delete-menu-item"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onDeleteMcpThread?.(displayMcpThread.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[0.875rem] font-medium text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                  >
+                    <Trash2 className="size-4 shrink-0" />
+                    <span>{tr('Delete this chat', 'ลบแชทนี้')}</span>
+                  </button>
+                </>
               )}
             </div>
           )}

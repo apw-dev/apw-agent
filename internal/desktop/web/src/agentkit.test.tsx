@@ -2789,8 +2789,16 @@ describe("APW Desktop", () => {
         expect(screen.getByTestId("traffic-kpi-grid")).toBeInTheDocument();
       });
 
-      // Return to workspace via New chat button
-      fireEvent.click(within(sidebar).getByTestId("new-conversation-btn"));
+      // Return to workspace via NavRail chats button first (WorkspaceSidebar is hidden on full-screen views)
+      fireEvent.click(within(navRail).getByTestId("nav-rail-chats-btn"));
+      await waitFor(() => {
+        expect(screen.getByTestId("composer-input")).toBeInTheDocument();
+        expect(screen.getByTestId("workspace-sidebar")).toBeInTheDocument();
+      });
+
+      // Trigger New chat button from the live sidebar
+      const returnedSidebar = screen.getByTestId("workspace-sidebar");
+      fireEvent.click(within(returnedSidebar).getByTestId("new-conversation-btn"));
       await waitFor(() => {
         expect(screen.getByTestId("composer-input")).toBeInTheDocument();
       });
@@ -2802,8 +2810,9 @@ describe("APW Desktop", () => {
       });
 
       // Return to workspace by clicking a history row (both conv-new and conv-1 remain in sidebar)
-      expect(sidebar.querySelector('[data-testid="session-item"][data-session-id="conv-new"]')).toBeInTheDocument();
-      const existingSessionRow = sidebar.querySelector('[data-testid="session-item"][data-session-id="conv-1"]') as HTMLElement;
+      const activeSidebar = screen.getByTestId("workspace-sidebar");
+      expect(activeSidebar.querySelector('[data-testid="session-item"][data-session-id="conv-new"]')).toBeInTheDocument();
+      const existingSessionRow = activeSidebar.querySelector('[data-testid="session-item"][data-session-id="conv-1"]') as HTMLElement;
       expect(existingSessionRow).toBeInTheDocument();
       fireEvent.click(existingSessionRow);
       await waitFor(() => {

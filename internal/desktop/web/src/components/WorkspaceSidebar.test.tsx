@@ -562,4 +562,50 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
       'Inspect APW team roster'
     );
   });
+
+  it('renders hover trash button on MCP rows and calls onDeleteMcpThread without selecting row', () => {
+    const onSelectMcpThread = vi.fn();
+    const onDeleteMcpThread = vi.fn();
+    const mcpThreads: MCPThread[] = [
+      {
+        id: 'mcpt_del_1',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        title: 'Inspect sidebar',
+        started_at: '2026-12-14T01:00:00Z',
+        last_at: '2026-12-14T02:00:00Z',
+        call_count: 1,
+      },
+    ];
+
+    render(
+      <WorkspaceSidebar
+        lang="th"
+        status={STATUS}
+        projects={[]}
+        leadAgent={LEAD_AGENT}
+        agents={[LEAD_AGENT, BUILDER_AGENT]}
+        sessions={[]}
+        mcpThreads={mcpThreads}
+        mcpCalls={[]}
+        historySelection={null}
+        activeSessionId=""
+        onSelectSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onNewChat={vi.fn()}
+        onSwitchWorkspace={vi.fn(async () => {})}
+        onSelectMcpThread={onSelectMcpThread}
+        onDeleteMcpThread={onDeleteMcpThread}
+      />
+    );
+
+    const mcpRow = screen.getByTestId('mcp-thread-item');
+    const deleteBtn = within(mcpRow).getByTestId('delete-mcp-thread-btn');
+    expect(deleteBtn).toHaveClass('hidden', 'group-hover:grid', 'focus:grid');
+
+    fireEvent.click(deleteBtn);
+    expect(onDeleteMcpThread).toHaveBeenCalledTimes(1);
+    expect(onDeleteMcpThread).toHaveBeenCalledWith('mcpt_del_1');
+    expect(onSelectMcpThread).not.toHaveBeenCalled();
+  });
 });

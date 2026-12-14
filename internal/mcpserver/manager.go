@@ -2442,6 +2442,66 @@ func (m *Manager) GetThread(id string) (MCPThread, []CallLog, bool) {
 	return *found, calls, true
 }
 
+var (
+	// ErrThreadNotFound indicates the requested MCP thread ID does not exist.
+	ErrThreadNotFound = errors.New("mcp thread not found")
+	// ErrThreadRunning indicates an MCP thread cannot be deleted while one of its calls is still running.
+	ErrThreadRunning = errors.New("cannot delete MCP thread while a tool call is still running")
+)
+
+// DeleteThread removes an MCP thread, all of its calls, and any current-thread pointers to it.
+// It refuses to delete a thread that still has a call with status "running".
+func (m *Manager) DeleteThread(id string) error {
+	want := strings.TrimSpace(id)
+	if want == "" {
+		return ErrThreadNotFound
+	}
+
+	m.mu.Lock()
+	threadIdx := -1
+	for i := range m.threads {
+		if m.threads[i].ID == want {
+			threadIdx = i
+			break
+		}
+	}
+	if threadIdx < 0 {
+		m.mu.Unlock()
+		return ErrThreadNotFound
+	}
+
+	for i := range m.calls {
+		if m.calls[i].ThreadID == want && strings.EqualFold(strings.TrimSpace(m.calls[i].Status), "running") {
+			m.mu.Unlock()
+			return ErrThreadRunning
+		}
+	}
+
+	nextThreads := make([]MCPThread, 0, len(m.threads)-1)
+	nextThreads = append(nextThreads, m.threads[:threadIdx]...)
+	nextThreads = append(nextThreads, m.threads[threadIdx+1:]...)
+	m.threads = nextThreads
+
+	nextCalls := make([]CallLog, 0, len(m.calls))
+	for _, c := range m.calls {
+		if c.ThreadID != want {
+			nextCalls = append(nextCalls, c)
+		}
+	}
+	m.calls = nextCalls
+
+	for agentKey, tid := range m.currentThread {
+		if tid == want {
+			delete(m.currentThread, agentKey)
+		}
+	}
+	m.mu.Unlock()
+
+	m.saveHistory()
+	m.notifySubscribers()
+	return nil
+}
+
 func (m *Manager) historyPath() string {
 	if strings.TrimSpace(m.configPath) == "" {
 		return ""

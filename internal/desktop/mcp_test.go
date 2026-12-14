@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apiwat/apw-agent/internal/mcpserver"
 )
@@ -20,7 +22,8 @@ func TestDesktopMCPStartStopAndCopyURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(ws, "apw.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"workspace":"."}`), 0o644); err != nil {
+	cfgJSON := `{"workspace": ` + strconv.Quote(ws) + `, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("APW_GLOBAL_AGENTS_PATH", filepath.Join(tmp, "agents.json"))
@@ -75,7 +78,8 @@ func TestDesktopMCPNewThreadAndGetThreadEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(ws, "apw.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"workspace":"."}`), 0o644); err != nil {
+	cfgJSON := `{"workspace": ` + strconv.Quote(ws) + `, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	agentsPath := filepath.Join(tmp, "agents.json")
@@ -186,6 +190,177 @@ func TestDesktopMCPNewThreadAndGetThreadEndpoint(t *testing.T) {
 	}
 	if len(detail.Calls) != 2 || detail.Calls[0].Tool != "list_files" || detail.Calls[1].Tool != "read_file" {
 		t.Fatalf("expected 2 chronological calls [list_files, read_file], got %+v", detail.Calls)
+	}
+}
+
+func TestDesktopMCPDeleteThreadEndpoint(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "README.md"), []byte("# Test Repo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(ws, "apw.json")
+	cfgJSON := `{"workspace": ` + strconv.Quote(ws) + `, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agentsPath := filepath.Join(tmp, "agents.json")
+	t.Setenv("APW_GLOBAL_AGENTS_PATH", agentsPath)
+	if err := os.WriteFile(agentsPath, []byte(`{"agents":[{"id":"builder","name":"Core Builder","role":"Go Engineer"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(cfgPath, "test")
+	mgr := mcpserver.NewManager(filepath.Join(tmp, "mcp.json"))
+	srv.MCP = mgr
+	defer mgr.Stop()
+
+	h := srv.Handler()
+	doAuthed := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rdr = bytes.NewReader(raw)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Authorization", "Bearer "+srv.Token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Unauthenticated request is rejected with 401
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/mcp/threads/mcpt_missing/delete", nil)
+	unauthReq.Host = "127.0.0.1:8080"
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", unauthRec.Code)
+	}
+
+	// Unknown thread returns 404
+	missingRec := doAuthed(http.MethodPost, "/api/mcp/threads/mcpt_missing/delete", map[string]any{})
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown thread, got %d: %s", missingRec.Code, missingRec.Body.String())
+	}
+
+	// Seed a builder thread and enable APW approval gate so a write_file call stays running while awaiting approval
+	enableGate := true
+	if err := mgr.UpdateSettings(mcpserver.SettingsPatch{RequireAPWApproval: &enableGate}); err != nil {
+		t.Fatal(err)
+	}
+	srv.SyncMCPTarget()
+
+	mcpTok := mgr.Status().Token
+	mcpHandler := mgr.Handler()
+
+	type mcpCallResult struct {
+		code int
+		body string
+	}
+	doneCh := make(chan mcpCallResult, 1)
+	go func() {
+		raw, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "write_file",
+				"arguments": map[string]any{"path": "notes.txt", "content": "hello"},
+			},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/mcp/builder", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+mcpTok)
+		rec := httptest.NewRecorder()
+		mcpHandler.ServeHTTP(rec, req)
+		doneCh <- mcpCallResult{code: rec.Code, body: rec.Body.String()}
+	}()
+
+	// Wait for the approval gatekeeper to receive the pending request (call is now "running")
+	var approvalID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case early := <-doneCh:
+			t.Fatalf("MCP write_file returned before reaching approval gatekeeper (code=%d): %s", early.code, early.body)
+		default:
+		}
+		pending := srv.gatekeeper().ListPending()
+		if len(pending) > 0 {
+			approvalID = pending[0].ID
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if approvalID == "" {
+		t.Fatal("timed out waiting for pending approval while MCP call is running")
+	}
+
+	runningThreadID := mgr.Status().CurrentThreads["builder"]
+	if runningThreadID == "" {
+		t.Fatal("expected running builder thread id")
+	}
+
+	// Deleting a running thread returns 409 Conflict
+	conflictRec := doAuthed(http.MethodPost, "/api/mcp/threads/"+runningThreadID+"/delete", map[string]any{})
+	if conflictRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for running thread, got %d: %s", conflictRec.Code, conflictRec.Body.String())
+	}
+
+	// Deny approval so the running call settles cleanly
+	if _, err := srv.gatekeeper().Resolve(approvalID, DecisionDeny); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-doneCh:
+		if res.code != http.StatusOK {
+			t.Fatalf("expected 200 JSON-RPC response after approval resolve, got %d: %s", res.code, res.body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for MCP tool call goroutine to complete")
+	}
+
+	// Deleting the settled thread succeeds with 200 and removes it from GET /api/mcp/thread and GET /api/mcp
+	delRec := doAuthed(http.MethodPost, "/api/mcp/threads/"+runningThreadID+"/delete", map[string]any{})
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting settled thread, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+	var delResp struct {
+		ID      string `json:"id"`
+		Deleted bool   `json:"deleted"`
+	}
+	if err := json.Unmarshal(delRec.Body.Bytes(), &delResp); err != nil {
+		t.Fatal(err)
+	}
+	if delResp.ID != runningThreadID || !delResp.Deleted {
+		t.Fatalf("unexpected delete response: %+v", delResp)
+	}
+
+	afterGet := doAuthed(http.MethodGet, "/api/mcp/thread?id="+runningThreadID, nil)
+	if afterGet.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after deleting thread, got %d", afterGet.Code)
+	}
+
+	statusRec := doAuthed(http.MethodGet, "/api/mcp", nil)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/mcp, got %d", statusRec.Code)
+	}
+	var snap mcpserver.StatusSnapshot
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Threads) != 0 || len(snap.RecentCalls) != 0 || snap.CurrentThreads["builder"] != "" {
+		t.Fatalf("expected threads, calls, and current pointer cleared after delete, got %+v", snap)
 	}
 }
 

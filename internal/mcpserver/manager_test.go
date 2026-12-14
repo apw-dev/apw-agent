@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1858,6 +1859,121 @@ func TestMCPFinishTurnDescriptionMentionsStructuredSections(t *testing.T) {
 		if !strings.Contains(summaryDesc, needle) {
 			t.Fatalf("expected finish_turn summary description to mention %q, got %q", needle, summaryDesc)
 		}
+	}
+}
+
+func TestMCPDeleteThreadRemovesPersistsAndGuardsRunningAndUnknown(t *testing.T) {
+	mgr, _, _, tok := setupTestManager(t, false)
+	h := mgr.Handler()
+
+	// 1. Unknown and blank thread IDs return ErrThreadNotFound
+	for _, missingID := range []string{"", "   ", "mcpt_unknown"} {
+		if err := mgr.DeleteThread(missingID); !errors.Is(err, ErrThreadNotFound) {
+			t.Fatalf("expected ErrThreadNotFound for %q, got %v", missingID, err)
+		}
+	}
+
+	// Seed an unrelated thread for ceo that must remain intact
+	postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 700, "method": "tools/call",
+		"params": map[string]any{"name": "list_team_agents", "arguments": map[string]any{}},
+	})
+	ceoThreadID := mgr.Status().CurrentThreads["ceo"]
+	if ceoThreadID == "" {
+		t.Fatal("expected ceo current thread")
+	}
+
+	// Seed builder thread with one completed call and one running call
+	postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 701, "method": "tools/call",
+		"params": map[string]any{"name": "list_files", "arguments": map[string]any{}},
+	})
+	builderThreadID := mgr.Status().CurrentThreads["builder"]
+	if builderThreadID == "" || builderThreadID == ceoThreadID {
+		t.Fatalf("expected distinct builder thread, got %q", builderThreadID)
+	}
+
+	runningCallID := mgr.beginCall(config.AgentProfile{ID: "builder", Name: "Core Builder"}, "run_command", []byte(`{"command":"go test ./..."}`))
+
+	// 2. Running thread is refused with ErrThreadRunning and leaves state unchanged
+	if err := mgr.DeleteThread(builderThreadID); !errors.Is(err, ErrThreadRunning) {
+		t.Fatalf("expected ErrThreadRunning while call running, got %v", err)
+	}
+	if _, callsWhileRunning, ok := mgr.GetThread(builderThreadID); !ok || len(callsWhileRunning) != 2 {
+		t.Fatalf("expected builder thread and 2 calls preserved after refused delete, ok=%v len=%d", ok, len(callsWhileRunning))
+	}
+
+	// Finish the running call so the thread can be deleted
+	mgr.finishCall(runningCallID, CallLog{
+		AgentID:    "builder",
+		AgentName:  "Core Builder",
+		Tool:       "run_command",
+		Success:    true,
+		DurationMs: 15,
+		Output:     "ok",
+	})
+
+	ch, unsub := mgr.Subscribe()
+	defer unsub()
+
+	// 3. Delete succeeds, removes thread + calls + currentThread pointer, notifies subscribers, and persists
+	if err := mgr.DeleteThread(builderThreadID); err != nil {
+		t.Fatalf("DeleteThread(%q) failed: %v", builderThreadID, err)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("expected DeleteThread to notify subscribers")
+	}
+
+	if _, _, ok := mgr.GetThread(builderThreadID); ok {
+		t.Fatalf("expected deleted thread %q to be absent from GetThread", builderThreadID)
+	}
+	snap := mgr.Status()
+	if snap.CurrentThreads["builder"] != "" {
+		t.Fatalf("expected current_threads[builder] cleared, got %q", snap.CurrentThreads["builder"])
+	}
+	for _, th := range snap.Threads {
+		if th.ID == builderThreadID {
+			t.Fatalf("deleted thread %q still present in Status().Threads", builderThreadID)
+		}
+	}
+	for _, c := range snap.RecentCalls {
+		if c.ThreadID == builderThreadID {
+			t.Fatalf("call %q for deleted thread %q still present in Status().RecentCalls", c.ID, builderThreadID)
+		}
+	}
+	// Unrelated ceo thread and calls remain intact
+	if snap.CurrentThreads["ceo"] != ceoThreadID {
+		t.Fatalf("expected ceo current thread %q intact, got %q", ceoThreadID, snap.CurrentThreads["ceo"])
+	}
+
+	// 4. Persisted history stays deleted across Manager reload
+	reloaded := NewManager(mgr.configPath)
+	reloadedSnap := reloaded.Status()
+	if _, _, ok := reloaded.GetThread(builderThreadID); ok {
+		t.Fatalf("expected deleted thread %q to stay absent after reload", builderThreadID)
+	}
+	if reloadedSnap.CurrentThreads["builder"] != "" {
+		t.Fatalf("expected current_threads[builder] cleared after reload, got %q", reloadedSnap.CurrentThreads["builder"])
+	}
+	for _, c := range reloadedSnap.RecentCalls {
+		if c.ThreadID == builderThreadID {
+			t.Fatalf("deleted thread call %q returned after reload", c.ID)
+		}
+	}
+	if _, ceoCalls, ok := reloaded.GetThread(ceoThreadID); !ok || len(ceoCalls) != 1 {
+		t.Fatalf("expected ceo thread preserved after reload, ok=%v calls=%d", ok, len(ceoCalls))
+	}
+
+	// 5. Next call from builder starts a fresh thread ID
+	postMCP(t, h, "/mcp/builder", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 702, "method": "tools/call",
+		"params": map[string]any{"name": "list_files", "arguments": map[string]any{}},
+	})
+	nextBuilderThreadID := mgr.Status().CurrentThreads["builder"]
+	if nextBuilderThreadID == "" || nextBuilderThreadID == builderThreadID {
+		t.Fatalf("expected new builder thread ID after delete, got %q (old=%q)", nextBuilderThreadID, builderThreadID)
 	}
 }
 

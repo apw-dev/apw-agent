@@ -722,6 +722,11 @@ export interface MCPNewThreadResponse {
   thread: MCPThread;
 }
 
+export interface MCPDeleteThreadResponse {
+  id: string;
+  deleted: boolean;
+}
+
 export interface MCPAgentTrafficStat {
   agent_id: string;
   agent_name: string;
@@ -863,6 +868,10 @@ export async function newMcpThread(agentId: string): Promise<ApiResult<MCPNewThr
   return postAPI<MCPNewThreadResponse>("/api/mcp", { action: "new_thread", agent_id: agentId });
 }
 
+export async function deleteMcpThread(id: string): Promise<ApiResult<MCPDeleteThreadResponse>> {
+  return postAPI<MCPDeleteThreadResponse>(`/api/mcp/threads/${encodeURIComponent(id)}/delete`, {});
+}
+
 export async function clearLeadAgent(): Promise<ApiResult<AgentsPayload>> {
   return postAPI<AgentsPayload>("/api/agents", { action: "clear_lead" });
 }
@@ -930,6 +939,36 @@ export function friendlyTaskStatus(status: string | undefined, lang: "en" | "th"
   if (st === "succeeded" || st === "applied" || st === "done" || st === "completed") return tr("Succeeded", "สำเร็จ");
   if (st === "provider_unavailable") return tr("Unavailable", "เชื่อมต่อไม่ได้");
   return status || "";
+}
+
+export type ProviderTestErrorCode =
+  | "unauthorized"
+  | "not_found"
+  | "timeout"
+  | "network"
+  | "bad_response";
+
+export interface ProviderTestRequest {
+  type?: "api" | "openai" | "local";
+  endpoint?: string;
+  api_key?: string;
+  provider_key?: string;
+  model?: string;
+}
+
+export interface ProviderTestResponse {
+  ok: boolean;
+  latency_ms: number;
+  models: string[];
+  model_found?: boolean;
+  error?: string;
+  error_code?: ProviderTestErrorCode | string;
+}
+
+export async function testProvider(
+  payload: ProviderTestRequest
+): Promise<ApiResult<ProviderTestResponse>> {
+  return postAPI<ProviderTestResponse>("/api/providers/test", payload);
 }
 
 export function isDiscardableStatus(status?: string): boolean {

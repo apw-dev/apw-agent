@@ -1,6 +1,6 @@
 export type ThemeMode = 'light' | 'dark';
 export type LangMode = 'en' | 'th';
-export type WorkspaceSection = 'workspace' | 'visual' | 'graph' | 'new-agent' | 'agents' | 'mcp' | 'traffic' | 'autonomy' | 'terminal';
+export type WorkspaceSection = 'workspace' | 'visual' | 'graph' | 'new-agent' | 'agents' | 'mcp' | 'traffic' | 'autonomy' | 'terminal' | 'settings';
 export type RunMode = 'execute' | 'preview' | 'review' | 'unverified';
 export type HistorySelection =
   | { kind: 'session'; id: string }

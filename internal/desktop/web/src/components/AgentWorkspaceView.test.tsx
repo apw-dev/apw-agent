@@ -762,4 +762,58 @@ describe('AgentWorkspaceView chat clarity', () => {
     expect(rosterMarker).toHaveTextContent('MCP · ดูรายชื่อทีม APW');
     expect(rosterMarker).not.toHaveTextContent('list_team_agents');
   });
+
+  it('shows "ลบแชทนี้" inside header more menu in MCP thread view and omits it in chat session view', () => {
+    const onDeleteMcpThread = vi.fn();
+    const mcpThread: MCPThread = {
+      id: 'mcpt_menu_1',
+      agent_id: 'ceo',
+      agent_name: 'CEO Orchestrator',
+      title: 'Inspect workspace',
+      started_at: '2026-12-14T05:00:00Z',
+      last_at: '2026-12-14T05:01:00Z',
+      call_count: 1,
+      participants: ['ceo'],
+    };
+
+    const baseProps = makeBaseProps();
+    const { rerender } = render(
+      <AgentWorkspaceView
+        {...baseProps}
+        lang="th"
+        agents={[LEAD_AGENT, BUILDER_AGENT]}
+        activeSession={null}
+        activeAgent={LEAD_AGENT}
+        turns={[]}
+        historySelection={{ kind: 'mcp', id: 'mcpt_menu_1' }}
+        selectedMcpThreadId="mcpt_menu_1"
+        mcpCalls={[]}
+        mcpThreads={[mcpThread]}
+        mcpCurrentThreads={{ ceo: 'mcpt_menu_1' }}
+        onDeleteMcpThread={onDeleteMcpThread}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('workspace-more-menu'));
+    const deleteMenuItem = screen.getByTestId('mcp-thread-delete-menu-item');
+    expect(deleteMenuItem).toHaveTextContent('ลบแชทนี้');
+
+    fireEvent.click(deleteMenuItem);
+    expect(onDeleteMcpThread).toHaveBeenCalledTimes(1);
+    expect(onDeleteMcpThread).toHaveBeenCalledWith('mcpt_menu_1');
+
+    // In regular chat session view, mcp-thread-delete-menu-item must not appear
+    rerender(
+      <AgentWorkspaceView
+        {...baseProps}
+        lang="th"
+        agents={[LEAD_AGENT, BUILDER_AGENT]}
+        historySelection={{ kind: 'session', id: 'sess-1' }}
+        mcpThreads={[mcpThread]}
+        onDeleteMcpThread={onDeleteMcpThread}
+      />
+    );
+    fireEvent.click(screen.getByTestId('workspace-more-menu'));
+    expect(screen.queryByTestId('mcp-thread-delete-menu-item')).not.toBeInTheDocument();
+  });
 });

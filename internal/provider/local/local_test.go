@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -286,6 +287,148 @@ func TestOpenAISSETokenStreaming(t *testing.T) {
 	if resp.Usage == nil || resp.Usage.CacheReadInputTokens != 64 {
 		t.Fatalf("expected cached_tokens=64, got %+v", resp.Usage)
 	}
+}
+
+func TestListModels_OpenAIAndOllama(t *testing.T) {
+	t.Run("openai_compat_success", func(t *testing.T) {
+		var sawPath, sawAuth string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sawPath = r.URL.Path
+			sawAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"meta/llama-3.3-70b-instruct"},{"id":"qwen/qwen2.5-72b-instruct"}]}`))
+		}))
+		defer srv.Close()
+
+		models, err := ListModelsWithKey(context.Background(), config.ProviderConfig{
+			Type:     config.ProviderOpenAI,
+			Endpoint: srv.URL + "/v1beta/openai",
+		}, "nvapi-key-123")
+		if err != nil {
+			t.Fatalf("ListModelsWithKey failed: %v", err)
+		}
+		if sawPath != "/v1beta/openai/models" {
+			t.Fatalf("path = %q, want /v1beta/openai/models", sawPath)
+		}
+		if sawAuth != "Bearer nvapi-key-123" {
+			t.Fatalf("Authorization = %q", sawAuth)
+		}
+		if len(models) != 2 || models[0] != "meta/llama-3.3-70b-instruct" {
+			t.Fatalf("models = %v", models)
+		}
+	})
+
+	t.Run("ollama_tags_no_auth", func(t *testing.T) {
+		var sawPath, sawAuth string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sawPath = r.URL.Path
+			sawAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":[{"name":"qwen2.5-coder:7b"},{"model":"llama3.2:latest"}]}`))
+		}))
+		defer srv.Close()
+
+		models, err := ListModels(context.Background(), config.ProviderConfig{
+			Type:     config.ProviderLocal,
+			Endpoint: srv.URL,
+		})
+		if err != nil {
+			t.Fatalf("Ollama ListModels failed: %v", err)
+		}
+		if sawPath != "/api/tags" {
+			t.Fatalf("path = %q, want /api/tags", sawPath)
+		}
+		if sawAuth != "" {
+			t.Fatalf("expected no Authorization header for local Ollama, got %q", sawAuth)
+		}
+		if len(models) != 2 || models[0] != "qwen2.5-coder:7b" || models[1] != "llama3.2:latest" {
+			t.Fatalf("models = %v", models)
+		}
+	})
+
+	t.Run("401_404_timeout_and_redaction", func(t *testing.T) {
+		secret := "gsk_super_secret_token_value"
+		srv401 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid token ` + secret + `"}}`))
+		}))
+		defer srv401.Close()
+
+		_, err := ListModelsWithKey(context.Background(), config.ProviderConfig{
+			Type:     config.ProviderOpenAI,
+			Endpoint: srv401.URL + "/v1",
+		}, secret)
+		var coded interface{ ProbeCode() string }
+		if !errors.As(err, &coded) || coded.ProbeCode() != "unauthorized" {
+			t.Fatalf("expected unauthorized, got %v", err)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("secret leaked in error: %v", err)
+		}
+
+		srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv404.Close()
+
+		_, err = ListModelsWithKey(context.Background(), config.ProviderConfig{
+			Type:     config.ProviderOpenAI,
+			Endpoint: srv404.URL + "/v1",
+		}, "ok")
+		if !errors.As(err, &coded) || coded.ProbeCode() != "not_found" {
+			t.Fatalf("expected not_found, got %v", err)
+		}
+
+		srvSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(500 * time.Millisecond):
+			}
+		}))
+		defer srvSlow.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, err = ListModelsWithKey(ctx, config.ProviderConfig{
+			Type:     config.ProviderOpenAI,
+			Endpoint: srvSlow.URL + "/v1",
+		}, "ok")
+		if !errors.As(err, &coded) || coded.ProbeCode() != "timeout" {
+			t.Fatalf("expected timeout, got %v", err)
+		}
+	})
+
+	t.Run("missing_api_key_no_network", func(t *testing.T) {
+		var called atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			called.Store(true)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		const missingEnv = "APW_TEST_MISSING_OPENAI"
+		t.Setenv(missingEnv, "")
+
+		for _, cfg := range []config.ProviderConfig{
+			{Type: config.ProviderOpenAI, Endpoint: srv.URL + "/v1", APIKeyEnv: missingEnv},
+			{Type: config.ProviderOpenAI, Endpoint: srv.URL + "/v1"},
+		} {
+			_, err := ListModels(context.Background(), cfg)
+			if err == nil {
+				t.Fatal("expected error when OpenAI API key is missing")
+			}
+			var coded interface{ ProbeCode() string }
+			if !errors.As(err, &coded) || coded.ProbeCode() != "unauthorized" {
+				t.Fatalf("expected unauthorized probe code, got %v", err)
+			}
+			if strings.Contains(err.Error(), missingEnv) {
+				t.Fatalf("env var name leaked in error message: %v", err)
+			}
+		}
+		if called.Load() {
+			t.Fatal("expected no HTTP call to endpoint when OpenAI API key is missing")
+		}
+	})
 }
 
 

@@ -78,6 +78,7 @@ export function WorkspaceSidebar({
   mcpCalls = [],
   activeMcpThreadId = '',
   onSelectMcpThread,
+  onDeleteMcpThread,
 }: {
   lang: LangMode;
   status: StatusPayload | null;
@@ -96,6 +97,7 @@ export function WorkspaceSidebar({
   mcpCalls?: MCPCallLog[];
   activeMcpThreadId?: string;
   onSelectMcpThread?: (thread: MCPThread) => void;
+  onDeleteMcpThread?: (id: string) => void;
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
   const [filter, setFilter] = React.useState('');
@@ -538,11 +540,26 @@ export function WorkspaceSidebar({
                           MCP
                         </span>
                       </div>
-                      {relTime && (
-                        <span className="shrink-0 text-[0.75rem] tabular-nums text-zinc-400 dark:text-zinc-500">
-                          {relTime}
-                        </span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1">
+                        {relTime && (
+                          <span className="text-[0.75rem] tabular-nums text-zinc-400 dark:text-zinc-500">
+                            {relTime}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="delete-mcp-thread-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteMcpThread?.(t.id);
+                          }}
+                          title={tr('Delete chat', 'ลบแชทนี้')}
+                          aria-label={tr('Delete chat', 'ลบแชทนี้')}
+                          className="hidden shrink-0 rounded-md p-1 text-zinc-400 hover:bg-rose-500/15 hover:text-rose-500 group-hover:grid focus:grid"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </div>
                     </div>
                     <div
                       data-testid="mcp-row-preview"

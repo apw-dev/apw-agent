@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { PanelLeft, PanelRight, Search, X } from 'lucide-react';
-import { ResizeHandle } from './framework/primitives';
+import { Button, ResizeHandle } from './framework/primitives';
 import { resolveAgentProfileById } from './lib/agentIdentity';
 import {
   apiFetch,
   clearLeadAgent,
+  deleteMcpThread,
   discardTask,
   getAPI,
   isCancelledStatus,
@@ -47,7 +48,12 @@ import { McpServerView } from './components/McpServerView';
 import { NavRail } from './components/NavRail';
 import { NewAgentView, type SaveAgentPayload } from './components/NewAgentView';
 import { ReviewPanel } from './components/ReviewPanel';
-import { SettingsModal, type SettingsTabId } from './components/SettingsModal';
+import {
+  SettingsView,
+  resolveSettingsSection,
+  type SettingsSectionId,
+  type SettingsTabId,
+} from './components/SettingsView';
 import { TrafficDashboardView } from './components/TrafficDashboardView';
 import { VisualAgentConversationView } from './components/VisualAgentConversationView';
 import { WorkflowGraphView } from './components/WorkflowGraphView';
@@ -566,8 +572,12 @@ export default function App() {
     };
   }, [clearApplyPollTimers]);
 
-  const [settingsOpen, setSettingsOpen] = React.useState(false);
-  const [settingsTab, setSettingsTab] = React.useState<SettingsTabId>('ceo');
+  const [settingsTab, setSettingsTab] = React.useState<SettingsSectionId>('general');
+  const sectionRef = React.useRef<WorkspaceSection>(section);
+  const prevSectionRef = React.useRef<WorkspaceSection>('workspace');
+  const [pendingDeleteMcpThreadId, setPendingDeleteMcpThreadId] = React.useState<string | null>(null);
+  const [deletingMcpThread, setDeletingMcpThread] = React.useState(false);
+  const [deleteMcpThreadError, setDeleteMcpThreadError] = React.useState('');
   const [editingAgent, setEditingAgent] = React.useState<AgentProfile | null>(null);
   const [agentDraft, setAgentDraft] = React.useState<Partial<AgentProfile> | null>(null);
   const [returnSection, setReturnSection] = React.useState<'workspace' | 'agents'>('workspace');
@@ -576,6 +586,51 @@ export default function App() {
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [searchMatches, setSearchMatches] = React.useState<Array<{ file: string; line?: number; text: string }>>([]);
+
+  const pendingDeleteMcpThreadIdRef = React.useRef<string | null>(pendingDeleteMcpThreadId);
+  const deletingMcpThreadRef = React.useRef(deletingMcpThread);
+  const searchOpenRef = React.useRef(searchOpen);
+
+  React.useEffect(() => {
+    sectionRef.current = section;
+    if (section !== 'settings') {
+      prevSectionRef.current = section;
+    }
+  }, [section]);
+
+  React.useEffect(() => {
+    pendingDeleteMcpThreadIdRef.current = pendingDeleteMcpThreadId;
+    deletingMcpThreadRef.current = deletingMcpThread;
+    searchOpenRef.current = searchOpen;
+  }, [pendingDeleteMcpThreadId, deletingMcpThread, searchOpen]);
+
+  const openSettings = React.useCallback((tab?: SettingsTabId) => {
+    if (sectionRef.current !== 'settings') {
+      prevSectionRef.current = sectionRef.current;
+    }
+    if (tab !== undefined) {
+      setSettingsTab(resolveSettingsSection(tab));
+    }
+    sectionRef.current = 'settings';
+    setSection('settings');
+    void getAPI<ProvidersPayload>('/api/providers').then((r) => {
+      if (!unmountedRef.current && r.ok && r.data) setProviders(r.data);
+    });
+  }, []);
+
+  const closeSettings = React.useCallback(() => {
+    const target = prevSectionRef.current === 'settings' ? 'workspace' : prevSectionRef.current;
+    sectionRef.current = target;
+    setSection(target);
+  }, []);
+
+  const requestDeleteMcpThread = React.useCallback((id: string) => {
+    const trimmed = id.trim();
+    if (!trimmed) return;
+    setDeleteMcpThreadError('');
+    setDeletingMcpThread(false);
+    setPendingDeleteMcpThreadId(trimmed);
+  }, []);
 
   React.useEffect(() => {
     const root = document.documentElement;
@@ -987,6 +1042,21 @@ export default function App() {
         e.preventDefault();
         return;
       }
+      if (e.key === 'Escape') {
+        if (pendingDeleteMcpThreadIdRef.current) {
+          if (!deletingMcpThreadRef.current) {
+            e.preventDefault();
+            setPendingDeleteMcpThreadId(null);
+            setDeleteMcpThreadError('');
+          }
+          return;
+        }
+        if (searchOpenRef.current) {
+          e.preventDefault();
+          setSearchOpen(false);
+          return;
+        }
+      }
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.code === 'KeyO') {
         e.preventDefault();
@@ -996,7 +1066,11 @@ export default function App() {
         void loadAll();
       } else if (e.key === ',') {
         e.preventDefault();
-        setSettingsOpen((v) => !v);
+        if (sectionRef.current === 'settings') {
+          closeSettings();
+        } else {
+          openSettings();
+        }
       } else if (e.key.toLowerCase() === 'b') {
         e.preventDefault();
         setSidebarOpen((v) => !v);
@@ -1017,7 +1091,7 @@ export default function App() {
       window.removeEventListener('dragover', preventDrag);
       window.removeEventListener('drop', preventDrag);
     };
-  }, [loadAll, toggleInspector]);
+  }, [closeSettings, loadAll, openSettings, toggleInspector]);
 
   // Compute effective Lead CEO Agent and Ephemeral Auto-Hired Agents from live report/events
   const leadAgent = React.useMemo<AgentProfile>(() => {
@@ -1227,6 +1301,73 @@ export default function App() {
     },
     [leadAgent.id, updateHistorySelection]
   );
+
+  const handleConfirmDeleteMcpThread = async () => {
+    const id = pendingDeleteMcpThreadId;
+    if (!id || deletingMcpThread) return;
+    setDeletingMcpThread(true);
+    setDeleteMcpThreadError('');
+    try {
+      const res = await deleteMcpThread(id);
+      if (unmountedRef.current) return;
+      if (!res.ok) {
+        setDeleteMcpThreadError(
+          res.message ||
+            res.error ||
+            (lang === 'th' ? 'ลบแชทไม่สำเร็จ' : `Failed to delete chat (${res.status})`)
+        );
+        return;
+      }
+      lastMcpJsonRef.current = '';
+      setMcpStatus((prev) => {
+        if (!prev) return prev;
+        const nextThreads = (prev.threads || []).filter((t) => t.id !== id);
+        const nextCalls = (prev.recent_calls || []).filter((c) => c.thread_id !== id);
+        const nextCurrent: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prev.current_threads || {})) {
+          if (v !== id) nextCurrent[k] = v;
+        }
+        return {
+          ...prev,
+          threads: nextThreads,
+          recent_calls: nextCalls,
+          current_threads: nextCurrent,
+        };
+      });
+      setSelectedMcpThreads((prev) => {
+        let changed = false;
+        const next: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (v === id) {
+            changed = true;
+          } else {
+            next[k] = v;
+          }
+        }
+        return changed ? next : prev;
+      });
+      if (historySelectionRef.current?.kind === 'mcp' && historySelectionRef.current.id === id) {
+        updateHistorySelection(null);
+        activeSessionDetailRef.current = null;
+        setActiveSessionDetail(null);
+        lastBoundSessionRef.current = '';
+        applyActiveJobUpdate(() => null);
+        setEvents([]);
+        setStreamFilter('all');
+        setIsTeamMode(true);
+        setActiveAgentId(leadAgent.id);
+      }
+      setPendingDeleteMcpThreadId(null);
+      const refreshed = await getAPI<MCPStatusPayload>('/api/mcp');
+      if (!unmountedRef.current && refreshed.ok && refreshed.data && 'running' in refreshed.data) {
+        applyMcpStatus(refreshed.data);
+      }
+    } finally {
+      if (!unmountedRef.current) {
+        setDeletingMcpThread(false);
+      }
+    }
+  };
 
   const handleSendMessage = async (text: string) => {
     // Steer running job live if active
@@ -1634,16 +1775,11 @@ export default function App() {
           onDiscardJob={handleDiscardJob}
           discardingJobId={discardingJobId}
           onNewChat={(agId) => void handleNewChat(agId)}
-          onOpenSettings={() => {
-            setSettingsTab('ceo');
-            setSettingsOpen(true);
-            void getAPI<ProvidersPayload>('/api/providers').then((r) => {
-              if (r.ok && r.data) setProviders(r.data);
-            });
-          }}
+          onOpenSettings={() => openSettings()}
         />
 
-        {sidebarOpen && (
+        {/* Show chat history sidebar only on chat/workspace-contextual views, hiding it on full-screen Settings, MCP, and Agent Manager pages. */}
+        {sidebarOpen && section !== 'settings' && section !== 'mcp' && section !== 'agents' && (
           <div style={{ width: sidebarWidth }} className="hidden lg:block shrink-0 h-full">
             <WorkspaceSidebar
               lang={lang}
@@ -1711,6 +1847,7 @@ export default function App() {
               mcpCalls={mcpStatus?.recent_calls || []}
               activeMcpThreadId={activeMcpThreadId}
               onSelectMcpThread={handleSelectMcpThread}
+              onDeleteMcpThread={requestDeleteMcpThread}
               onSwitchWorkspace={async (dir) => {
                 await openWorkspaceDir(dir);
                 await loadAll();
@@ -1719,7 +1856,7 @@ export default function App() {
           </div>
         )}
 
-        {sidebarOpen && (
+        {sidebarOpen && section !== 'settings' && section !== 'mcp' && section !== 'agents' && (
           <ResizeHandle
             side="left"
             label="Resize left sidebar"
@@ -1811,6 +1948,7 @@ export default function App() {
               mcpFocusSeq={mcpFocusSeq}
               onNewMcpThread={handleNewMcpThread}
               onSelectMcpThread={handleSelectMcpThread}
+              onDeleteMcpThread={requestDeleteMcpThread}
               streamFilter={streamFilter}
               onChangeStreamFilter={setStreamFilter}
               highlightedTaskId={highlightedTaskId}
@@ -1977,6 +2115,85 @@ export default function App() {
               onOpenURL={(u) => void openExternalURL(u)}
             />
           )}
+
+          {section === 'settings' && (
+            <SettingsView
+              initialTab={settingsTab}
+              lang={lang}
+              theme={theme}
+              version={status?.version}
+              status={status}
+              models={models}
+              providers={providers}
+              mcp={mcpStatus}
+              agents={agents}
+              escDisabled={searchOpen || Boolean(pendingDeleteMcpThreadId)}
+              onClose={closeSettings}
+              onBack={closeSettings}
+              onSelectTab={setSettingsTab}
+              onSetTheme={setTheme}
+              onSetLang={setLang}
+              onSaveModels={async (patch) => {
+                const res = await postAPI<ModelsPayload>('/api/models', patch);
+                if (!res.ok) return { ok: false, message: res.message };
+                if (res.data) setModels(res.data);
+                return { ok: true, message: '' };
+              }}
+              onSetLeadAgent={async (id) => {
+                const res = await postAPI<AgentsPayload>('/api/agents', { action: 'set_lead', id });
+                await syncLeadAgentState(res, id);
+              }}
+              onUseBuiltinCEO={async () => {
+                const res = await clearLeadAgent();
+                await syncLeadAgentState(res, '');
+              }}
+              onBootstrapCEO={async () => {
+                await handleBootstrapCEO();
+                const modelsRes = await getAPI<ModelsPayload>('/api/models');
+                if (modelsRes.ok && modelsRes.data && 'providers' in modelsRes.data) {
+                  setModels(modelsRes.data);
+                }
+              }}
+              onManageAgents={() => setSection('agents')}
+              onOpenMCP={() => setSection('mcp')}
+              onRefreshProviders={async () => {
+                const res = await getAPI<ProvidersPayload>('/api/providers?refresh=1');
+                if (res.ok && res.data) setProviders(res.data);
+                await loadAll();
+              }}
+              onClearAutoProviders={async () => {
+                const res = await postAPI<ProvidersPayload>('/api/providers', { action: 'clear_auto' });
+                if (res.ok && res.data) setProviders(res.data);
+                await loadAll();
+              }}
+              onSaveProvider={async (payload) => {
+                const res = await postAPI<ProvidersPayload>('/api/providers', { action: 'save', ...payload });
+                if (!res.ok) return { ok: false, message: res.message };
+                if (res.data) setProviders(res.data);
+                await loadAll();
+                return { ok: true, message: '' };
+              }}
+              onDeleteProvider={async (key) => {
+                const res = await postAPI<ProvidersPayload>('/api/providers', { action: 'delete', key });
+                if (!res.ok) return { ok: false, message: res.message };
+                if (res.data) setProviders(res.data);
+                await loadAll();
+                return { ok: true, message: '' };
+              }}
+              onTrustWorkspace={async () => {
+                await postAPI('/api/trust', { trusted: true });
+                await loadAll();
+              }}
+              onInitInstructions={async () => {
+                await postAPI('/api/instructions/init', {});
+                await loadAll();
+              }}
+              onOpenInstructions={async (path) => {
+                await handleOpenFile(path);
+                setSection('workspace');
+              }}
+            />
+          )}
         </main>
 
         {inspectorOpen && section === 'workspace' && (
@@ -2078,75 +2295,61 @@ export default function App() {
         </div>
       )}
 
-      {/* Settings Modal */}
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsTab}
-        lang={lang}
-        theme={theme}
-        version={status?.version}
-        status={status}
-        models={models}
-        providers={providers}
-        agents={agents}
-        onClose={() => setSettingsOpen(false)}
-        onSetTheme={setTheme}
-        onSetLang={setLang}
-        onSaveModels={async (patch) => {
-          const res = await postAPI<ModelsPayload>('/api/models', patch);
-          if (!res.ok) return { ok: false, message: res.message };
-          if (res.data) setModels(res.data);
-          return { ok: true, message: '' };
-        }}
-        onSetLeadAgent={async (id) => {
-          const res = await postAPI<AgentsPayload>('/api/agents', { action: 'set_lead', id });
-          await syncLeadAgentState(res, id);
-        }}
-        onUseBuiltinCEO={async () => {
-          const res = await clearLeadAgent();
-          await syncLeadAgentState(res, '');
-        }}
-        onBootstrapCEO={async () => {
-          await handleBootstrapCEO();
-          const modelsRes = await getAPI<ModelsPayload>('/api/models');
-          if (modelsRes.ok && modelsRes.data && 'providers' in modelsRes.data) {
-            setModels(modelsRes.data);
-          }
-        }}
-        onManageAgents={() => setSection('agents')}
-        onRefreshProviders={async () => {
-          const res = await getAPI<ProvidersPayload>('/api/providers?refresh=1');
-          if (res.ok && res.data) setProviders(res.data);
-          await loadAll();
-        }}
-        onClearAutoProviders={async () => {
-          const res = await postAPI<ProvidersPayload>('/api/providers', { action: 'clear_auto' });
-          if (res.ok && res.data) setProviders(res.data);
-          await loadAll();
-        }}
-        onSaveProvider={async (payload) => {
-          const res = await postAPI<ProvidersPayload>('/api/providers', { action: 'save', ...payload });
-          if (!res.ok) return { ok: false, message: res.message };
-          if (res.data) setProviders(res.data);
-          await loadAll();
-          return { ok: true, message: '' };
-        }}
-        onDeleteProvider={async (key) => {
-          const res = await postAPI<ProvidersPayload>('/api/providers', { action: 'delete', key });
-          if (!res.ok) return { ok: false, message: res.message };
-          if (res.data) setProviders(res.data);
-          await loadAll();
-          return { ok: true, message: '' };
-        }}
-        onTrustWorkspace={async () => {
-          await postAPI('/api/trust', { trusted: true });
-          await loadAll();
-        }}
-        onInitInstructions={async () => {
-          await postAPI('/api/instructions/init', {});
-          await loadAll();
-        }}
-      />
+      {/* Delete MCP Thread Confirmation Dialog */}
+      {pendingDeleteMcpThreadId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="confirm-delete-mcp-thread"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingMcpThread) {
+              setPendingDeleteMcpThreadId(null);
+              setDeleteMcpThreadError('');
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-[min(440px,100%)] overflow-hidden rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-[#121318]">
+            <p className="text-[0.9375rem] leading-relaxed font-medium text-zinc-900 dark:text-zinc-100">
+              {lang === 'th'
+                ? 'ลบแชทนี้? ข้อความและผลงานในแชทจะหายถาวร กู้คืนไม่ได้'
+                : 'Delete this chat? Messages and artifacts in this chat will be permanently deleted and cannot be recovered.'}
+            </p>
+            {deleteMcpThreadError && (
+              <p
+                role="alert"
+                data-testid="delete-mcp-thread-error"
+                className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
+              >
+                {deleteMcpThreadError}
+              </p>
+            )}
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={deletingMcpThread}
+                onClick={() => {
+                  setPendingDeleteMcpThreadId(null);
+                  setDeleteMcpThreadError('');
+                }}
+              >
+                {lang === 'th' ? 'ยกเลิก' : 'Cancel'}
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={deletingMcpThread}
+                onClick={() => void handleConfirmDeleteMcpThread()}
+              >
+                {lang === 'th' ? 'ลบ' : 'Delete'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

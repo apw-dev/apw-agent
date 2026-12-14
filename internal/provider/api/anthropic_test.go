@@ -344,3 +344,137 @@ func TestAnthropicSSETokenStreaming(t *testing.T) {
 	}
 }
 
+func TestListModels_AnthropicStatusesAndRedaction(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Errorf("method = %s, want GET", r.Method)
+			}
+			if r.URL.Path != "/v1/models" {
+				t.Errorf("path = %s, want /v1/models", r.URL.Path)
+			}
+			if r.Header.Get("x-api-key") != "sk-ant-list-secret" {
+				t.Errorf("x-api-key = %q, want sk-ant-list-secret", r.Header.Get("x-api-key"))
+			}
+			if r.Header.Get("anthropic-version") != "2023-06-01" {
+				t.Errorf("anthropic-version = %q", r.Header.Get("anthropic-version"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-sonnet-5-5"},{"id":"claude-haiku-4-5"},{"id":"claude-sonnet-5-5"}]}`))
+		}))
+		defer srv.Close()
+
+		t.Setenv("APW_TEST_LIST_ANTHROPIC", "sk-ant-list-secret")
+		models, err := ListModels(context.Background(), config.ProviderConfig{
+			Type:      config.ProviderAPI,
+			Endpoint:  srv.URL,
+			APIKeyEnv: "APW_TEST_LIST_ANTHROPIC",
+		})
+		if err != nil {
+			t.Fatalf("ListModels failed: %v", err)
+		}
+		if len(models) != 2 || models[0] != "claude-sonnet-5-5" || models[1] != "claude-haiku-4-5" {
+			t.Fatalf("models = %v", models)
+		}
+	})
+
+	t.Run("unauthorized_and_redacted", func(t *testing.T) {
+		secret := "sk-ant-secret-xyz-999"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"type":"authentication_error","message":"bad key ` + secret + `"}}`))
+		}))
+		defer srv.Close()
+
+		_, err := ListModelsWithKey(context.Background(), config.ProviderConfig{
+			Type:     config.ProviderAPI,
+			Endpoint: srv.URL + "/v1",
+		}, secret)
+		if err == nil {
+			t.Fatal("expected error on 401")
+		}
+		if !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized, got %v", err)
+		}
+		var coded interface{ ProbeCode() string }
+		if !errors.As(err, &coded) || coded.ProbeCode() != "unauthorized" {
+			t.Fatalf("expected probe code unauthorized, got %v", err)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("secret leaked in error: %v", err)
+		}
+	})
+
+	t.Run("not_found", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		_, err := ListModelsWithKey(context.Background(), config.ProviderConfig{
+			Type:     config.ProviderAPI,
+			Endpoint: srv.URL,
+		}, "sk-ant-ok")
+		var coded interface{ ProbeCode() string }
+		if !errors.As(err, &coded) || coded.ProbeCode() != "not_found" {
+			t.Fatalf("expected not_found, got %v", err)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(500 * time.Millisecond):
+			}
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, err := ListModelsWithKey(ctx, config.ProviderConfig{
+			Type:     config.ProviderAPI,
+			Endpoint: srv.URL,
+		}, "sk-ant-ok")
+		var coded interface{ ProbeCode() string }
+		if !errors.As(err, &coded) || coded.ProbeCode() != "timeout" {
+			t.Fatalf("expected timeout, got %v", err)
+		}
+	})
+
+	t.Run("missing_api_key_no_network", func(t *testing.T) {
+		var called atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			called.Store(true)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		const missingEnv = "APW_TEST_MISSING_ANTHROPIC"
+		t.Setenv(missingEnv, "")
+
+		for _, cfg := range []config.ProviderConfig{
+			{Type: config.ProviderAPI, Endpoint: srv.URL, APIKeyEnv: missingEnv},
+			{Type: config.ProviderAPI, Endpoint: srv.URL},
+		} {
+			_, err := ListModels(context.Background(), cfg)
+			if err == nil {
+				t.Fatal("expected error when API key is missing")
+			}
+			if !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("expected ErrUnauthorized, got %v", err)
+			}
+			var coded interface{ ProbeCode() string }
+			if !errors.As(err, &coded) || coded.ProbeCode() != "unauthorized" {
+				t.Fatalf("expected unauthorized probe code, got %v", err)
+			}
+			if strings.Contains(err.Error(), missingEnv) {
+				t.Fatalf("env var name leaked in error message: %v", err)
+			}
+		}
+		if called.Load() {
+			t.Fatal("expected no HTTP call to endpoint when API key is missing")
+		}
+	})
+}
+

@@ -39,6 +39,7 @@ function setupAppFetchMock({
   mcpCurrentThreads = {},
   daemonRunning = true,
   onFetch,
+  onDeleteMcpThread,
 }: {
   agents?: AgentProfile[];
   initialSessions?: SessionSummary[];
@@ -47,11 +48,15 @@ function setupAppFetchMock({
   mcpCurrentThreads?: Record<string, string>;
   daemonRunning?: boolean | (() => boolean);
   onFetch?: (path: string, method: string) => void;
+  onDeleteMcpThread?: (id: string) => { status: number; body: unknown } | void;
 } = {}) {
   let sessions: SessionSummary[] = [...initialSessions];
+  let liveMcpThreads: MCPThread[] = [...mcpThreads];
+  let liveMcpCalls: MCPCallLog[] = [...mcpCalls];
+  const liveMcpCurrentThreads: Record<string, string> = { ...mcpCurrentThreads };
   let seq = 0;
 
-  const mcpStatus: MCPStatusPayload = {
+  const mcpStatusBase: Omit<MCPStatusPayload, 'threads' | 'recent_calls' | 'current_threads'> = {
     running: false,
     port: 0,
     configured_port: 18790,
@@ -62,9 +67,6 @@ function setupAppFetchMock({
     auto_start: false,
     agents: [],
     tools: [],
-    recent_calls: mcpCalls,
-    threads: mcpThreads,
-    current_threads: mcpCurrentThreads,
   };
 
   const sessionPosts: Array<{ kind?: string; agent?: string; reuse_empty?: boolean }> = [];
@@ -127,12 +129,36 @@ function setupAppFetchMock({
       return jsonResponse({ tasks: [] });
     }
     if (path === '/api/mcp') {
-      return jsonResponse(mcpStatus);
+      return jsonResponse({
+        ...mcpStatusBase,
+        recent_calls: liveMcpCalls,
+        threads: liveMcpThreads,
+        current_threads: { ...liveMcpCurrentThreads },
+      });
+    }
+    if (path.startsWith('/api/mcp/threads/') && path.endsWith('/delete') && method === 'POST') {
+      const id = decodeURIComponent(path.slice('/api/mcp/threads/'.length, -'/delete'.length));
+      const removeThread = () => {
+        liveMcpThreads = liveMcpThreads.filter((t) => t.id !== id);
+        liveMcpCalls = liveMcpCalls.filter((c) => c.thread_id !== id);
+        for (const [k, v] of Object.entries(liveMcpCurrentThreads)) {
+          if (v === id) delete liveMcpCurrentThreads[k];
+        }
+      };
+      const custom = onDeleteMcpThread?.(id);
+      if (custom) {
+        if (custom.status >= 200 && custom.status < 300) {
+          removeThread();
+        }
+        return jsonResponse(custom.body, custom.status);
+      }
+      removeThread();
+      return jsonResponse({ id, deleted: true });
     }
     if (path === '/api/mcp/thread') {
       const id = url.searchParams.get('id') || '';
-      const thread = mcpThreads.find((t) => t.id === id) || mcpThreads[0];
-      const calls = [...mcpCalls].filter((c) => !id || c.thread_id === id).reverse();
+      const thread = liveMcpThreads.find((t) => t.id === id) || liveMcpThreads[0];
+      const calls = [...liveMcpCalls].filter((c) => !id || c.thread_id === id).reverse();
       return jsonResponse({ thread, calls });
     }
     if (path === '/api/sessions' && method === 'GET') {
@@ -503,5 +529,161 @@ describe('App chat clarity integration', () => {
       cleanup();
       vi.useRealTimers();
     }
+  });
+
+  it('(h) confirms deleting selected MCP thread via hover trash button, calls API, removes row, and resets to empty chat', async () => {
+    const deleteCalls: string[] = [];
+    const thread: MCPThread = {
+      id: 'mcpt_del_active',
+      agent_id: 'ceo',
+      agent_name: 'CEO Orchestrator',
+      title: 'Inspect sidebar layout',
+      started_at: '2026-12-14T08:00:00Z',
+      last_at: '2026-12-14T08:05:00Z',
+      call_count: 1,
+    };
+    const calls: MCPCallLog[] = [
+      {
+        id: 'call_del_1',
+        timestamp: '2026-12-14T08:05:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        thread_id: 'mcpt_del_active',
+        tool: 'read_file',
+        kind: 'inspect',
+        status: 'done',
+        success: true,
+        duration_ms: 8,
+      },
+    ];
+
+    setupAppFetchMock({
+      mcpThreads: [thread],
+      mcpCalls: calls,
+      mcpCurrentThreads: { ceo: 'mcpt_del_active' },
+      onFetch: (path, method) => {
+        if (path.endsWith('/delete') && method === 'POST') {
+          deleteCalls.push(path);
+        }
+      },
+    });
+
+    render(<App />);
+
+    const mcpRow = await screen.findByTestId('mcp-thread-item');
+    fireEvent.click(mcpRow);
+    await waitFor(() => {
+      expect(screen.queryByTestId('workspace-empty-state')).not.toBeInTheDocument();
+      expect(screen.getByTestId('mcp-thread-item')).toHaveAttribute('data-active', 'true');
+    });
+
+    fireEvent.click(within(mcpRow).getByTestId('delete-mcp-thread-btn'));
+    const dialog = await screen.findByTestId('confirm-delete-mcp-thread');
+    expect(dialog).toHaveTextContent('ลบแชทนี้? ข้อความและผลงานในแชทจะหายถาวร กู้คืนไม่ได้');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ลบ' }));
+
+    await waitFor(() => {
+      expect(deleteCalls).toEqual(['/api/mcp/threads/mcpt_del_active/delete']);
+      expect(screen.queryByTestId('confirm-delete-mcp-thread')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('mcp-thread-item')).not.toBeInTheDocument();
+      expect(screen.getByTestId('workspace-empty-state')).toBeInTheDocument();
+    });
+  });
+
+  it('(i) cancels MCP thread deletion without calling backend and preserves row', async () => {
+    const deleteCalls: string[] = [];
+    const thread: MCPThread = {
+      id: 'mcpt_keep',
+      agent_id: 'ceo',
+      agent_name: 'CEO Orchestrator',
+      title: 'Keep me',
+      started_at: '2026-12-14T08:00:00Z',
+      last_at: '2026-12-14T08:05:00Z',
+      call_count: 1,
+    };
+
+    setupAppFetchMock({
+      mcpThreads: [thread],
+      onFetch: (path, method) => {
+        if (path.includes('/api/mcp/threads/') && path.endsWith('/delete') && method === 'POST') {
+          deleteCalls.push(path);
+        }
+      },
+    });
+
+    render(<App />);
+    const mcpRow = await screen.findByTestId('mcp-thread-item');
+    fireEvent.click(within(mcpRow).getByTestId('delete-mcp-thread-btn'));
+
+    const dialog = await screen.findByTestId('confirm-delete-mcp-thread');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ยกเลิก' }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('confirm-delete-mcp-thread')).not.toBeInTheDocument();
+    });
+    expect(deleteCalls).toHaveLength(0);
+    expect(screen.getByTestId('mcp-thread-item')).toHaveAttribute('data-mcp-thread-id', 'mcpt_keep');
+  });
+
+  it('(j) supports deleting active MCP thread from header menu and displays running-thread backend error', async () => {
+    let failConflict = true;
+    const thread: MCPThread = {
+      id: 'mcpt_menu_del',
+      agent_id: 'ceo',
+      agent_name: 'CEO Orchestrator',
+      title: 'Running MCP task',
+      started_at: '2026-12-14T08:00:00Z',
+      last_at: '2026-12-14T08:05:00Z',
+      call_count: 1,
+    };
+
+    setupAppFetchMock({
+      mcpThreads: [thread],
+      mcpCurrentThreads: { ceo: 'mcpt_menu_del' },
+      onDeleteMcpThread: () => {
+        if (failConflict) {
+          return {
+            status: 409,
+            body: {
+              error: 'thread_running',
+              message: 'cannot delete MCP thread while a call is running',
+            },
+          };
+        }
+      },
+    });
+
+    render(<App />);
+    const mcpRow = await screen.findByTestId('mcp-thread-item');
+    fireEvent.click(mcpRow);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-more-menu')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('workspace-more-menu'));
+    fireEvent.click(screen.getByTestId('mcp-thread-delete-menu-item'));
+
+    const dialog = await screen.findByTestId('confirm-delete-mcp-thread');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ลบ' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('delete-mcp-thread-error')).toHaveTextContent(
+        'cannot delete MCP thread while a call is running'
+      );
+    });
+    // Row stays while error is displayed
+    expect(screen.getByTestId('mcp-thread-item')).toBeInTheDocument();
+
+    // Retry once running call settles -> succeeds and clears active view
+    failConflict = false;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ลบ' }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('confirm-delete-mcp-thread')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('mcp-thread-item')).not.toBeInTheDocument();
+      expect(screen.getByTestId('workspace-empty-state')).toBeInTheDocument();
+    });
   });
 });

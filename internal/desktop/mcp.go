@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -67,6 +68,28 @@ func (s *Server) handleGetMCPThread(w http.ResponseWriter, r *http.Request) {
 		"thread": thread,
 		"calls":  calls,
 	})
+}
+
+// handleDeleteMCPThread deletes an MCP thread and its recorded calls unless a call is running.
+func (s *Server) handleDeleteMCPThread(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "invalid_id", "mcp thread id is required")
+		return
+	}
+	s.SyncMCPTarget()
+	if err := s.mcpManager().DeleteThread(id); err != nil {
+		switch {
+		case errors.Is(err, mcpserver.ErrThreadNotFound):
+			writeError(w, http.StatusNotFound, "thread_not_found", err.Error())
+		case errors.Is(err, mcpserver.ErrThreadRunning):
+			writeError(w, http.StatusConflict, "thread_running", err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, "mcp_error", err.Error())
+		}
+		return
+	}
+	writeJSON(w, map[string]any{"id": id, "deleted": true})
 }
 
 // handleStreamMCP pushes live MCP status & streaming command output updates over SSE (0ms lag).
