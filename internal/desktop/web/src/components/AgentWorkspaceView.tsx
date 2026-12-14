@@ -56,9 +56,13 @@ import {
   InlineFileTree,
   MCP_TURN_WINDOW_MS,
   McpGroupedTurnCard,
+  McpHandoffBubble,
   ThinkingReasoningBlock,
   TimelineMarker,
+  deriveMcpThreadTitle,
   groupMcpCallsIntoTurns,
+  isMcpHandoffCall,
+  orderMcpCallsChronologically,
   type McpTurnGroup,
 } from './RichAgentTraceCard';
 
@@ -424,6 +428,20 @@ export function AgentWorkspaceView({
       ? loadedMcpThread.thread.call_count
       : activeMcpThread.call_count
     : filteredMcpCalls.length;
+
+  const displayMcpThread =
+    activeMcpThread && loadedMcpThread?.id === activeMcpThread.id
+      ? loadedMcpThread.thread
+      : activeMcpThread;
+
+  const mcpThreadHeaderTitle = React.useMemo(() => {
+    if (!displayMcpThread) return '';
+    return deriveMcpThreadTitle(
+      orderMcpCallsChronologically(filteredMcpCalls),
+      displayMcpThread,
+      lang
+    );
+  }, [displayMcpThread, filteredMcpCalls, lang]);
 
   const handleNewMcpThreadClick = async () => {
     if (creatingMcpThread) return;
@@ -1683,6 +1701,17 @@ export function AgentWorkspaceView({
             };
 
             const renderMcpGroupItem = (group: McpTurnGroup, mcpIdx: number) => {
+              if (group.isHandoff || (group.calls.length === 1 && isMcpHandoffCall(group.calls[0]))) {
+                return (
+                  <McpHandoffBubble
+                    key={group.id}
+                    lang={lang}
+                    call={group.calls[0]}
+                    allAgents={allTeam}
+                    leadAgent={leadAgent}
+                  />
+                );
+              }
               const callAgent = findAgentMeta(group.agentId, group.agentName);
               const lastCallId = group.calls[group.calls.length - 1]?.id || '';
               return (
@@ -1692,6 +1721,7 @@ export function AgentWorkspaceView({
                   group={group}
                   agent={callAgent}
                   allAgents={allTeam}
+                  leadAgent={leadAgent}
                   isLatest={(!activeMcpThread || isCurrentMcpThread) && mcpIdx === groupedMcpTurns.length - 1}
                   isManuallyClosed={Boolean(lastCallId && closedMcpCallIds.has(lastCallId))}
                   onEndRound={handleEndMcpRound}
@@ -1707,8 +1737,8 @@ export function AgentWorkspaceView({
                 <div className="space-y-7 pt-2" data-testid="mcp-chat-history-stream">
                   <TimelineMarker
                     label={
-                      activeMcpThread
-                        ? `MCP · ${activeMcpThread.title || tr('MCP chat', 'แชท MCP')}`
+                      displayMcpThread
+                        ? `MCP · ${mcpThreadHeaderTitle || tr('MCP chat', 'แชท MCP')}`
                         : tr('External MCP Agent Activity', 'ประวัติการทำงานจาก MCP ภายนอก')
                     }
                     badge={`${groupedMcpTurns.length} ${tr('turns', 'รอบ')} · ${mcpLabelCount} ${tr('calls', 'คำสั่ง')}`}

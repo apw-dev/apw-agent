@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import type { AgentProfile, MCPCallLog, MCPStatusPayload, MCPThread, SessionSummary } from './lib/api';
 
@@ -37,12 +37,16 @@ function setupAppFetchMock({
   mcpThreads = [],
   mcpCalls = [],
   mcpCurrentThreads = {},
+  daemonRunning = true,
+  onFetch,
 }: {
   agents?: AgentProfile[];
   initialSessions?: SessionSummary[];
   mcpThreads?: MCPThread[];
   mcpCalls?: MCPCallLog[];
   mcpCurrentThreads?: Record<string, string>;
+  daemonRunning?: boolean | (() => boolean);
+  onFetch?: (path: string, method: string) => void;
 } = {}) {
   let sessions: SessionSummary[] = [...initialSessions];
   let seq = 0;
@@ -70,8 +74,10 @@ function setupAppFetchMock({
     const url = new URL(rawUrl, 'http://localhost');
     const path = url.pathname;
     const method = (init?.method || 'GET').toUpperCase();
+    onFetch?.(path, method);
 
     if (path === '/api/status') {
+      const isDaemonRunning = typeof daemonRunning === 'function' ? daemonRunning() : daemonRunning;
       return jsonResponse({
         version: '0.2.0',
         brain1_name: 'Reflex',
@@ -79,8 +85,8 @@ function setupAppFetchMock({
         brain1_latency_ms: 10,
         brain2_name: 'Architect',
         brain2_state: 'Standby',
-        daemon_running: true,
-        daemon_pid: 101,
+        daemon_running: isDaemonRunning,
+        daemon_pid: isDaemonRunning ? 101 : 0,
         skills_loaded: 0,
         workspace: 'D:/repo',
         stack: 'TypeScript',
@@ -220,23 +226,28 @@ describe('App chat clarity integration', () => {
     render(<App />);
 
     const mcpRow = await screen.findByTestId('mcp-thread-item');
+    expect(within(mcpRow).getByTestId('mcp-row-preview')).toHaveTextContent('Old Gemini summary card content');
     fireEvent.click(mcpRow);
 
+    const mainPane = screen.getByRole('main');
     await waitFor(() => {
-      expect(screen.getByTestId('mcp-chat-history-stream')).toBeInTheDocument();
+      expect(within(mainPane).getByTestId('mcp-chat-history-stream')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('mcp-finish-summary')).toHaveTextContent('Old Gemini summary card content');
+    expect(within(mainPane).getByTestId('mcp-finish-summary')).toHaveTextContent('Old Gemini summary card content');
 
     fireEvent.click(screen.getByTestId('new-conversation-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('session-item')).toBeInTheDocument();
     });
-    expect(screen.queryByTestId('mcp-chat-history-stream')).toBeNull();
-    expect(screen.queryByTestId('mcp-grouped-turn')).toBeNull();
-    expect(screen.queryByTestId('mcp-finish-summary')).toBeNull();
-    expect(screen.queryByText(/Old Gemini summary card content/)).toBeNull();
-    expect(screen.getByTestId('workspace-empty-state')).toBeInTheDocument();
+    expect(within(mainPane).queryByTestId('mcp-chat-history-stream')).toBeNull();
+    expect(within(mainPane).queryByTestId('mcp-grouped-turn')).toBeNull();
+    expect(within(mainPane).queryByTestId('mcp-finish-summary')).toBeNull();
+    expect(within(mainPane).queryByText(/Old Gemini summary card content/)).toBeNull();
+    expect(within(mainPane).getByTestId('workspace-empty-state')).toBeInTheDocument();
+
+    const sidebar = screen.getByTestId('workspace-sidebar');
+    expect(within(sidebar).getByTestId('mcp-row-preview')).toHaveTextContent('Old Gemini summary card content');
   });
 
   it('(b) shows mcp-live-banner during a live MCP call on a session and clicking Open selects the MCP thread', async () => {
@@ -429,5 +440,68 @@ describe('App chat clarity integration', () => {
     await waitFor(() => {
       expect(screen.getByTestId('workspace-agent-picker')).toHaveTextContent('Chief Planner');
     });
+  });
+
+  it('(g) polls /api/status cheaply when daemon_running starts false and updates nav-rail-connection-dot', async () => {
+    vi.useFakeTimers();
+    try {
+      let daemonRunning = false;
+      let statusFetches = 0;
+      let modelsFetches = 0;
+      setupAppFetchMock({
+        daemonRunning: () => daemonRunning,
+        onFetch: (path) => {
+          if (path === '/api/status') statusFetches += 1;
+          if (path === '/api/models') modelsFetches += 1;
+        },
+      });
+
+      const { unmount } = render(<App />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(statusFetches).toBe(1);
+      expect(modelsFetches).toBe(1);
+      expect(screen.getByTestId('nav-rail-connection-dot')).toHaveAttribute('title', 'connecting');
+
+      daemonRunning = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(statusFetches).toBe(2);
+      expect(modelsFetches).toBe(1);
+      expect(screen.getByTestId('nav-rail-connection-dot')).toHaveAttribute('title', 'apwd ready');
+
+      // Once daemon_running is true, polling switches from 5s to 30s
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await Promise.resolve();
+      });
+      expect(statusFetches).toBe(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_100);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(statusFetches).toBe(3);
+      expect(modelsFetches).toBe(1);
+
+      unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(35_000);
+        await Promise.resolve();
+      });
+      expect(statusFetches).toBe(3);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 });

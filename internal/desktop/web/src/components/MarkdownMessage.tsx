@@ -347,28 +347,68 @@ export function MarkdownContent({
   agents = [],
   onOpenFile,
   onSelectAgent,
+  compact = false,
   className,
 }: {
   content: string;
   agents?: AgentProfile[];
   onOpenFile?: (path: string) => void;
   onSelectAgent?: (agent: AgentProfile) => void;
+  compact?: boolean;
   className?: string;
 }) {
   const blocks = React.useMemo(() => parseMarkdownBlocks(content || ''), [content]);
+  const textSizing = compact ? 'text-[0.9375rem] leading-[1.55]' : 'text-[0.96875rem] leading-[1.6]';
 
   return (
-    <div className={cn('space-y-3.5 text-[0.96875rem] leading-[1.6] text-zinc-900 dark:text-zinc-100', className)}>
+    <div
+      className={cn(
+        compact ? 'space-y-2' : 'space-y-3.5',
+        textSizing,
+        'text-zinc-900 dark:text-zinc-100',
+        className
+      )}
+    >
       {blocks.map((block, idx) => {
         switch (block.type) {
           case 'heading':
             if (block.level === 1) {
-              return <h3 key={idx} className="text-[1.1875rem] font-semibold text-zinc-950 dark:text-white">{renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}</h3>;
+              return (
+                <h3
+                  key={idx}
+                  className={cn(
+                    compact ? 'text-[1.03125rem]' : 'text-[1.1875rem]',
+                    'font-semibold text-zinc-950 dark:text-white'
+                  )}
+                >
+                  {renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}
+                </h3>
+              );
             }
             if (block.level === 2) {
-              return <h4 key={idx} className="text-[1.0625rem] font-semibold text-zinc-900 dark:text-zinc-100">{renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}</h4>;
+              return (
+                <h4
+                  key={idx}
+                  className={cn(
+                    compact ? 'text-[0.96875rem]' : 'text-[1.0625rem]',
+                    'font-semibold text-zinc-900 dark:text-zinc-100'
+                  )}
+                >
+                  {renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}
+                </h4>
+              );
             }
-            return <h5 key={idx} className="text-[0.96875rem] font-semibold text-zinc-800 dark:text-zinc-200">{renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}</h5>;
+            return (
+              <h5
+                key={idx}
+                className={cn(
+                  compact ? 'text-[0.9375rem]' : 'text-[0.96875rem]',
+                  'font-semibold text-zinc-800 dark:text-zinc-200'
+                )}
+              >
+                {renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}
+              </h5>
+            );
           case 'code':
             return <MdCodeBlock key={idx} language={block.language} code={block.code} />;
           case 'blockquote':
@@ -380,15 +420,22 @@ export function MarkdownContent({
               );
             }
             return (
-              <blockquote key={idx} className="border-l-2 border-zinc-300 pl-4 text-[0.96875rem] italic leading-[1.6] text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
+              <blockquote key={idx} className={cn('border-l-2 border-zinc-300 pl-4 italic text-zinc-600 dark:border-zinc-700 dark:text-zinc-300', textSizing)}>
                 {block.lines.map((l, lIdx) => <p key={lIdx}>{renderInlineMarkdown(l, agents, onOpenFile, onSelectAgent)}</p>)}
               </blockquote>
             );
           case 'ul':
             return (
-              <ul key={idx} className="list-disc space-y-2 pl-5 text-[0.96875rem] leading-[1.6] text-zinc-800 dark:text-zinc-200">
+              <ul
+                key={idx}
+                className={cn(
+                  'list-disc pl-5 text-zinc-800 dark:text-zinc-200',
+                  compact ? 'space-y-1' : 'space-y-2',
+                  textSizing
+                )}
+              >
                 {block.items.map((item, iIdx) => (
-                  <li key={iIdx} className="space-y-1">
+                  <li key={iIdx} className={compact ? 'space-y-0.5' : 'space-y-1'}>
                     <span>{renderInlineMarkdown(item.text, agents, onOpenFile, onSelectAgent)}</span>
                     {item.subItems.length > 0 && (
                       <ul className="list-disc space-y-1 pl-4 text-[0.9375rem] text-zinc-600 dark:text-zinc-300">
@@ -401,9 +448,16 @@ export function MarkdownContent({
             );
           case 'ol':
             return (
-              <ol key={idx} className="list-decimal space-y-2 pl-5 text-[0.96875rem] leading-[1.6] text-zinc-800 dark:text-zinc-200">
+              <ol
+                key={idx}
+                className={cn(
+                  'list-decimal pl-5 text-zinc-800 dark:text-zinc-200',
+                  compact ? 'space-y-1' : 'space-y-2',
+                  textSizing
+                )}
+              >
                 {block.items.map((item, iIdx) => (
-                  <li key={iIdx} className="space-y-1 pl-1">
+                  <li key={iIdx} className={cn('pl-1', compact ? 'space-y-0.5' : 'space-y-1')}>
                     <span>{renderInlineMarkdown(item.text, agents, onOpenFile, onSelectAgent)}</span>
                     {item.subItems.length > 0 && (
                       <ul className="list-disc space-y-1 pl-4 text-[0.9375rem] text-zinc-600 dark:text-zinc-300">
@@ -439,7 +493,7 @@ export function MarkdownContent({
             return <hr key={idx} className="border-zinc-200/80 dark:border-white/[0.08]" />;
           default:
             return (
-              <p key={idx} className="whitespace-pre-wrap text-[0.96875rem] leading-[1.6] text-zinc-900 dark:text-zinc-100">
+              <p key={idx} className={cn('whitespace-pre-wrap text-zinc-900 dark:text-zinc-100', textSizing)}>
                 {renderInlineMarkdown(block.text, agents, onOpenFile, onSelectAgent)}
               </p>
             );

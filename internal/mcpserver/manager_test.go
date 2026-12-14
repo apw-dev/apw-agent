@@ -1287,5 +1287,580 @@ func TestMCPClientInfoAssociationSanitizationAndPersistence(t *testing.T) {
 	}
 }
 
+func TestMCPDelegatedCallsStayInCallerThreadAndParticipants(t *testing.T) {
+	mgr, _, ws, tok := setupTestManager(t, true)
+	agentsPath := os.Getenv("APW_GLOBAL_AGENTS_PATH")
+	if err := os.WriteFile(agentsPath, []byte(`{"agents":[
+		{"id":"builder","name":"Core Builder","role":"Go Engineer","system_prompt":"Write clean Go."},
+		{"id":"ui","name":"UI","role":"Frontend Designer","system_prompt":"Polish UI components."},
+		{"id":"auditor","name":"Quality Auditor","role":"Reviewer","system_prompt":"Verify diffs and tests."}
+	]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := mgr.Handler()
+
+	// 1. Handoff call from /mcp/ceo before any CEO thread exists creates CEO's thread and lands there
+	handoffRec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 500, "method": "tools/call",
+		"params": map[string]any{
+			"name": "delegate_as_agent",
+			"arguments": map[string]any{
+				"agent_id": "ui",
+				"task":     "Improve sidebar spacing",
+			},
+		},
+	})
+	if handoffRec.Code != http.StatusOK || strings.Contains(handoffRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected handoff to succeed, got %d: %s", handoffRec.Code, handoffRec.Body.String())
+	}
+
+	snap1 := mgr.Status()
+	ceoThreadID := snap1.CurrentThreads["ceo"]
+	if ceoThreadID == "" {
+		t.Fatalf("expected CEO current thread to be created, got %+v", snap1.CurrentThreads)
+	}
+	if snap1.CurrentThreads["ui"] != "" {
+		t.Fatalf("expected delegated handoff not to create a thread for ui, got %+v", snap1.CurrentThreads)
+	}
+	handoffCall := snap1.RecentCalls[0]
+	if handoffCall.ThreadID != ceoThreadID || handoffCall.AgentID != "ui" || handoffCall.DelegatedBy != "ceo" || handoffCall.DelegatedByName != "CEO Orchestrator" {
+		t.Fatalf("unexpected handoff CallLog: %+v (ceoThreadID=%s)", handoffCall, ceoThreadID)
+	}
+
+	// 2. Inner list_team_agents path and inner patch_file path also stay in CEO's thread
+	listInnerRec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 501, "method": "tools/call",
+		"params": map[string]any{
+			"name": "delegate_as_agent",
+			"arguments": map[string]any{
+				"agent_id": "ui",
+				"task":     "Check team roster",
+				"tool":     "list_team_agents",
+			},
+		},
+	})
+	if listInnerRec.Code != http.StatusOK || strings.Contains(listInnerRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected delegated list_team_agents to succeed, got %s", listInnerRec.Body.String())
+	}
+	listInnerCall := mgr.Status().RecentCalls[0]
+	if listInnerCall.ThreadID != ceoThreadID || listInnerCall.AgentID != "ui" || listInnerCall.DelegatedBy != "ceo" || listInnerCall.DelegatedByName != "CEO Orchestrator" {
+		t.Fatalf("unexpected delegated list_team_agents CallLog: %+v", listInnerCall)
+	}
+
+	patchInnerRec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 502, "method": "tools/call",
+		"params": map[string]any{
+			"name": "delegate_as_agent",
+			"arguments": map[string]any{
+				"agent_id": "ui",
+				"task":     "Patch hello greeting",
+				"tool":     "patch_file",
+				"arguments": map[string]any{
+					"path":    "src/hello.go",
+					"search":  `return "world"`,
+					"replace": `return "team-room"`,
+				},
+			},
+		},
+	})
+	if patchInnerRec.Code != http.StatusOK || strings.Contains(patchInnerRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected delegated patch_file to succeed, got %s", patchInnerRec.Body.String())
+	}
+	patchCall := mgr.Status().RecentCalls[0]
+	if patchCall.ThreadID != ceoThreadID || patchCall.AgentID != "ui" || patchCall.DelegatedBy != "ceo" || patchCall.DelegatedByName != "CEO Orchestrator" || patchCall.Tool != "patch_file" {
+		t.Fatalf("unexpected delegated patch_file CallLog: %+v", patchCall)
+	}
+	if _, err := os.ReadFile(filepath.Join(ws, "src", "hello.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Live delegated call started via beginCallWithDelegation lands in caller thread while running
+	uiAg := config.AgentProfile{ID: "ui", Name: "UI"}
+	liveID := mgr.beginCallWithDelegation(uiAg, "run_command", []byte(`{"command":"npm test"}`), mcpClientInfo{Name: "Gemini CLI"}, ceoThreadID, "ceo", "CEO Orchestrator")
+	liveSnap := mgr.Status()
+	if liveSnap.RecentCalls[0].ID != liveID || liveSnap.RecentCalls[0].Status != "running" || liveSnap.RecentCalls[0].ThreadID != ceoThreadID || liveSnap.RecentCalls[0].DelegatedBy != "ceo" {
+		t.Fatalf("expected running delegated call in caller thread, got %+v", liveSnap.RecentCalls[0])
+	}
+	mgr.finishCall(liveID, CallLog{
+		AgentID:   "ui",
+		AgentName: "UI",
+		Tool:      "run_command",
+		Success:   true,
+		Output:    "ok",
+	})
+	finishedLive := mgr.Status().RecentCalls[0]
+	if finishedLive.ThreadID != ceoThreadID || finishedLive.DelegatedBy != "ceo" || finishedLive.DelegatedByName != "CEO Orchestrator" {
+		t.Fatalf("expected finishCall to preserve caller thread and delegated_by, got %+v", finishedLive)
+	}
+
+	// 4. Delegate to second teammate (auditor) and finish_turn as CEO
+	auditRec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 503, "method": "tools/call",
+		"params": map[string]any{
+			"name": "delegate_as_agent",
+			"arguments": map[string]any{
+				"agent_id":  "auditor",
+				"task":      "Verify hello.go",
+				"tool":      "read_file",
+				"arguments": map[string]any{"path": "src/hello.go"},
+			},
+		},
+	})
+	if auditRec.Code != http.StatusOK || strings.Contains(auditRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected delegated auditor read_file to succeed, got %s", auditRec.Body.String())
+	}
+	finishRec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 504, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "finish_turn",
+			"arguments": map[string]any{"summary": "**What was done**\n- Updated greeting"},
+		},
+	})
+	if finishRec.Code != http.StatusOK {
+		t.Fatalf("expected finish_turn to succeed, got %d", finishRec.Code)
+	}
+
+	ceoThread, ceoCalls, ok := mgr.GetThread(ceoThreadID)
+	if !ok {
+		t.Fatal("expected CEO thread in GetThread")
+	}
+	if len(ceoCalls) != 6 {
+		t.Fatalf("expected 6 calls in CEO thread, got %d", len(ceoCalls))
+	}
+	if !reflect.DeepEqual(ceoThread.Participants, []string{"ceo", "ui", "auditor"}) {
+		t.Fatalf("expected unique lead-first participants [ceo ui auditor], got %+v", ceoThread.Participants)
+	}
+
+	// 5. Direct (non-delegated) call to /mcp/ui still uses ui's own separate thread without delegated_by
+	directRec := postMCP(t, h, "/mcp/ui", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 505, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "read_file",
+			"arguments": map[string]any{"path": "src/hello.go"},
+		},
+	})
+	if directRec.Code != http.StatusOK {
+		t.Fatalf("expected direct /mcp/ui call to succeed, got %d", directRec.Code)
+	}
+	snapAfterDirect := mgr.Status()
+	uiThreadID := snapAfterDirect.CurrentThreads["ui"]
+	if uiThreadID == "" || uiThreadID == ceoThreadID {
+		t.Fatalf("expected distinct thread for direct /mcp/ui call, got ui=%q ceo=%q", uiThreadID, ceoThreadID)
+	}
+	directCall := snapAfterDirect.RecentCalls[0]
+	if directCall.ThreadID != uiThreadID || directCall.DelegatedBy != "" || directCall.DelegatedByName != "" {
+		t.Fatalf("expected direct call without delegated_by in ui thread, got %+v", directCall)
+	}
+	encodedDirect, err := json.Marshal(directCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encodedDirect), `"delegated_by"`) {
+		t.Fatalf("expected empty delegated_by omitted from JSON, got %s", string(encodedDirect))
+	}
+	uiThread, _, okUI := mgr.GetThread(uiThreadID)
+	if !okUI || !reflect.DeepEqual(uiThread.Participants, []string{"ui"}) {
+		t.Fatalf("expected direct ui thread participants [ui], got %+v (ok=%v)", uiThread.Participants, okUI)
+	}
+}
+
+func TestMCPOldHistoryWithoutNewFieldsLoads(t *testing.T) {
+	tmp := t.TempDir()
+	mcpCfgPath := filepath.Join(tmp, "mcp.json")
+	histPath := filepath.Join(tmp, "mcp-history.json")
+
+	// Simulate an older v2 mcp-history.json written before delegated_by / participants existed,
+	// alongside a thread that already specifies participants (which must remain untouched).
+	oldV2JSON := `{
+  "version": 2,
+  "calls": [
+    {
+      "id": "call-3",
+      "timestamp": "2026-12-10T10:03:00Z",
+      "agent_id": "auditor",
+      "agent_name": "Quality Auditor",
+      "thread_id": "mcpt_existing_participants",
+      "tool": "git_diff",
+      "status": "done",
+      "success": true,
+      "duration_ms": 9
+    },
+    {
+      "id": "call-2",
+      "timestamp": "2026-12-10T10:02:00Z",
+      "agent_id": "ui",
+      "agent_name": "UI",
+      "thread_id": "mcpt_old_ceo",
+      "tool": "read_file",
+      "status": "done",
+      "success": true,
+      "duration_ms": 12
+    },
+    {
+      "id": "call-1",
+      "timestamp": "2026-12-10T10:01:00Z",
+      "agent_id": "ceo",
+      "agent_name": "CEO Orchestrator",
+      "thread_id": "mcpt_old_ceo",
+      "tool": "list_team_agents",
+      "status": "done",
+      "success": true,
+      "duration_ms": 5
+    }
+  ],
+  "threads": [
+    {
+      "id": "mcpt_existing_participants",
+      "agent_id": "ceo",
+      "agent_name": "CEO Orchestrator",
+      "title": "Thread with existing participants",
+      "started_at": "2026-12-10T10:03:00Z",
+      "last_at": "2026-12-10T10:03:00Z",
+      "call_count": 1,
+      "participants": ["ceo", "builder"]
+    },
+    {
+      "id": "mcpt_old_ceo",
+      "agent_id": "ceo",
+      "agent_name": "CEO Orchestrator",
+      "title": "Old thread without participants",
+      "started_at": "2026-12-10T10:01:00Z",
+      "last_at": "2026-12-10T10:02:00Z",
+      "call_count": 2
+    }
+  ],
+  "current": {
+    "ceo": "mcpt_old_ceo"
+  }
+}`
+	if err := os.WriteFile(histPath, []byte(oldV2JSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(mcpCfgPath)
+	th, calls, ok := mgr.GetThread("mcpt_old_ceo")
+	if !ok {
+		t.Fatal("expected old v2 thread without participants field to load")
+	}
+	if len(calls) != 2 || calls[0].DelegatedBy != "" {
+		t.Fatalf("unexpected calls loaded from old v2 history: %+v", calls)
+	}
+	if !reflect.DeepEqual(th.Participants, []string{"ceo", "ui"}) {
+		t.Fatalf("expected derived participants [ceo ui], got %+v", th.Participants)
+	}
+
+	existingTh, _, okExisting := mgr.GetThread("mcpt_existing_participants")
+	if !okExisting {
+		t.Fatal("expected thread with existing participants to load")
+	}
+	if !reflect.DeepEqual(existingTh.Participants, []string{"ceo", "builder"}) {
+		t.Fatalf("expected existing participants [ceo builder] untouched, got %+v", existingTh.Participants)
+	}
+}
+
+func TestMCPTeamThreadTitleAndPreviewNeverLeakRawToolNames(t *testing.T) {
+	mgr, _, _, tok := setupTestManager(t, true)
+	agentsPath := os.Getenv("APW_GLOBAL_AGENTS_PATH")
+	if err := os.WriteFile(agentsPath, []byte(`{"agents":[
+		{"id":"builder","name":"Core Builder","role":"Go Engineer","system_prompt":"Write clean Go."},
+		{"id":"ui","name":"UI","role":"Frontend Designer","system_prompt":"Polish UI components."},
+		{"id":"auditor","name":"Quality Auditor","role":"Reviewer","system_prompt":"Verify diffs and tests."}
+	]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := mgr.Handler()
+
+	// 1. Thread starts with list_team_agents: provisional title & preview must be humanized, never raw snake_case.
+	rosterRec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 600, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "list_team_agents",
+			"arguments": map[string]any{},
+		},
+	})
+	if rosterRec.Code != http.StatusOK || strings.Contains(rosterRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected list_team_agents to succeed, got %s", rosterRec.Body.String())
+	}
+
+	snap1 := mgr.Status()
+	ceoThreadID := snap1.CurrentThreads["ceo"]
+	if ceoThreadID == "" {
+		t.Fatal("expected ceo thread to be created")
+	}
+	rosterCall := snap1.RecentCalls[0]
+	if isRawSnakeCaseToolName(rosterCall.PromptText) || strings.Contains(rosterCall.PromptText, "list_team_agents") {
+		t.Fatalf("expected humanized prompt_text for list_team_agents, got %q", rosterCall.PromptText)
+	}
+	th1, _, ok := mgr.GetThread(ceoThreadID)
+	if !ok {
+		t.Fatal("expected ceo thread in GetThread")
+	}
+	if th1.Title == "" || isRawSnakeCaseToolName(th1.Title) || strings.Contains(th1.Title, "list_team_agents") {
+		t.Fatalf("expected non-raw provisional thread title after list_team_agents, got %q", th1.Title)
+	}
+	if th1.Preview == "" || isRawSnakeCaseToolName(th1.Preview) || strings.Contains(th1.Preview, "list_team_agents") {
+		t.Fatalf("expected non-raw provisional thread preview after list_team_agents, got %q", th1.Preview)
+	}
+
+	// 2. First handoff upgrades provisional title & preview to the first handoff task.
+	handoff1Rec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 601, "method": "tools/call",
+		"params": map[string]any{
+			"name": "delegate_as_agent",
+			"arguments": map[string]any{
+				"agent_id": "ui",
+				"task":     "Fix sidebar truncation",
+			},
+		},
+	})
+	if handoff1Rec.Code != http.StatusOK || strings.Contains(handoff1Rec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected first handoff to succeed, got %s", handoff1Rec.Body.String())
+	}
+	th2, _, _ := mgr.GetThread(ceoThreadID)
+	if th2.Title != "Fix sidebar truncation" {
+		t.Fatalf("expected thread title to upgrade to first handoff task, got %q", th2.Title)
+	}
+	if th2.Preview != "Fix sidebar truncation" {
+		t.Fatalf("expected thread preview to match latest handoff, got %q", th2.Preview)
+	}
+
+	// 3. Inner read_file delegated call keeps first handoff title and avoids raw tool name in preview.
+	readInnerRec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 602, "method": "tools/call",
+		"params": map[string]any{
+			"name": "delegate_as_agent",
+			"arguments": map[string]any{
+				"agent_id":  "ui",
+				"task":      "Inspect hello.go",
+				"tool":      "read_file",
+				"arguments": map[string]any{"path": "src/hello.go"},
+			},
+		},
+	})
+	if readInnerRec.Code != http.StatusOK || strings.Contains(readInnerRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected delegated read_file to succeed, got %s", readInnerRec.Body.String())
+	}
+	th3, _, _ := mgr.GetThread(ceoThreadID)
+	if th3.Title != "Fix sidebar truncation" {
+		t.Fatalf("expected thread title to stay on first handoff task, got %q", th3.Title)
+	}
+	if isRawSnakeCaseToolName(th3.Preview) || strings.Contains(th3.Preview, "read_file") {
+		t.Fatalf("expected thread preview not to leak raw read_file, got %q", th3.Preview)
+	}
+
+	// 4. Second handoff updates preview to latest handoff while preserving first handoff as title.
+	handoff2Rec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 603, "method": "tools/call",
+		"params": map[string]any{
+			"name": "delegate_as_agent",
+			"arguments": map[string]any{
+				"agent_id": "auditor",
+				"task":     "Verify tests",
+			},
+		},
+	})
+	if handoff2Rec.Code != http.StatusOK || strings.Contains(handoff2Rec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected second handoff to succeed, got %s", handoff2Rec.Body.String())
+	}
+	th4, _, _ := mgr.GetThread(ceoThreadID)
+	if th4.Title != "Fix sidebar truncation" {
+		t.Fatalf("expected second handoff NOT to overwrite first handoff title, got %q", th4.Title)
+	}
+	if th4.Preview != "Verify tests" {
+		t.Fatalf("expected second handoff to update preview, got %q", th4.Preview)
+	}
+
+	// 5. Inner search_code keeps title and avoids raw snake_case preview.
+	searchRec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 604, "method": "tools/call",
+		"params": map[string]any{
+			"name": "delegate_as_agent",
+			"arguments": map[string]any{
+				"agent_id":  "auditor",
+				"task":      "Search Hello symbol",
+				"tool":      "search_code",
+				"arguments": map[string]any{"query": "Hello"},
+			},
+		},
+	})
+	if searchRec.Code != http.StatusOK || strings.Contains(searchRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected delegated search_code to succeed, got %s", searchRec.Body.String())
+	}
+	th5, _, _ := mgr.GetThread(ceoThreadID)
+	if th5.Title != "Fix sidebar truncation" {
+		t.Fatalf("expected title preserved after search_code, got %q", th5.Title)
+	}
+	if isRawSnakeCaseToolName(th5.Preview) || strings.Contains(th5.Preview, "search_code") {
+		t.Fatalf("expected preview not to leak raw search_code, got %q", th5.Preview)
+	}
+
+	// 6. finish_turn updates preview to the first meaningful bullet line (skipping "**ทำอะไร**" heading).
+	finishRec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 605, "method": "tools/call",
+		"params": map[string]any{
+			"name": "finish_turn",
+			"arguments": map[string]any{
+				"summary": "**ทำอะไร**\n- ปรับป้ายทีมในแถบข้าง\n\n**ตรวจแล้ว**\n- ผ่าน",
+			},
+		},
+	})
+	if finishRec.Code != http.StatusOK || strings.Contains(finishRec.Body.String(), `"isError":true`) {
+		t.Fatalf("expected finish_turn to succeed, got %s", finishRec.Body.String())
+	}
+	th6, _, _ := mgr.GetThread(ceoThreadID)
+	if th6.Title != "Fix sidebar truncation" {
+		t.Fatalf("expected finish_turn not to overwrite thread title, got %q", th6.Title)
+	}
+	if th6.Preview != "ปรับป้ายทีมในแถบข้าง" {
+		t.Fatalf("expected finish_turn preview to skip heading and strip markdown, got %q", th6.Preview)
+	}
+
+	// 7. Loading legacy v2 history with raw tool name titles sanitizes Title and backfills Preview.
+	tmpHist := t.TempDir()
+	mcpCfgPath := filepath.Join(tmpHist, "mcp.json")
+	histPath := filepath.Join(tmpHist, "mcp-history.json")
+	legacyRawV2 := `{
+  "version": 2,
+  "calls": [
+    {
+      "id": "c-finish",
+      "timestamp": "2026-12-14T09:04:00Z",
+      "agent_id": "ceo",
+      "agent_name": "CEO Orchestrator",
+      "thread_id": "mcpt_raw_team",
+      "tool": "finish_turn",
+      "status": "done",
+      "success": true,
+      "summary": "**What was done**\n- Polished team chip"
+    },
+    {
+      "id": "c-handoff",
+      "timestamp": "2026-12-14T09:02:00Z",
+      "agent_id": "ui",
+      "agent_name": "UI",
+      "delegated_by": "ceo",
+      "delegated_by_name": "CEO Orchestrator",
+      "thread_id": "mcpt_raw_team",
+      "tool": "delegate_as_agent",
+      "status": "done",
+      "success": true,
+      "args_preview": "{\"agent_id\":\"ui\",\"task\":\"Update sidebar\"}"
+    },
+    {
+      "id": "c-roster",
+      "timestamp": "2026-12-14T09:01:00Z",
+      "agent_id": "ceo",
+      "agent_name": "CEO Orchestrator",
+      "thread_id": "mcpt_raw_team",
+      "tool": "list_team_agents",
+      "prompt_text": "list_team_agents",
+      "status": "done",
+      "success": true
+    },
+    {
+      "id": "c-solo-roster",
+      "timestamp": "2026-12-14T08:01:00Z",
+      "agent_id": "ceo",
+      "agent_name": "CEO Orchestrator",
+      "thread_id": "mcpt_raw_solo",
+      "tool": "list_team_agents",
+      "prompt_text": "list_team_agents",
+      "status": "done",
+      "success": true
+    }
+  ],
+  "threads": [
+    {
+      "id": "mcpt_raw_team",
+      "agent_id": "ceo",
+      "agent_name": "CEO Orchestrator",
+      "title": "list_team_agents",
+      "started_at": "2026-12-14T09:01:00Z",
+      "last_at": "2026-12-14T09:04:00Z",
+      "call_count": 3
+    },
+    {
+      "id": "mcpt_raw_solo",
+      "agent_id": "ceo",
+      "agent_name": "CEO Orchestrator",
+      "title": "list_team_agents",
+      "started_at": "2026-12-14T08:01:00Z",
+      "last_at": "2026-12-14T08:01:00Z",
+      "call_count": 1
+    }
+  ]
+}`
+	if err := os.WriteFile(histPath, []byte(legacyRawV2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewManager(mcpCfgPath)
+	teamTh, _, okTeam := reloaded.GetThread("mcpt_raw_team")
+	if !okTeam {
+		t.Fatal("expected mcpt_raw_team to load")
+	}
+	if teamTh.Title != "Update sidebar" {
+		t.Fatalf("expected sanitized thread title 'Update sidebar', got %q", teamTh.Title)
+	}
+	if teamTh.Preview != "Polished team chip" {
+		t.Fatalf("expected derived thread preview 'Polished team chip', got %q", teamTh.Preview)
+	}
+	soloTh, _, okSolo := reloaded.GetThread("mcpt_raw_solo")
+	if !okSolo {
+		t.Fatal("expected mcpt_raw_solo to load")
+	}
+	if isRawSnakeCaseToolName(soloTh.Title) || strings.Contains(soloTh.Title, "list_team_agents") {
+		t.Fatalf("expected sanitized solo thread title without raw list_team_agents, got %q", soloTh.Title)
+	}
+	if isRawSnakeCaseToolName(soloTh.Preview) || strings.Contains(soloTh.Preview, "list_team_agents") {
+		t.Fatalf("expected sanitized solo thread preview without raw list_team_agents, got %q", soloTh.Preview)
+	}
+}
+
+func TestMCPFinishTurnDescriptionMentionsStructuredSections(t *testing.T) {
+	mgr, _, _, tok := setupTestManager(t, false)
+	h := mgr.Handler()
+
+	rec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+		"jsonrpc": "2.0", "id": 600, "method": "tools/list",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on tools/list, got %d", rec.Code)
+	}
+	var listed struct {
+		Result struct {
+			Tools []ToolDefinition `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	var ft *ToolDefinition
+	for i := range listed.Result.Tools {
+		if listed.Result.Tools[i].Name == "finish_turn" {
+			ft = &listed.Result.Tools[i]
+			break
+		}
+	}
+	if ft == nil {
+		t.Fatal("expected finish_turn tool definition")
+	}
+
+	for _, needle := range []string{"What was done", "ทำอะไร", "Verified", "ตรวจแล้ว", "Remaining", "ยังเหลือ"} {
+		if !strings.Contains(ft.Description, needle) {
+			t.Fatalf("expected finish_turn Description to mention %q, got %q", needle, ft.Description)
+		}
+	}
+
+	props, _ := ft.InputSchema["properties"].(map[string]any)
+	summaryProp, _ := props["summary"].(map[string]any)
+	summaryDesc, _ := summaryProp["description"].(string)
+	for _, needle := range []string{"What was done", "ทำอะไร", "Verified", "ตรวจแล้ว", "Remaining", "ยังเหลือ", "not verified", "none"} {
+		if !strings.Contains(summaryDesc, needle) {
+			t.Fatalf("expected finish_turn summary description to mention %q, got %q", needle, summaryDesc)
+		}
+	}
+}
+
+
 
 

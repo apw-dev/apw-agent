@@ -109,6 +109,83 @@ func TestRunnerKillsDescendantsOnCancelAndParentExit(t *testing.T) {
 	}
 }
 
+func TestStartInJobKillsDescendantsOnKillAndClose(t *testing.T) {
+	if _, err := StartInJob(nil); err == nil {
+		t.Fatal("expected error for nil cmd")
+	}
+
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, closeDirectly := range []bool{false, true} {
+		root := t.TempDir()
+		heartbeat := filepath.Join(root, "heartbeat")
+		exit := filepath.Join(root, "exit")
+
+		cmd := exec.Command(bin, "-test.run=^TestProcessFixture$")
+		cmd.Env = append(os.Environ(), "APW_PROCESS_FIXTURE=parent", "APW_HEARTBEAT="+heartbeat, "APW_PARENT_EXIT="+exit)
+		var output Buffer
+		cmd.Stdout = &output
+		cmd.Stderr = &output
+
+		job, err := StartInJob(cmd)
+		if err != nil {
+			t.Fatalf("StartInJob failed: %v", err)
+		}
+
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(heartbeat); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = job.Close()
+				_ = cmd.Wait()
+				t.Fatalf("child did not start: %s", output.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+
+		if closeDirectly {
+			if err := job.Close(); err != nil {
+				t.Fatalf("job.Close failed: %v", err)
+			}
+			// Idempotent close
+			if err := job.Close(); err != nil {
+				t.Fatalf("second job.Close failed: %v", err)
+			}
+		} else {
+			if err := job.Kill(); err != nil {
+				_ = job.Close()
+				t.Fatalf("job.Kill failed: %v", err)
+			}
+		}
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = job.Close()
+			t.Fatal("StartInJob process did not terminate")
+		}
+		if err := job.Close(); err != nil {
+			t.Fatalf("final job.Close failed: %v", err)
+		}
+
+		time.Sleep(100 * time.Millisecond)
+		before, _ := os.ReadFile(heartbeat)
+		time.Sleep(100 * time.Millisecond)
+		after, _ := os.ReadFile(heartbeat)
+		if string(before) != string(after) {
+			t.Fatal("descendant survived StartInJob Kill/Close")
+		}
+	}
+}
+
 func TestBufferBoundsOutput(t *testing.T) {
 	b := Buffer{Limit: 3}
 	n, err := b.Write([]byte("abcdef"))

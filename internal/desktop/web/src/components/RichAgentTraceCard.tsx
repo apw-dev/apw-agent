@@ -22,7 +22,8 @@ import {
   WrapText,
 } from 'lucide-react';
 import { cn } from '../framework/primitives';
-import type { AgentProfile, MCPCallLog, MCPCommitSnapshot, MCPTraceStep } from '../lib/api';
+import { resolveAgentProfileById } from '../lib/agentIdentity';
+import type { AgentProfile, MCPCallLog, MCPCommitSnapshot, MCPThread, MCPTraceStep } from '../lib/api';
 import { evaluateFinishEvidence, resolveFinishClientName, type FinishEvidence } from '../lib/finishEvidence';
 import { formatClock } from '../lib/time';
 import type { LangMode } from '../types/workspace';
@@ -874,6 +875,47 @@ export function isMcpFinishCall(call?: MCPCallLog | null): boolean {
   return call.tool === 'finish_turn' || call.kind === 'finish';
 }
 
+function parseArgsPreviewObject(argsPreview?: string): Record<string, unknown> | null {
+  if (!argsPreview) return null;
+  try {
+    const parsed = JSON.parse(argsPreview);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isMcpHandoffCall(call?: MCPCallLog | null): boolean {
+  if (!call || call.tool !== 'delegate_as_agent') return false;
+  const parsed = parseArgsPreviewObject(call.args_preview);
+  const inner = typeof parsed?.tool === 'string' ? parsed.tool.trim() : '';
+  return !inner;
+}
+
+function parseHandoffTaskText(call: MCPCallLog): string {
+  const parsed = parseArgsPreviewObject(call.args_preview);
+  if (typeof parsed?.task === 'string' && parsed.task.trim()) {
+    return parsed.task.trim();
+  }
+  if (call.args_preview) {
+    const match = /"task"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(call.args_preview);
+    if (match?.[1]?.trim()) {
+      return match[1].replace(/\\(.)/g, '$1').trim();
+    }
+  }
+  const prompt = (call.prompt_text || '').trim();
+  if (prompt) {
+    const arrowPrefix = /^\[[^\]]*→[^\]]*\]\s*(.+)$/s.exec(prompt);
+    if (arrowPrefix?.[1]?.trim()) {
+      return arrowPrefix[1].trim();
+    }
+    return prompt;
+  }
+  return (call.summary || '').trim();
+}
+
 function getFinishTurnStatus(call?: MCPCallLog | null): McpFinishStatus {
   if (!call) return 'done';
   if (!call.success || call.status === 'failed' || call.status === 'error') {
@@ -905,6 +947,9 @@ export interface McpTurnGroup {
   id: string;
   agentId: string;
   agentName: string;
+  delegatedBy?: string;
+  delegatedByName?: string;
+  isHandoff?: boolean;
   startedAt: string;
   endedAt: string;
   calls: MCPCallLog[];
@@ -917,6 +962,9 @@ export function groupMcpCallsIntoTurns(
 ): McpTurnGroup[] {
   const groups: McpTurnGroup[] = [];
   for (const call of chronologicalCalls) {
+    const curIsHandoff = isMcpHandoffCall(call);
+    const curDelegatedBy = (call.delegated_by || '').trim();
+    const curDelegatedByName = (call.delegated_by_name || '').trim();
     const ts = Date.parse(call.timestamp || '') || 0;
     const prev = groups[groups.length - 1];
     const prevLastCall = prev ? prev.calls[prev.calls.length - 1] : undefined;
@@ -924,16 +972,34 @@ export function groupMcpCallsIntoTurns(
     const prevClosedManually = Boolean(prevLastCall?.id && closedAfterCallIds?.has(prevLastCall.id));
     const prevTs = prev ? Date.parse(prev.endedAt || '') || 0 : 0;
     const sameAgent = Boolean(prev && prev.agentId.toLowerCase() === (call.agent_id || '').toLowerCase());
+    const sameDelegatedBy = Boolean(
+      prev && (prev.delegatedBy || '').toLowerCase() === curDelegatedBy.toLowerCase()
+    );
     const withinWindow = prev && (ts === 0 || prevTs === 0 || Math.abs(ts - prevTs) <= gapMs);
 
-    if (prev && !prevClosedByFinish && !prevClosedManually && sameAgent && withinWindow) {
+    if (
+      prev &&
+      !prev.isHandoff &&
+      !curIsHandoff &&
+      !prevClosedByFinish &&
+      !prevClosedManually &&
+      sameAgent &&
+      sameDelegatedBy &&
+      withinWindow
+    ) {
       prev.calls.push(call);
       if (call.timestamp) prev.endedAt = call.timestamp;
+      if (!prev.delegatedByName && curDelegatedByName) {
+        prev.delegatedByName = curDelegatedByName;
+      }
     } else {
       groups.push({
         id: call.id,
         agentId: call.agent_id || '',
         agentName: call.agent_name || 'Agent',
+        ...(curDelegatedBy ? { delegatedBy: curDelegatedBy } : {}),
+        ...(curDelegatedByName ? { delegatedByName: curDelegatedByName } : {}),
+        ...(curIsHandoff ? { isHandoff: true } : {}),
         startedAt: call.timestamp || '',
         endedAt: call.timestamp || '',
         calls: [call],
@@ -942,6 +1008,79 @@ export function groupMcpCallsIntoTurns(
   }
   return groups;
 }
+
+export const McpHandoffBubble = React.memo(function McpHandoffBubble({
+  lang,
+  call,
+  allAgents,
+  leadAgent,
+}: {
+  lang: LangMode;
+  call: MCPCallLog;
+  allAgents: AgentProfile[];
+  leadAgent?: AgentProfile;
+}) {
+  const tr = (en: string, th: string) => (lang === 'th' ? th : en);
+  const effectiveLead = React.useMemo<AgentProfile>(
+    () =>
+      leadAgent ||
+      allAgents.find(
+        (a) => a.is_lead || a.tier === 'ceo' || a.tier === 'lead' || a.id.toLowerCase() === 'ceo'
+      ) || { id: 'ceo', name: 'CEO Orchestrator' },
+    [leadAgent, allAgents]
+  );
+  const fromResolved = React.useMemo(
+    () =>
+      resolveAgentProfileById({
+        agentId: call.delegated_by || effectiveLead.id,
+        explicitName: call.delegated_by_name,
+        agents: allAgents,
+        leadAgent: effectiveLead,
+      }),
+    [call.delegated_by, call.delegated_by_name, allAgents, effectiveLead]
+  );
+  const toResolved = React.useMemo(
+    () =>
+      resolveAgentProfileById({
+        agentId: call.agent_id,
+        explicitName: call.agent_name,
+        agents: allAgents,
+        leadAgent: effectiveLead,
+      }),
+    [call.agent_id, call.agent_name, allAgents, effectiveLead]
+  );
+  const taskText = React.useMemo(() => parseHandoffTaskText(call), [call]);
+  const timeLabel = React.useMemo(() => formatClock(call.timestamp), [call.timestamp]);
+
+  return (
+    <div
+      data-testid="mcp-handoff-bubble"
+      className="flex items-start gap-2.5 rounded-2xl border border-zinc-200/70 bg-zinc-50/70 px-3.5 py-2.5 dark:border-zinc-800/70 dark:bg-zinc-900/45"
+    >
+      <AgentAvatar avatar={profileToAvatarConfig(fromResolved.profile)} size="xs" className="mt-0.5" />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-1.5 text-[0.8125rem]">
+          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+            {fromResolved.displayName} → {toResolved.displayName}
+          </span>
+          <span className="rounded bg-zinc-200/70 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+            {tr('Handoff', 'ส่งต่อ')}
+          </span>
+          {timeLabel && (
+            <span className="text-[11px] tabular-nums text-zinc-400 dark:text-zinc-500">
+              · {timeLabel}
+            </span>
+          )}
+        </div>
+        {taskText && (
+          <p className="mt-0.5 whitespace-pre-wrap break-words text-[0.875rem] leading-snug text-zinc-700 dark:text-zinc-300">
+            {taskText}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+});
 
 function parseReadLineRange(argsPreview?: string): string {
   if (!argsPreview) return '';
@@ -999,6 +1138,295 @@ function formatTraceRowLabel(call: MCPCallLog, isRunning = false): string {
   }
 }
 
+const RAW_SNAKE_TOOL_RE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+const BOILERPLATE_MCP_TOOLS = new Set(['list_team_agents', 'workspace_info']);
+const PROVISIONAL_MCP_LABELS = new Set([
+  'list_team_agents',
+  'workspace_info',
+  'inspect apw team roster',
+  'ดูรายชื่อทีม apw',
+  'inspect workspace info',
+  'ดูข้อมูลโปรเจกต์',
+  'mcp chat',
+  'แชท mcp',
+  'untitled thread',
+]);
+
+const FINISH_HEADING_ONLY_RE =
+  /^(?:ทำอะไร|ตรวจแล้ว|สิ่งที่ตรวจ|ผลการตรวจ|ยังเหลือ|สิ่งที่เหลือ|สรุป|รายละเอียด|what\s+was\s+done|what\s+changed|done|changes|verified|testing|tests|remaining|next\s+steps?|summary|notes?)[:：\s-]*$/i;
+const FINISH_HEADING_PREFIX_RE =
+  /^(?:ทำอะไร|ตรวจแล้ว|ยังเหลือ|สรุป|what\s+was\s+done|verified|remaining|summary)\s*[:：]\s*/i;
+
+/** Detect raw snake_case MCP tool identifiers so they never leak directly into UI chrome. */
+export function isRawSnakeCaseToolName(value?: string | null): boolean {
+  const trimmed = (value || '').trim();
+  return Boolean(trimmed) && RAW_SNAKE_TOOL_RE.test(trimmed);
+}
+
+/** Map a raw MCP tool name to a concise human-readable label. */
+export function humanizeMcpToolName(tool?: string | null, lang: LangMode = 'en'): string {
+  const tr = (en: string, th: string) => (lang === 'th' ? th : en);
+  const raw = (tool || '').trim();
+  const normalized = raw.toLowerCase();
+  switch (normalized) {
+    case 'list_team_agents':
+      return tr('Inspect APW team roster', 'ดูรายชื่อทีม APW');
+    case 'workspace_info':
+      return tr('Inspect workspace info', 'ดูข้อมูลโปรเจกต์');
+    case 'list_files':
+      return tr('Browse workspace files', 'ดูรายการไฟล์ในโปรเจกต์');
+    case 'read_file':
+      return tr('Read file', 'อ่านไฟล์');
+    case 'batch_read_files':
+      return tr('Read multiple files', 'อ่านหลายไฟล์');
+    case 'search_code':
+      return tr('Search codebase', 'ค้นหาโค้ด');
+    case 'write_file':
+      return tr('Write file', 'เขียนไฟล์');
+    case 'patch_file':
+      return tr('Patch file', 'แก้ไขไฟล์');
+    case 'run_command':
+      return tr('Run command', 'รันคำสั่ง');
+    case 'git_diff':
+      return tr('Inspect git diff', 'ดูการเปลี่ยนแปลง Git');
+    case 'delegate_as_agent':
+      return tr('Delegate task to teammate', 'มอบหมายงานให้เพื่อนร่วมทีม');
+    case 'get_task_status':
+      return tr('Check background task status', 'เช็กสถานะงาน');
+    case 'finish_turn':
+      return tr('Summarize turn', 'สรุปงานรอบนี้');
+    default: {
+      if (!raw) return tr('MCP chat', 'แชท MCP');
+      if (!isRawSnakeCaseToolName(raw)) return raw;
+      const spaced = raw.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!spaced) return tr('MCP chat', 'แชท MCP');
+      return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+    }
+  }
+}
+
+function stripInlineMarkdownPreview(line: string): string {
+  return line
+    .trim()
+    .replace(/^(?:>+\s*|#{1,6}\s*|[-*•+]\s+|\d+[.)]\s+)+/, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(^|\s)_([^_\n]+)_(?=$|\s|[.,!?;:])/g, '$1$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Clean arbitrary MCP title/preview text to a single plain-text line without raw snake_case leakage. */
+export function sanitizeMcpDisplayText(raw?: string | null, lang: LangMode = 'en'): string {
+  const value = (raw || '').trim();
+  if (!value) return '';
+  if (isRawSnakeCaseToolName(value)) {
+    return humanizeMcpToolName(value, lang);
+  }
+  const lines = value.split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('```') || /^[-*_]{3,}$/.test(trimmed)) continue;
+    const stripped = stripInlineMarkdownPreview(trimmed);
+    if (!stripped) continue;
+    if (isRawSnakeCaseToolName(stripped)) {
+      return humanizeMcpToolName(stripped, lang);
+    }
+    return stripped;
+  }
+  return '';
+}
+
+function isProvisionalMcpText(raw?: string | null): boolean {
+  const clean = stripInlineMarkdownPreview(raw || '').toLowerCase();
+  if (!clean) return true;
+  if (isRawSnakeCaseToolName(clean)) return true;
+  return PROVISIONAL_MCP_LABELS.has(clean);
+}
+
+/** Extract the raw markdown summary text from a finish_turn call. */
+export function getFinishSummarySource(call?: MCPCallLog | null): string {
+  if (!call) return '';
+  const direct = (call.output || call.summary || '').trim();
+  if (direct) return direct;
+  const parsed = parseArgsPreviewObject(call.args_preview);
+  if (typeof parsed?.summary === 'string' && parsed.summary.trim()) {
+    return parsed.summary.trim();
+  }
+  return '';
+}
+
+/**
+ * Extract the first meaningful summary bullet/line from a structured finish_turn payload,
+ * skipping standalone section headers such as "**ทำอะไร**" or "**What was done**".
+ */
+export function extractFinishPreviewLine(summary?: string | null): string {
+  const raw = (summary || '').trim();
+  if (!raw) return '';
+  const lines = raw.split(/\r?\n/);
+  let inCodeFence = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence || !trimmed || /^[-*_]{3,}$/.test(trimmed)) continue;
+    let stripped = stripInlineMarkdownPreview(trimmed);
+    if (!stripped) continue;
+    if (FINISH_HEADING_ONLY_RE.test(stripped)) continue;
+    stripped = stripped.replace(FINISH_HEADING_PREFIX_RE, '').trim();
+    if (!stripped || FINISH_HEADING_ONLY_RE.test(stripped)) continue;
+    if (isRawSnakeCaseToolName(stripped)) continue;
+    return stripped;
+  }
+  return '';
+}
+
+/** Produce a friendly human label for a single MCPCallLog without exposing raw snake_case names. */
+export function humanizeMcpCallLabel(call?: MCPCallLog | null, lang: LangMode = 'en'): string {
+  const tr = (en: string, th: string) => (lang === 'th' ? th : en);
+  if (!call) return tr('MCP chat', 'แชท MCP');
+  if (isMcpHandoffCall(call)) {
+    const task = sanitizeMcpDisplayText(parseHandoffTaskText(call), lang);
+    if (task) return task;
+  }
+  if ((call.tool === 'read_file' || call.tool === 'write_file' || call.tool === 'patch_file') && call.file_path?.trim()) {
+    return `${humanizeMcpToolName(call.tool, lang)} ${call.file_path.trim()}`;
+  }
+  if (call.tool === 'list_files' && call.files?.length) {
+    return tr(`Browse ${call.files.length} files`, `ดูรายการไฟล์ ${call.files.length} รายการ`);
+  }
+  if (call.tool === 'batch_read_files' && call.files?.length) {
+    return tr(`Read ${call.files.length} files`, `อ่าน ${call.files.length} ไฟล์`);
+  }
+  return humanizeMcpToolName(call.tool, lang);
+}
+
+/** Normalize a list of MCP calls (newest-first or chronological) into chronological order (oldest first). */
+export function orderMcpCallsChronologically(calls: MCPCallLog[]): MCPCallLog[] {
+  if (calls.length <= 1) return calls;
+  const parsed = calls.map((call) => ({
+    call,
+    ts: call.timestamp ? Date.parse(call.timestamp) : Number.NaN,
+  }));
+  const validTs = parsed.filter((item) => Number.isFinite(item.ts));
+  const looksNewestFirst =
+    validTs.length >= 2 && validTs[0].ts > validTs[validTs.length - 1].ts;
+  const base = looksNewestFirst ? [...parsed].reverse() : [...parsed];
+  base.sort((a, b) => {
+    if (Number.isFinite(a.ts) && Number.isFinite(b.ts) && a.ts !== b.ts) {
+      return a.ts - b.ts;
+    }
+    return 0;
+  });
+  return base.map((item) => item.call);
+}
+
+function extractCleanCallPromptText(call: MCPCallLog, lang: LangMode): string {
+  const rawPrompt = (call.prompt_text || '').trim();
+  if (!rawPrompt) return '';
+  const withoutArrow = rawPrompt.replace(/^\[[^\]]*→[^\]]*\]\s*/, '').trim();
+  if (!withoutArrow || isProvisionalMcpText(withoutArrow)) return '';
+  if (BOILERPLATE_MCP_TOOLS.has(call.tool)) return '';
+  if (isRawSnakeCaseToolName(withoutArrow)) return '';
+  return sanitizeMcpDisplayText(withoutArrow, lang);
+}
+
+/**
+ * Derive the display title for a thread divider/header:
+ * prefers explicit non-provisional thread title, else first handoff task,
+ * else first meaningful prompt_text, else a humanized label (never raw snake_case).
+ */
+export function deriveMcpThreadTitle(
+  chronologicalCalls: MCPCallLog[],
+  thread?: Pick<MCPThread, 'title'> | null,
+  lang: LangMode = 'en'
+): string {
+  const tr = (en: string, th: string) => (lang === 'th' ? th : en);
+  const explicit = (thread?.title || '').trim();
+  if (explicit && !isProvisionalMcpText(explicit)) {
+    return sanitizeMcpDisplayText(explicit, lang);
+  }
+  if (chronologicalCalls.length > 0) {
+    for (const call of chronologicalCalls) {
+      if (isMcpHandoffCall(call)) {
+        const task = sanitizeMcpDisplayText(parseHandoffTaskText(call), lang);
+        if (task) return task;
+      }
+    }
+    for (const call of chronologicalCalls) {
+      const prompt = extractCleanCallPromptText(call, lang);
+      if (prompt) return prompt;
+    }
+    const firstMeaningful = chronologicalCalls.find((c) => !BOILERPLATE_MCP_TOOLS.has(c.tool));
+    if (firstMeaningful) {
+      return humanizeMcpCallLabel(firstMeaningful, lang);
+    }
+    return humanizeMcpCallLabel(chronologicalCalls[0], lang);
+  }
+  if (explicit) {
+    return isRawSnakeCaseToolName(explicit)
+      ? humanizeMcpToolName(explicit, lang)
+      : sanitizeMcpDisplayText(explicit, lang);
+  }
+  return tr('MCP chat', 'แชท MCP');
+}
+
+/**
+ * Derive the sidebar row preview text:
+ * latest finish_turn summary (skipping headings) -> latest handoff task ->
+ * latest meaningful prompt text -> humanized tool label (never raw snake_case).
+ */
+export function deriveMcpThreadPreview(
+  chronologicalCalls: MCPCallLog[],
+  thread?: Pick<MCPThread, 'title' | 'preview'> | null,
+  lang: LangMode = 'en'
+): string {
+  const tr = (en: string, th: string) => (lang === 'th' ? th : en);
+  if (chronologicalCalls.length > 0) {
+    for (let i = chronologicalCalls.length - 1; i >= 0; i--) {
+      const call = chronologicalCalls[i];
+      if (isMcpFinishCall(call)) {
+        const line = extractFinishPreviewLine(getFinishSummarySource(call));
+        if (line) return line;
+      }
+    }
+    for (let i = chronologicalCalls.length - 1; i >= 0; i--) {
+      const call = chronologicalCalls[i];
+      if (isMcpHandoffCall(call)) {
+        const task = sanitizeMcpDisplayText(parseHandoffTaskText(call), lang);
+        if (task) return task;
+      }
+    }
+    for (let i = chronologicalCalls.length - 1; i >= 0; i--) {
+      const prompt = extractCleanCallPromptText(chronologicalCalls[i], lang);
+      if (prompt) return prompt;
+    }
+    for (let i = chronologicalCalls.length - 1; i >= 0; i--) {
+      const call = chronologicalCalls[i];
+      if (!BOILERPLATE_MCP_TOOLS.has(call.tool)) {
+        return humanizeMcpCallLabel(call, lang);
+      }
+    }
+    return humanizeMcpCallLabel(chronologicalCalls[chronologicalCalls.length - 1], lang);
+  }
+  const explicitPreview = (thread?.preview || '').trim();
+  if (explicitPreview) {
+    return sanitizeMcpDisplayText(explicitPreview, lang);
+  }
+  const explicitTitle = (thread?.title || '').trim();
+  if (explicitTitle) {
+    return isRawSnakeCaseToolName(explicitTitle)
+      ? humanizeMcpToolName(explicitTitle, lang)
+      : sanitizeMcpDisplayText(explicitTitle, lang);
+  }
+  return tr('MCP chat', 'แชท MCP');
+}
+
 /** Render Markdown inline backticks from backend prompt_text as inline code spans instead of literal backticks. */
 function renderInlineCodeInLabel(text: string): React.ReactNode {
   if (!text.includes('`')) {
@@ -1027,6 +1455,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   group,
   agent,
   allAgents,
+  leadAgent,
   isLatest = false,
   isManuallyClosed = false,
   onEndRound,
@@ -1038,6 +1467,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   group: McpTurnGroup;
   agent: AgentProfile;
   allAgents: AgentProfile[];
+  leadAgent?: AgentProfile;
   isLatest?: boolean;
   isManuallyClosed?: boolean;
   onEndRound?: (lastCallId: string) => void;
@@ -1071,6 +1501,40 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
     () => (finishCall ? evaluateFinishEvidence(group.calls) : { status: 'none' }),
     [finishCall, group.calls]
   );
+
+  const delegatedBy = React.useMemo(
+    () =>
+      (group.delegatedBy || group.calls.find((c) => Boolean(c.delegated_by?.trim()))?.delegated_by || '').trim(),
+    [group.delegatedBy, group.calls]
+  );
+  const delegatedByName = React.useMemo(
+    () =>
+      (
+        group.delegatedByName ||
+        group.calls.find((c) => Boolean(c.delegated_by_name?.trim()))?.delegated_by_name ||
+        ''
+      ).trim(),
+    [group.delegatedByName, group.calls]
+  );
+  const actingAsLabel = React.useMemo(() => {
+    if (!delegatedBy) return '';
+    const effectiveLead: AgentProfile =
+      leadAgent ||
+      allAgents.find(
+        (a) => a.is_lead || a.tier === 'ceo' || a.tier === 'lead' || a.id.toLowerCase() === 'ceo'
+      ) || { id: 'ceo', name: 'CEO Orchestrator' };
+    const leadResolved = resolveAgentProfileById({
+      agentId: delegatedBy,
+      explicitName: delegatedByName,
+      agents: allAgents,
+      leadAgent: effectiveLead,
+    });
+    const rawClientName = group.calls.find((c) => Boolean(c.client_name?.trim()))?.client_name;
+    const actorName = resolveFinishClientName(rawClientName, leadResolved.displayName, lang);
+    return lang === 'th'
+      ? `${actorName} ทำในบท ${agent.name}`
+      : `${actorName} acting as ${agent.name}`;
+  }, [delegatedBy, delegatedByName, leadAgent, allAgents, group.calls, agent.name, lang]);
 
   const revealEvidenceCall = React.useCallback((callId: string) => {
     if (!callId) return;
@@ -1212,8 +1676,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   const hiddenCount = traceCalls.length - visibleRows.length;
 
   const finishSummaryText = React.useMemo(() => {
-    if (!finishCall) return '';
-    return finishCall.output || finishCall.summary || '';
+    return getFinishSummarySource(finishCall);
   }, [finishCall]);
 
   const finishFiles = React.useMemo(() => {
@@ -1534,6 +1997,14 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
       <div className="flex flex-wrap items-center gap-2 text-[0.875rem]">
         <AgentAvatar avatar={profileToAvatarConfig(agent)} size="sm" />
         <span className="font-semibold text-zinc-900 dark:text-zinc-100">{agent.name}</span>
+        {actingAsLabel && (
+          <span
+            data-testid="mcp-acting-as-label"
+            className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 dark:bg-zinc-800/80 dark:text-zinc-400"
+          >
+            {actingAsLabel}
+          </span>
+        )}
         {timeLabel && <span className="text-[0.8125rem] tabular-nums text-zinc-400 dark:text-zinc-500">· {timeLabel}</span>}
         <span className="text-[0.8125rem] font-medium text-zinc-500 dark:text-zinc-400">
           MCP
@@ -1714,12 +2185,13 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
                 )}
               </div>
               {finishSummaryText && (
-                <div className="text-[0.96875rem] leading-[1.6] text-zinc-800 dark:text-zinc-200">
+                <div className="text-[0.9375rem] leading-[1.55] text-zinc-800 dark:text-zinc-200">
                   <MarkdownContent
                     content={finishSummaryText}
                     agents={allAgents}
                     onOpenFile={onOpenFile}
                     onSelectAgent={onSelectAgent}
+                    compact
                   />
                 </div>
               )}
@@ -1751,12 +2223,13 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
             </div>
           ) : (
             /* Clear Markdown Summary */
-            <div className="text-[0.96875rem] leading-[1.6] text-zinc-800 dark:text-zinc-200">
+            <div className="text-[0.9375rem] leading-[1.55] text-zinc-800 dark:text-zinc-200">
               <MarkdownContent
                 content={summaryMarkdown}
                 agents={allAgents}
                 onOpenFile={onOpenFile}
                 onSelectAgent={onSelectAgent}
+                compact
               />
             </div>
           )}

@@ -312,14 +312,14 @@ func toolDefinitionsFor(skipClientConfirm bool) []ToolDefinition {
 		},
 		{
 			Name:        "finish_turn",
-			Description: "Call this exactly once when you have finished the user's request in this turn, right before writing your final answer. Pass a concise summary of what you did and the outcome. APW uses it to close the live turn and record your final answer.",
+			Description: "Call this exactly once when you have finished the user's request in this turn, right before writing your final answer. Pass a short structured Markdown summary in the user's language with three brief bullet sections: **ทำอะไร** / **What was done** (1-4 bullets), **ตรวจแล้ว** / **Verified** (commands actually run and their result, or \"not verified\"), and **ยังเหลือ** / **Remaining** (open items or \"none\"). Keep it short — no essays, and do not repeat the file list since files_changed is separate. APW uses it to close the live turn and record your final answer.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"summary"},
 				"properties": map[string]any{
 					"summary": map[string]any{
 						"type":        "string",
-						"description": "Concise final answer/summary of what you did and the outcome (max ~8000 chars kept)",
+						"description": "Short structured Markdown summary in the user's language with three bullet sections (no essays, do not repeat files listed in files_changed; max ~8000 chars kept):\n**ทำอะไร** / **What was done** – 1-4 bullets\n**ตรวจแล้ว** / **Verified** – commands actually run and their result, or \"not verified\"\n**ยังเหลือ** / **Remaining** – open items or \"none\"",
 					},
 					"files_changed": map[string]any{
 						"type":        "array",

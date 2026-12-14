@@ -714,6 +714,45 @@ export default function App() {
     void loadAll();
   }, [loadAll]);
 
+  const daemonRunning = Boolean(status?.daemon_running);
+
+  // Poll /api/status cheaply so the NavRail connection indicator turns green once apwd is ready.
+  React.useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    const intervalMs = daemonRunning ? 30_000 : 5_000;
+    const pollStatus = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const res = await getAPI<StatusPayload>('/api/status');
+        if (cancelled || unmountedRef.current || !res.ok || !res.data) return;
+        const next = res.data;
+        setStatus((prev) => {
+          if (prev) {
+            try {
+              if (JSON.stringify(prev) === JSON.stringify(next)) {
+                return prev;
+              }
+            } catch {
+              // ignore serialization comparison failure and update state
+            }
+          }
+          return next;
+        });
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => {
+      void pollStatus();
+    }, intervalMs);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [daemonRunning]);
+
   // Poll active job + events + approvals when task is active
   React.useEffect(() => {
     if (!activeJob?.id) {
@@ -1669,6 +1708,7 @@ export default function App() {
               }}
               onNewChat={(agId, chatName) => void handleNewChat(agId, chatName)}
               mcpThreads={mcpStatus?.threads || []}
+              mcpCalls={mcpStatus?.recent_calls || []}
               activeMcpThreadId={activeMcpThreadId}
               onSelectMcpThread={handleSelectMcpThread}
               onSwitchWorkspace={async (dir) => {

@@ -21,7 +21,14 @@ func prepare(cmd *exec.Cmd, _ Limits) (*processJob, error) {
 func HideWindow(_ *exec.Cmd)                     {}
 func (j *processJob) attach(cmd *exec.Cmd) error { j.pid = cmd.Process.Pid; return nil }
 func (j *processJob) kill(cmd *exec.Cmd) error {
-	return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	pid := j.pid
+	if pid <= 0 && cmd != nil && cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
+	if pid <= 0 {
+		return nil
+	}
+	return syscall.Kill(-pid, syscall.SIGKILL)
 }
 func (j *processJob) close() {
 	if j.pid > 0 {

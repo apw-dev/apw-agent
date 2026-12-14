@@ -24,6 +24,32 @@ import { Button, cn } from '../framework/primitives';
 import type { ApprovalsPayload, MCPAgentEndpoint, MCPStatusPayload } from '../lib/api';
 import type { LangMode } from '../types/workspace';
 
+const JWT_TOKEN_RE = /\beyJ(?:[A-Za-z0-9_+/=-]+(?:\.[A-Za-z0-9_+/=-]+)+|[A-Za-z0-9_+/=-]{8,})/g;
+
+function redactTunnelSecrets(text: string): string {
+  return text.replace(JWT_TOKEN_RE, '[REDACTED]');
+}
+
+function formatTunnelError(
+  code: string | undefined,
+  rawError: string | undefined,
+  tr: (en: string, th: string) => string
+): string {
+  if (code === 'max_connections') {
+    return tr(
+      'This link already has the maximum number of connections. An old cloudflared may still be running. Stop and start the link again.',
+      'ลิงก์นี้มีการเชื่อมต่อครบโควตาแล้ว อาจมี cloudflared ค้างอยู่ ลองปิดแล้วเปิดลิงก์ใหม่'
+    );
+  }
+  if (code === 'invalid_token') {
+    return tr(
+      'Invalid permanent link token. Check your token in MCP settings.',
+      'โทเค็นลิงก์ถาวรไม่ถูกต้อง ตรวจโทเค็นในหน้าตั้งค่า MCP'
+    );
+  }
+  return redactTunnelSecrets((rawError || '').trim());
+}
+
 async function copyClipboard(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -101,10 +127,17 @@ export function McpServerView({
     if (isTunnel) setTunnelBusy(true);
     else setBusy(true);
     const res = await onAction(payload);
+    if (!res.ok && isTunnel) {
+      try {
+        await onRefresh();
+      } catch {
+        // ignore refresh failure after tunnel action error
+      }
+    }
     if (isTunnel) setTunnelBusy(false);
     else setBusy(false);
     if (!res.ok) {
-      setErrMsg(res.message);
+      setErrMsg(isTunnel ? redactTunnelSecrets(res.message) : res.message);
     } else if (okLabel) {
       setStatusMsg(okLabel);
     }
@@ -127,6 +160,16 @@ export function McpServerView({
 
   const pendingApprovals = approvals?.pending || [];
   const agents = mcp?.agents || [];
+  const permanentURL = (mcp?.custom_public_url || '').trim();
+  const activeTunnelURL = mcp?.tunnel_running ? (mcp?.tunnel_url || '').trim() : '';
+  const rawTunnelError = (mcp?.tunnel_error || '').trim();
+  const tunnelErrorText =
+    rawTunnelError || mcp?.tunnel_error_code
+      ? formatTunnelError(mcp?.tunnel_error_code, rawTunnelError, tr)
+      : '';
+  const showActionErr = Boolean(
+    errMsg && (!tunnelErrorText || errMsg.trim() !== redactTunnelSecrets(rawTunnelError))
+  );
 
   return (
     <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8" data-testid="mcp-server-view">
@@ -263,21 +306,37 @@ export function McpServerView({
               )}
             </div>
           </div>
-          {mcp?.tunnel_url && (
-            <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-zinc-100/80 px-3 py-2 text-[12px] dark:bg-zinc-900/60">
-              <span className="truncate font-mono text-sky-600 dark:text-sky-300">{mcp.tunnel_url}</span>
+          {activeTunnelURL ? (
+            <div
+              data-testid="mcp-tunnel-url"
+              className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-zinc-100/80 px-3 py-2 text-[12px] dark:bg-zinc-900/60"
+            >
+              <span className="truncate font-mono text-sky-600 dark:text-sky-300">{activeTunnelURL}</span>
               <span className="shrink-0 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">HTTPS</span>
             </div>
-          )}
-          {mcp?.tunnel_error && (
-            <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-400">
-              {mcp.tunnel_error}
+          ) : !mcp?.tunnel_running && permanentURL ? (
+            <div
+              data-testid="mcp-tunnel-url-idle"
+              className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-dashed border-zinc-200/80 bg-zinc-50/70 px-3 py-2 text-[12px] text-zinc-500 dark:border-zinc-800/80 dark:bg-zinc-900/30 dark:text-zinc-400"
+            >
+              <span className="truncate font-mono text-zinc-500 dark:text-zinc-400">{permanentURL}</span>
+              <span className="shrink-0 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                {tr('Not started', 'ยังไม่ได้เปิด')}
+              </span>
+            </div>
+          ) : null}
+          {tunnelErrorText && (
+            <div
+              data-testid="mcp-tunnel-error"
+              className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-400"
+            >
+              {tunnelErrorText}
             </div>
           )}
         </div>
 
         {/* Feedback / Errors */}
-        {errMsg && (
+        {showActionErr && (
           <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-[12px] text-rose-500 dark:text-rose-400">
             {errMsg}
           </div>
@@ -398,18 +457,18 @@ export function McpServerView({
               </div>
             </div>
 
-            {mcp?.tunnel_url && (
+            {activeTunnelURL && (
               <div className="rounded-xl bg-zinc-100/80 px-3 py-2 text-[12px] dark:bg-zinc-900/60">
                 <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                   {tr('Live Public HTTPS Tunnel URL:', 'URL สาธารณะ (HTTPS) ที่เปิดอยู่:')}
                 </p>
-                <p className="mt-0.5 truncate font-mono text-sky-600 dark:text-sky-300">{mcp.tunnel_url}</p>
+                <p className="mt-0.5 truncate font-mono text-sky-600 dark:text-sky-300">{activeTunnelURL}</p>
               </div>
             )}
 
-            {mcp?.tunnel_error && (
+            {tunnelErrorText && (
               <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
-                {mcp.tunnel_error}
+                {tunnelErrorText}
               </div>
             )}
 

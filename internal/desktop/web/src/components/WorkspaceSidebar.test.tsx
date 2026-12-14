@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { WorkspaceSidebar } from './WorkspaceSidebar';
-import type { AgentProfile, MCPThread, SessionSummary, StatusPayload } from '../lib/api';
+import type { AgentProfile, MCPCallLog, MCPThread, SessionSummary, StatusPayload } from '../lib/api';
 
 afterEach(() => {
   cleanup();
@@ -230,5 +230,336 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
     expect(directKnownRow).toHaveAttribute('aria-current', 'true');
     expect(groupRow).not.toHaveAttribute('data-active');
     expect(mcpNamedRow).not.toHaveAttribute('data-active');
+  });
+
+  it('renders participant title and max-3 stacked avatars for 2+ participant MCP threads while keeping single-participant rows unchanged', () => {
+    const uiAgent: AgentProfile = {
+      id: 'ui',
+      name: 'UI',
+      role: 'Frontend Designer',
+      tier: 'specialist',
+      avatar: 'diamond',
+      expression: 'happy',
+      color: '#F48FB6',
+    };
+    const reviewerAgent: AgentProfile = {
+      id: 'reviewer',
+      name: 'Code Reviewer',
+      role: 'QA',
+      tier: 'specialist',
+      avatar: 'blob',
+      expression: 'sparkle',
+      color: '#34D399',
+    };
+
+    const mcpThreads: MCPThread[] = [
+      {
+        id: 'mcpt-two',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        title: 'Polish button layout',
+        started_at: new Date(Date.now() - 60_000).toISOString(),
+        last_at: new Date(Date.now() - 60_000).toISOString(),
+        call_count: 4,
+        participants: ['ceo', 'ui'],
+      },
+      {
+        id: 'mcpt-four',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        title: 'Full team audit',
+        started_at: new Date(Date.now() - 120_000).toISOString(),
+        last_at: new Date(Date.now() - 120_000).toISOString(),
+        call_count: 9,
+        participants: ['ceo', 'ui', 'builder', 'reviewer'],
+      },
+      {
+        id: 'mcpt-solo',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        title: 'Direct UI chat',
+        started_at: new Date(Date.now() - 180_000).toISOString(),
+        last_at: new Date(Date.now() - 180_000).toISOString(),
+        call_count: 1,
+        participants: ['ui'],
+      },
+    ];
+
+    const baseProps = {
+      status: STATUS,
+      projects: [],
+      leadAgent: LEAD_AGENT,
+      agents: [LEAD_AGENT, uiAgent, BUILDER_AGENT, reviewerAgent],
+      sessions: [],
+      mcpThreads,
+      historySelection: null,
+      activeSessionId: '',
+      onSelectSession: vi.fn(),
+      onDeleteSession: vi.fn(),
+      onNewChat: vi.fn(),
+      onSwitchWorkspace: vi.fn(async () => {}),
+      onSelectMcpThread: vi.fn(),
+    };
+
+    const { rerender } = render(<WorkspaceSidebar {...baseProps} lang="th" />);
+
+    const twoRow = screen
+      .getAllByTestId('mcp-thread-item')
+      .find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt-two')!;
+    const fourRow = screen
+      .getAllByTestId('mcp-thread-item')
+      .find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt-four')!;
+    const soloRow = screen
+      .getAllByTestId('mcp-thread-item')
+      .find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt-solo')!;
+
+    expect(within(twoRow).getByTestId('history-row-who')).toHaveTextContent(/^CEO Orchestrator$/);
+    expect(within(twoRow).getByTestId('history-row-who').className).toContain('truncate');
+    expect(within(twoRow).getByTestId('mcp-row-team-chip')).toHaveTextContent(/^\+ UI$/);
+    expect(within(twoRow).getByTestId('mcp-row-team-chip').className).toContain('shrink-0');
+    const twoAvatars = within(twoRow).getByTestId('mcp-row-participants');
+    expect(twoAvatars.querySelectorAll('svg')).toHaveLength(2);
+    expect(within(twoRow).getByTestId('mcp-avatar-badge')).toBeInTheDocument();
+
+    expect(within(fourRow).getByTestId('history-row-who')).toHaveTextContent(/^CEO Orchestrator$/);
+    expect(within(fourRow).getByTestId('mcp-row-team-chip')).toHaveTextContent(/^\+3$/);
+    expect(within(fourRow).getByTestId('mcp-row-team-chip').className).toContain('shrink-0');
+    const fourAvatars = within(fourRow).getByTestId('mcp-row-participants');
+    expect(fourAvatars.querySelectorAll('svg')).toHaveLength(3); // capped at max 3
+
+    // Single-participant thread looks identical to before (no mcp-row-participants or team chip)
+    expect(within(soloRow).getByTestId('history-row-who')).toHaveTextContent(/^UI$/);
+    expect(within(soloRow).queryByTestId('mcp-row-team-chip')).toBeNull();
+    expect(within(soloRow).queryByTestId('mcp-row-participants')).toBeNull();
+    expect(within(soloRow).getByTestId('mcp-avatar-badge')).toBeInTheDocument();
+
+    // Compact "+3" chip remains non-truncated across languages
+    rerender(<WorkspaceSidebar {...baseProps} lang="en" />);
+    const fourRowEn = screen
+      .getAllByTestId('mcp-thread-item')
+      .find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt-four')!;
+    expect(within(fourRowEn).getByTestId('history-row-who')).toHaveTextContent(/^CEO Orchestrator$/);
+    expect(within(fourRowEn).getByTestId('mcp-row-team-chip')).toHaveTextContent(/^\+3$/);
+  });
+
+  it('shows clean sidebar preview from finish summary or handoff and never leaks raw snake_case tool names', () => {
+    const uiAgent: AgentProfile = {
+      id: 'ui',
+      name: 'UI',
+      role: 'Frontend Designer',
+      tier: 'specialist',
+      avatar: 'diamond',
+      expression: 'happy',
+      color: '#A855F7',
+    };
+    const auditorAgent: AgentProfile = {
+      id: 'auditor',
+      name: 'Quality Auditor',
+      role: 'Reviewer',
+      tier: 'specialist',
+      avatar: 'blob',
+      expression: 'sparkle',
+      color: '#34D399',
+    };
+
+    const mcpThreads: MCPThread[] = [
+      {
+        id: 'mcpt-team-finish',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        title: 'list_team_agents',
+        started_at: new Date(Date.now() - 30_000).toISOString(),
+        last_at: new Date(Date.now() - 10_000).toISOString(),
+        call_count: 6,
+        participants: ['ceo', 'ui', 'auditor'],
+      },
+      {
+        id: 'mcpt-team-handoff',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        title: 'list_team_agents',
+        started_at: new Date(Date.now() - 90_000).toISOString(),
+        last_at: new Date(Date.now() - 60_000).toISOString(),
+        call_count: 3,
+        participants: ['ceo', 'ui'],
+      },
+      {
+        id: 'mcpt-roster-only',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        title: 'list_team_agents',
+        started_at: new Date(Date.now() - 150_000).toISOString(),
+        last_at: new Date(Date.now() - 150_000).toISOString(),
+        call_count: 1,
+        participants: ['ceo'],
+      },
+      {
+        id: 'mcpt-fallback-raw',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        title: 'read_file',
+        started_at: new Date(Date.now() - 210_000).toISOString(),
+        last_at: new Date(Date.now() - 210_000).toISOString(),
+        call_count: 1,
+        participants: ['ui'],
+      },
+    ];
+
+    const mcpCalls: MCPCallLog[] = [
+      // Thread 1 (newest-first): list_team_agents -> handoff -> read_file -> handoff -> search_code -> finish_turn
+      {
+        id: 'c1-6',
+        timestamp: '2026-12-14T03:05:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        thread_id: 'mcpt-team-finish',
+        tool: 'finish_turn',
+        kind: 'finish',
+        status: 'done',
+        success: true,
+        duration_ms: 4,
+        summary: '**ทำอะไร**\n- ปรับระยะห่างปุ่มและตรวจผ่านแล้ว\n\n**ตรวจแล้ว**\n- ผ่าน',
+      },
+      {
+        id: 'c1-5',
+        timestamp: '2026-12-14T03:04:00Z',
+        agent_id: 'auditor',
+        agent_name: 'Quality Auditor',
+        delegated_by: 'ceo',
+        thread_id: 'mcpt-team-finish',
+        tool: 'search_code',
+        kind: 'search',
+        status: 'done',
+        success: true,
+        duration_ms: 8,
+      },
+      {
+        id: 'c1-2',
+        timestamp: '2026-12-14T03:01:00Z',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        delegated_by: 'ceo',
+        thread_id: 'mcpt-team-finish',
+        tool: 'delegate_as_agent',
+        kind: 'agent',
+        status: 'done',
+        success: true,
+        duration_ms: 3,
+        args_preview: '{"agent_id":"ui","task":"Update button padding"}',
+      },
+      {
+        id: 'c1-1',
+        timestamp: '2026-12-14T03:00:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        thread_id: 'mcpt-team-finish',
+        tool: 'list_team_agents',
+        kind: 'inspect',
+        status: 'done',
+        success: true,
+        duration_ms: 5,
+      },
+      // Thread 2: mid-flight handoff without finish_turn yet
+      {
+        id: 'c2-3',
+        timestamp: '2026-12-14T02:02:00Z',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        delegated_by: 'ceo',
+        thread_id: 'mcpt-team-handoff',
+        tool: 'search_code',
+        kind: 'search',
+        status: 'done',
+        success: true,
+        duration_ms: 7,
+      },
+      {
+        id: 'c2-2',
+        timestamp: '2026-12-14T02:01:00Z',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        delegated_by: 'ceo',
+        thread_id: 'mcpt-team-handoff',
+        tool: 'delegate_as_agent',
+        kind: 'agent',
+        status: 'done',
+        success: true,
+        duration_ms: 2,
+        args_preview: '{"agent_id":"ui","task":"Polish sidebar spacing"}',
+      },
+      {
+        id: 'c2-1',
+        timestamp: '2026-12-14T02:00:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        thread_id: 'mcpt-team-handoff',
+        tool: 'list_team_agents',
+        kind: 'inspect',
+        status: 'done',
+        success: true,
+        duration_ms: 4,
+      },
+      // Thread 3: roster call only
+      {
+        id: 'c3-1',
+        timestamp: '2026-12-14T01:00:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        thread_id: 'mcpt-roster-only',
+        tool: 'list_team_agents',
+        kind: 'inspect',
+        status: 'done',
+        success: true,
+        duration_ms: 4,
+      },
+    ];
+
+    const baseProps = {
+      status: STATUS,
+      projects: [],
+      leadAgent: LEAD_AGENT,
+      agents: [LEAD_AGENT, uiAgent, auditorAgent],
+      sessions: [],
+      mcpThreads,
+      mcpCalls,
+      historySelection: null,
+      activeSessionId: '',
+      onSelectSession: vi.fn(),
+      onDeleteSession: vi.fn(),
+      onNewChat: vi.fn(),
+      onSwitchWorkspace: vi.fn(async () => {}),
+      onSelectMcpThread: vi.fn(),
+    };
+
+    const { rerender } = render(<WorkspaceSidebar {...baseProps} lang="th" />);
+
+    const findRow = (id: string) =>
+      screen
+        .getAllByTestId('mcp-thread-item')
+        .find((el) => el.getAttribute('data-mcp-thread-id') === id)!;
+
+    const finishRow = findRow('mcpt-team-finish');
+    expect(within(finishRow).getByTestId('mcp-row-team-chip')).toHaveTextContent(/^\+2$/);
+    expect(within(finishRow).getByTestId('mcp-row-preview')).toHaveTextContent('ปรับระยะห่างปุ่มและตรวจผ่านแล้ว');
+    expect(finishRow.textContent).not.toContain('list_team_agents');
+    expect(finishRow.textContent).not.toContain('search_code');
+
+    const handoffRow = findRow('mcpt-team-handoff');
+    expect(within(handoffRow).getByTestId('mcp-row-team-chip')).toHaveTextContent(/^\+ UI$/);
+    expect(within(handoffRow).getByTestId('mcp-row-preview')).toHaveTextContent('Polish sidebar spacing');
+    expect(handoffRow.textContent).not.toContain('list_team_agents');
+
+    const rosterRow = findRow('mcpt-roster-only');
+    expect(within(rosterRow).getByTestId('mcp-row-preview')).toHaveTextContent('ดูรายชื่อทีม APW');
+    expect(rosterRow.textContent).not.toContain('list_team_agents');
+
+    const fallbackRow = findRow('mcpt-fallback-raw');
+    expect(within(fallbackRow).getByTestId('mcp-row-preview')).toHaveTextContent('อ่านไฟล์');
+    expect(fallbackRow.textContent).not.toContain('read_file');
+
+    rerender(<WorkspaceSidebar {...baseProps} lang="en" />);
+    expect(within(findRow('mcpt-roster-only')).getByTestId('mcp-row-preview')).toHaveTextContent(
+      'Inspect APW team roster'
+    );
   });
 });

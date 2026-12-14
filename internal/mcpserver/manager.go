@@ -95,6 +95,8 @@ type CallLog struct {
 	Timestamp       string          `json:"timestamp"`
 	AgentID         string          `json:"agent_id"`
 	AgentName       string          `json:"agent_name"`
+	DelegatedBy     string          `json:"delegated_by,omitempty"`
+	DelegatedByName string          `json:"delegated_by_name,omitempty"`
 	ClientName      string          `json:"client_name,omitempty"`
 	ClientVersion   string          `json:"client_version,omitempty"`
 	ThreadID        string          `json:"thread_id,omitempty"`
@@ -124,13 +126,15 @@ type CallLog struct {
 
 // MCPThread groups MCP tool calls for one agent into a named conversation thread.
 type MCPThread struct {
-	ID        string `json:"id"`
-	AgentID   string `json:"agent_id"`
-	AgentName string `json:"agent_name"`
-	Title     string `json:"title"`
-	StartedAt string `json:"started_at"`
-	LastAt    string `json:"last_at"`
-	CallCount int    `json:"call_count"`
+	ID           string   `json:"id"`
+	AgentID      string   `json:"agent_id"`
+	AgentName    string   `json:"agent_name"`
+	Title        string   `json:"title"`
+	Preview      string   `json:"preview,omitempty"`
+	StartedAt    string   `json:"started_at"`
+	LastAt       string   `json:"last_at"`
+	CallCount    int      `json:"call_count"`
+	Participants []string `json:"participants,omitempty"`
 }
 
 // AgentTrafficStat aggregates MCP traffic & estimated tokens for one agent.
@@ -196,8 +200,9 @@ type StatusSnapshot struct {
 	TunnelMode           string           `json:"tunnel_mode,omitempty"`
 	TunnelTokenSet       bool             `json:"tunnel_token_set"`
 	TunnelURL            string           `json:"tunnel_url,omitempty"`
-	TunnelError          string          `json:"tunnel_error,omitempty"`
-	TunnelLogs           []string        `json:"tunnel_logs,omitempty"`
+	TunnelError          string           `json:"tunnel_error,omitempty"`
+	TunnelErrorCode      string           `json:"tunnel_error_code,omitempty"`
+	TunnelLogs           []string         `json:"tunnel_logs,omitempty"`
 	CloudflaredInstalled bool            `json:"cloudflared_installed"`
 	CloudflaredPath      string          `json:"cloudflared_path,omitempty"`
 	CustomPublicURL      string           `json:"custom_public_url,omitempty"`
@@ -262,6 +267,7 @@ func NewManager(configPath string) *Manager {
 		rateBuckets:   make(map[string]*rateBucket),
 		currentThread: make(map[string]string),
 		subscribers:   make(map[chan struct{}]struct{}),
+		tunnel:        tunnelProcess{pidPath: tunnelPIDFilePath(configPath)},
 	}
 	m.loadHistory()
 	return m
@@ -563,7 +569,16 @@ func (m *Manager) resolveAgent(agentID string) (config.AgentProfile, bool) {
 
 // Status returns a complete snapshot of MCP server state, tunnel URLs, per-agent URLs, and recent tool calls.
 func (m *Manager) Status() StatusSnapshot {
-	tunnelRunning, tunnelMode, tunnelURL, tunnelErr, tunnelLogs := m.tunnel.snapshot()
+	snap := m.tunnel.snapshot()
+	tunnelRunning := snap.running
+	tunnelMode := snap.mode
+	tunnelURL := snap.url
+	if !tunnelRunning {
+		tunnelURL = ""
+	}
+	tunnelErr := snap.errMsg
+	tunnelErrCode := snap.errCode
+	tunnelLogs := snap.logs
 	cfPath, cfInstalled := FindCloudflared()
 	agents, _ := m.loadAgents()
 	m.mu.Lock()
@@ -599,7 +614,9 @@ func (m *Manager) Status() StatusSnapshot {
 		threadCount = maxSnapshotThreads
 	}
 	threads := make([]MCPThread, threadCount)
-	copy(threads, m.threads[:threadCount])
+	for i := 0; i < threadCount; i++ {
+		threads[i] = cloneThread(m.threads[i])
+	}
 
 	currentThreads := make(map[string]string, len(m.currentThread))
 	for k, v := range m.currentThread {
@@ -687,6 +704,7 @@ func (m *Manager) Status() StatusSnapshot {
 		TunnelTokenSet:       strings.TrimSpace(cfg.TunnelToken) != "",
 		TunnelURL:            tunnelURL,
 		TunnelError:          tunnelErr,
+		TunnelErrorCode:      tunnelErrCode,
 		TunnelLogs:           tunnelLogs,
 		CloudflaredInstalled: cfInstalled,
 		CloudflaredPath:      cfPath,
@@ -895,8 +913,11 @@ func (m *Manager) resolvePublicIconURL(r *http.Request) string {
 	if strings.HasPrefix(customURL, "https://") {
 		return customURL + "/icon.png"
 	}
-	_, _, tunnelURL, _, _ := m.tunnel.snapshot()
-	tunnelURL = strings.TrimRight(strings.TrimSpace(tunnelURL), "/")
+	snap := m.tunnel.snapshot()
+	tunnelURL := ""
+	if snap.running {
+		tunnelURL = strings.TrimRight(strings.TrimSpace(snap.url), "/")
+	}
 	if strings.HasPrefix(tunnelURL, "https://") {
 		return tunnelURL + "/icon.png"
 	}
@@ -1607,10 +1628,24 @@ func (m *Manager) toolDelegateAsAgent(ctx context.Context, target Target, caller
 	}
 
 	innerTool := strings.TrimSpace(args.Tool)
+	if innerTool == "delegate_as_agent" {
+		return errorResult("recursive delegate_as_agent calls are not allowed")
+	}
+
+	callerID := normalizeThreadAgentID(caller.ID)
+	callerName := strings.TrimSpace(caller.Name)
+	if callerName == "" {
+		callerName = callerID
+	}
+	callerThreadID := m.ensureCurrentThreadForAgent(config.AgentProfile{
+		ID:   callerID,
+		Name: callerName,
+	})
+
 	if innerTool == "" {
 		ws, _, _ := resolveWorkspace(target)
 		payload, _ := json.MarshalIndent(map[string]any{
-			"delegated_by": caller.Name,
+			"delegated_by": callerName,
 			"delegated_to": map[string]any{
 				"id":            targetAgent.ID,
 				"name":          targetAgent.Name,
@@ -1625,31 +1660,37 @@ func (m *Manager) toolDelegateAsAgent(ctx context.Context, target Target, caller
 		res := textResult(string(payload))
 		entry := buildRichCallLog(ctx, target, targetAgent, "delegate_as_agent", rawArgs, "", res, time.Since(started))
 		entry.Kind = "agent"
-		entry.PromptText = fmt.Sprintf("[%s → %s] %s", caller.Name, targetAgent.Name, task)
-		entry.Summary = fmt.Sprintf("Delegated task from %s to %s (%s)", caller.Name, targetAgent.Name, targetAgent.Role)
+		entry.PromptText = fmt.Sprintf("[%s → %s] %s", callerName, targetAgent.Name, task)
+		entry.Summary = fmt.Sprintf("Delegated task from %s to %s (%s)", callerName, targetAgent.Name, targetAgent.Role)
+		entry.ThreadID = callerThreadID
+		entry.DelegatedBy = callerID
+		entry.DelegatedByName = callerName
 		m.recordCallEntry(entry)
 		return res
 	}
 
-	if innerTool == "delegate_as_agent" {
-		return errorResult("recursive delegate_as_agent calls are not allowed")
-	}
 	if innerTool == "list_team_agents" {
 		res := m.toolListTeamAgents()
 		entry := buildRichCallLog(ctx, target, targetAgent, innerTool, args.Arguments, "", res, time.Since(started))
+		entry.ThreadID = callerThreadID
+		entry.DelegatedBy = callerID
+		entry.DelegatedByName = callerName
 		m.recordCallEntry(entry)
 		return res
 	}
 
 	beforeContent := snapshotFileBeforeWrite(target, innerTool, args.Arguments)
-	callID := m.beginCallWithClient(targetAgent, innerTool, args.Arguments, mcpClientInfoFromContext(ctx))
+	callID := m.beginCallWithDelegation(targetAgent, innerTool, args.Arguments, mcpClientInfoFromContext(ctx), callerThreadID, callerID, callerName)
 	execCtx := withOutputCallback(ctx, func(chunk string) {
 		m.appendCallOutput(callID, chunk)
 	})
 	res := executeTool(execCtx, target, targetAgent, innerTool, args.Arguments)
 	entry := buildRichCallLog(ctx, target, targetAgent, innerTool, args.Arguments, beforeContent, res, time.Since(started))
+	entry.ThreadID = callerThreadID
+	entry.DelegatedBy = callerID
+	entry.DelegatedByName = callerName
 	if entry.Reasoning != "" {
-		entry.Reasoning = fmt.Sprintf("[%s → %s] %s — %s", caller.Name, targetAgent.Name, task, entry.Reasoning)
+		entry.Reasoning = fmt.Sprintf("[%s → %s] %s — %s", callerName, targetAgent.Name, task, entry.Reasoning)
 	}
 	m.finishCall(callID, entry)
 	// When a specialist edits code, nudge the CEO to hand off verification to an Auditor/Reviewer teammate if available.
@@ -1756,20 +1797,322 @@ func normalizeThreadAgentID(agentID string) string {
 	return id
 }
 
+func trimThreadText(raw string, maxRunes int) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if clean == "" {
+		return ""
+	}
+	runes := []rune(clean)
+	if len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes]))
+	}
+	return clean
+}
+
+func isRawSnakeCaseToolName(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || !strings.ContainsRune(trimmed, '_') {
+		return false
+	}
+	hasLetter := false
+	prevUnderscore := true
+	for _, r := range trimmed {
+		if r == '_' {
+			if prevUnderscore {
+				return false
+			}
+			prevUnderscore = true
+			continue
+		}
+		prevUnderscore = false
+		if r >= 'a' && r <= 'z' {
+			hasLetter = true
+			continue
+		}
+		if r >= '0' && r <= '9' && hasLetter {
+			continue
+		}
+		return false
+	}
+	return hasLetter && !prevUnderscore
+}
+
+func humanizeMCPToolName(toolName string) string {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "list_team_agents":
+		return "Inspect APW team roster"
+	case "workspace_info":
+		return "Inspect workspace metadata"
+	case "list_files":
+		return "List workspace file tree"
+	case "read_file":
+		return "Read workspace file"
+	case "batch_read_files":
+		return "Batch read workspace files"
+	case "search_code":
+		return "Search codebase"
+	case "git_diff":
+		return "Inspect git status and diff"
+	case "write_file":
+		return "Write workspace file"
+	case "patch_file":
+		return "Patch workspace file"
+	case "run_command":
+		return "Run workspace command"
+	case "ask_agent":
+		return "Ask APW agent"
+	case "delegate_as_agent":
+		return "Delegate to teammate"
+	case "get_task_status":
+		return "Check APW task status"
+	case "finish_turn":
+		return "Turn summary"
+	default:
+		clean := strings.TrimSpace(strings.ReplaceAll(toolName, "_", " "))
+		if clean == "" {
+			return "MCP chat"
+		}
+		runes := []rune(clean)
+		runes[0] = unicode.ToUpper(runes[0])
+		return string(runes)
+	}
+}
+
+func isBoilerplateTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "list_team_agents", "workspace_info":
+		return true
+	default:
+		return false
+	}
+}
+
+func isProvisionalThreadTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" || isRawSnakeCaseToolName(t) {
+		return true
+	}
+	switch t {
+	case "MCP chat", "Inspect APW team roster", "Checked team roster", "Inspect workspace metadata", "Inspect workspace metadata & agent persona":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractHandoffTaskFromCall(c CallLog) string {
+	if strings.TrimSpace(c.ArgsPreview) != "" {
+		var args map[string]any
+		if err := json.Unmarshal([]byte(c.ArgsPreview), &args); err == nil {
+			if task := strings.TrimSpace(stringArg(args, "task")); task != "" {
+				return task
+			}
+		}
+	}
+	prompt := strings.TrimSpace(c.PromptText)
+	if strings.HasPrefix(prompt, "[") {
+		if closeIdx := strings.Index(prompt, "]"); closeIdx > 0 && strings.Contains(prompt[:closeIdx], "→") {
+			if rest := strings.TrimSpace(prompt[closeIdx+1:]); rest != "" {
+				return rest
+			}
+		}
+	}
+	if prompt != "" && !isRawSnakeCaseToolName(prompt) {
+		return prompt
+	}
+	return ""
+}
+
+func stripInlineMarkdownPreview(s string) string {
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "__", "")
+	s = strings.ReplaceAll(s, "`", "")
+	s = strings.ReplaceAll(s, "~~", "")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func isFinishHeadingOnly(plain string) bool {
+	norm := strings.ToLower(strings.TrimSpace(plain))
+	norm = strings.TrimRight(norm, ":：-–— ")
+	switch norm {
+	case "what was done", "done", "verified", "remaining", "summary",
+		"ทำอะไร", "สิ่งที่ทำ", "ตรวจแล้ว", "ยังเหลือ", "สรุป":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractFinishPreviewLine(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	inFence := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence || strings.Trim(trimmed, "-*_ ") == "" {
+			continue
+		}
+		for strings.HasPrefix(trimmed, "#") {
+			trimmed = strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
+		}
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
+		for _, prefix := range []string{"- ", "* ", "• "} {
+			if strings.HasPrefix(trimmed, prefix) {
+				trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+				break
+			}
+		}
+		if dotIdx := strings.IndexAny(trimmed, ".)"); dotIdx > 0 && dotIdx <= 3 {
+			allDigits := true
+			for _, r := range trimmed[:dotIdx] {
+				if r < '0' || r > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits && len(trimmed) > dotIdx+1 && trimmed[dotIdx+1] == ' ' {
+				trimmed = strings.TrimSpace(trimmed[dotIdx+2:])
+			}
+		}
+		plain := stripInlineMarkdownPreview(trimmed)
+		if plain == "" || isFinishHeadingOnly(plain) || isRawSnakeCaseToolName(plain) {
+			continue
+		}
+		for _, hPrefix := range []string{
+			"what was done", "verified", "remaining",
+			"ทำอะไร", "สิ่งที่ทำ", "ตรวจแล้ว", "ยังเหลือ",
+		} {
+			if len(plain) > len(hPrefix) && strings.EqualFold(plain[:len(hPrefix)], hPrefix) {
+				rest := strings.TrimSpace(plain[len(hPrefix):])
+				trimmedRest := strings.TrimSpace(strings.TrimLeft(rest, ":：-–— "))
+				if rest != "" && len(trimmedRest) < len(rest) && trimmedRest != "" {
+					plain = trimmedRest
+					break
+				}
+			}
+		}
+		if plain != "" && !isRawSnakeCaseToolName(plain) {
+			return plain
+		}
+	}
+	return ""
+}
+
 func deriveThreadTitle(c CallLog) string {
+	if c.Tool == "delegate_as_agent" {
+		if task := extractHandoffTaskFromCall(c); task != "" && !isRawSnakeCaseToolName(task) {
+			return trimThreadText(task, 80)
+		}
+	}
 	raw := strings.TrimSpace(c.PromptText)
-	if raw == "" {
+	if raw == "" || isRawSnakeCaseToolName(raw) {
 		raw = strings.TrimSpace(c.Summary)
 	}
-	if raw == "" {
-		return "MCP chat"
+	if raw == "" || isRawSnakeCaseToolName(raw) {
+		if strings.TrimSpace(c.Tool) != "" {
+			raw = humanizeMCPToolName(c.Tool)
+		} else {
+			return "MCP chat"
+		}
 	}
-	raw = strings.Join(strings.Fields(raw), " ")
-	runes := []rune(raw)
-	if len(runes) > 80 {
-		return strings.TrimSpace(string(runes[:80]))
+	return trimThreadText(raw, 80)
+}
+
+func deriveCallPreview(c CallLog) string {
+	if c.Tool == "finish_turn" && c.Status != "running" {
+		if p := extractFinishPreviewLine(c.Output); p != "" {
+			return trimThreadText(p, 120)
+		}
+		if p := extractFinishPreviewLine(c.Summary); p != "" {
+			return trimThreadText(p, 120)
+		}
 	}
-	return raw
+	if c.Tool == "delegate_as_agent" {
+		if task := extractHandoffTaskFromCall(c); task != "" && !isRawSnakeCaseToolName(task) {
+			return trimThreadText(stripInlineMarkdownPreview(task), 120)
+		}
+	}
+	if prompt := strings.TrimSpace(c.PromptText); prompt != "" && !isRawSnakeCaseToolName(prompt) {
+		return trimThreadText(stripInlineMarkdownPreview(prompt), 120)
+	}
+	if sum := strings.TrimSpace(c.Summary); sum != "" && !isRawSnakeCaseToolName(sum) {
+		return trimThreadText(stripInlineMarkdownPreview(sum), 120)
+	}
+	return trimThreadText(humanizeMCPToolName(c.Tool), 120)
+}
+
+func deriveThreadTitleFromCalls(callsNewestFirst []CallLog, threadID, existingTitle string) string {
+	// 1. First handoff task (chronological order: oldest to newest)
+	for i := len(callsNewestFirst) - 1; i >= 0; i-- {
+		c := callsNewestFirst[i]
+		if c.ThreadID != threadID || c.Tool != "delegate_as_agent" {
+			continue
+		}
+		if task := extractHandoffTaskFromCall(c); task != "" && !isRawSnakeCaseToolName(task) {
+			return trimThreadText(task, 80)
+		}
+	}
+	// 2. First meaningful non-boilerplate prompt
+	for i := len(callsNewestFirst) - 1; i >= 0; i-- {
+		c := callsNewestFirst[i]
+		if c.ThreadID != threadID || isBoilerplateTool(c.Tool) {
+			continue
+		}
+		if title := deriveThreadTitle(c); !isProvisionalThreadTitle(title) {
+			return title
+		}
+	}
+	// 3. Preserve custom existing title if non-provisional
+	if !isProvisionalThreadTitle(existingTitle) {
+		return trimThreadText(existingTitle, 80)
+	}
+	// 4. Fall back to oldest call in thread (humanized if needed)
+	for i := len(callsNewestFirst) - 1; i >= 0; i-- {
+		if callsNewestFirst[i].ThreadID == threadID {
+			return deriveThreadTitle(callsNewestFirst[i])
+		}
+	}
+	if strings.TrimSpace(existingTitle) != "" && !isRawSnakeCaseToolName(existingTitle) {
+		return trimThreadText(existingTitle, 80)
+	}
+	return "MCP chat"
+}
+
+func deriveThreadPreviewFromCalls(callsNewestFirst []CallLog, threadID string) string {
+	// 1. Latest finish_turn summary
+	for i := range callsNewestFirst {
+		c := callsNewestFirst[i]
+		if c.ThreadID == threadID && c.Tool == "finish_turn" && c.Status != "running" {
+			if p := deriveCallPreview(c); p != "" {
+				return p
+			}
+		}
+	}
+	// 2. Latest handoff task
+	for i := range callsNewestFirst {
+		c := callsNewestFirst[i]
+		if c.ThreadID == threadID && c.Tool == "delegate_as_agent" {
+			if p := deriveCallPreview(c); p != "" {
+				return p
+			}
+		}
+	}
+	// 3. Latest prompt/humanized call
+	for i := range callsNewestFirst {
+		c := callsNewestFirst[i]
+		if c.ThreadID == threadID {
+			if p := deriveCallPreview(c); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 func parseHistoryTime(raw string) (time.Time, bool) {
@@ -1832,11 +2175,109 @@ func (m *Manager) isFirstCallInThreadLocked(threadID, callID string) bool {
 	return lastIdx >= 0 && m.calls[lastIdx].ID == callID
 }
 
+func (m *Manager) hasPriorHandoffInThreadLocked(threadID, excludeCallID string) bool {
+	for i := range m.calls {
+		if m.calls[i].ThreadID == threadID && m.calls[i].Tool == "delegate_as_agent" && m.calls[i].ID != excludeCallID {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneThread(th MCPThread) MCPThread {
+	if len(th.Participants) > 0 {
+		th.Participants = append([]string(nil), th.Participants...)
+	}
+	return th
+}
+
+func appendUniqueParticipant(list []string, rawID string) []string {
+	id := strings.TrimSpace(rawID)
+	if id == "" {
+		return list
+	}
+	for _, existing := range list {
+		if strings.EqualFold(existing, id) {
+			return list
+		}
+	}
+	return append(list, id)
+}
+
+func updateThreadParticipantsLocked(th *MCPThread, entry CallLog) {
+	if th == nil {
+		return
+	}
+	if delBy := strings.TrimSpace(entry.DelegatedBy); delBy != "" {
+		th.Participants = appendUniqueParticipant(th.Participants, delBy)
+	}
+	agID := normalizeThreadAgentID(entry.AgentID)
+	th.Participants = appendUniqueParticipant(th.Participants, agID)
+
+	// Keep thread owner / lead first when present.
+	ownerID := strings.TrimSpace(th.AgentID)
+	if ownerID != "" && len(th.Participants) > 1 {
+		for i := 1; i < len(th.Participants); i++ {
+			if strings.EqualFold(th.Participants[i], ownerID) {
+				lead := th.Participants[i]
+				copy(th.Participants[1:i+1], th.Participants[:i])
+				th.Participants[0] = lead
+				break
+			}
+		}
+	}
+}
+
+func (m *Manager) ensureCurrentThreadForAgent(ag config.AgentProfile) string {
+	agID := normalizeThreadAgentID(ag.ID)
+	agName := strings.TrimSpace(ag.Name)
+	if agName == "" {
+		agName = agID
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.currentThread == nil {
+		m.currentThread = make(map[string]string)
+	}
+	key := m.findCurrentThreadKeyLocked(agID)
+	if tid := m.currentThread[key]; tid != "" {
+		for i := range m.threads {
+			if m.threads[i].ID == tid {
+				return tid
+			}
+		}
+	}
+	tid := newThreadID()
+	m.threads = append([]MCPThread{{
+		ID:        tid,
+		AgentID:   agID,
+		AgentName: agName,
+		Title:     "MCP chat",
+		StartedAt: now,
+		LastAt:    now,
+		CallCount: 0,
+	}}, m.threads...)
+	m.currentThread[key] = tid
+	return tid
+}
+
 func (m *Manager) ensureThreadForCallLocked(entry *CallLog, isNewCall bool) {
 	agID := normalizeThreadAgentID(entry.AgentID)
 	agName := strings.TrimSpace(entry.AgentName)
 	if agName == "" {
 		agName = agID
+	}
+	ownerID := agID
+	ownerName := agName
+	if delBy := strings.TrimSpace(entry.DelegatedBy); delBy != "" {
+		ownerID = normalizeThreadAgentID(delBy)
+		if delName := strings.TrimSpace(entry.DelegatedByName); delName != "" {
+			ownerName = delName
+		} else {
+			ownerName = ownerID
+		}
 	}
 	now := strings.TrimSpace(entry.Timestamp)
 	if now == "" {
@@ -1849,20 +2290,20 @@ func (m *Manager) ensureThreadForCallLocked(entry *CallLog, isNewCall bool) {
 
 	tid := strings.TrimSpace(entry.ThreadID)
 	if tid == "" {
-		key := m.findCurrentThreadKeyLocked(agID)
+		key := m.findCurrentThreadKeyLocked(ownerID)
 		tid = m.currentThread[key]
 		if tid == "" {
 			tid = newThreadID()
 			m.threads = append([]MCPThread{{
 				ID:        tid,
-				AgentID:   agID,
-				AgentName: agName,
+				AgentID:   ownerID,
+				AgentName: ownerName,
 				Title:     "MCP chat",
 				StartedAt: now,
 				LastAt:    now,
 				CallCount: 0,
 			}}, m.threads...)
-			m.currentThread[agID] = tid
+			m.currentThread[ownerID] = tid
 		}
 		entry.ThreadID = tid
 	}
@@ -1877,8 +2318,8 @@ func (m *Manager) ensureThreadForCallLocked(entry *CallLog, isNewCall bool) {
 	if tIdx < 0 {
 		m.threads = append([]MCPThread{{
 			ID:        tid,
-			AgentID:   agID,
-			AgentName: agName,
+			AgentID:   ownerID,
+			AgentName: ownerName,
 			Title:     "MCP chat",
 			StartedAt: now,
 			LastAt:    now,
@@ -1893,16 +2334,33 @@ func (m *Manager) ensureThreadForCallLocked(entry *CallLog, isNewCall bool) {
 			if m.threads[tIdx].StartedAt == "" {
 				m.threads[tIdx].StartedAt = now
 			}
+		} else if entry.Tool == "delegate_as_agent" && !m.hasPriorHandoffInThreadLocked(tid, entry.ID) {
+			if task := extractHandoffTaskFromCall(*entry); task != "" && !isRawSnakeCaseToolName(task) {
+				m.threads[tIdx].Title = trimThreadText(task, 80)
+			}
+		} else if isProvisionalThreadTitle(m.threads[tIdx].Title) && !isBoilerplateTool(entry.Tool) {
+			if candidate := deriveThreadTitle(*entry); !isProvisionalThreadTitle(candidate) {
+				m.threads[tIdx].Title = candidate
+			}
 		}
 		m.threads[tIdx].CallCount++
 	} else if m.threads[tIdx].CallCount == m.countCallsInThreadLocked(tid) && m.isFirstCallInThreadLocked(tid, entry.ID) {
 		m.threads[tIdx].Title = deriveThreadTitle(*entry)
 	}
 
-	m.threads[tIdx].LastAt = now
-	if m.threads[tIdx].AgentName == "" && agName != "" {
-		m.threads[tIdx].AgentName = agName
+	if preview := deriveCallPreview(*entry); preview != "" {
+		if entry.Tool == "finish_turn" && entry.Status != "running" {
+			m.threads[tIdx].Preview = preview
+		} else if m.threads[tIdx].Preview == "" || !isBoilerplateTool(entry.Tool) {
+			m.threads[tIdx].Preview = preview
+		}
 	}
+
+	m.threads[tIdx].LastAt = now
+	if m.threads[tIdx].AgentName == "" && ownerName != "" {
+		m.threads[tIdx].AgentName = ownerName
+	}
+	updateThreadParticipantsLocked(&m.threads[tIdx], *entry)
 
 	if tIdx > 0 {
 		th := m.threads[tIdx]
@@ -1966,7 +2424,7 @@ func (m *Manager) GetThread(id string) (MCPThread, []CallLog, bool) {
 	var found *MCPThread
 	for i := range m.threads {
 		if m.threads[i].ID == want {
-			th := m.threads[i]
+			th := cloneThread(m.threads[i])
 			found = &th
 			break
 		}
@@ -2055,9 +2513,22 @@ func (m *Manager) loadHistory() {
 				}
 			}
 		}
+		for i := len(loaded) - 1; i >= 0; i-- {
+			tid := strings.TrimSpace(loaded[i].ThreadID)
+			if th, ok := threadMap[tid]; ok {
+				updateThreadParticipantsLocked(th, loaded[i])
+			}
+		}
 		threads := make([]MCPThread, 0, len(threadOrder))
 		for _, tid := range threadOrder {
-			threads = append(threads, *threadMap[tid])
+			th := *threadMap[tid]
+			if isProvisionalThreadTitle(th.Title) {
+				th.Title = deriveThreadTitleFromCalls(loaded, th.ID, th.Title)
+			}
+			if th.Preview == "" {
+				th.Preview = deriveThreadPreviewFromCalls(loaded, th.ID)
+			}
+			threads = append(threads, th)
 		}
 		sort.SliceStable(threads, func(i, j int) bool {
 			ti, oki := parseHistoryTime(threads[i].LastAt)
@@ -2085,6 +2556,28 @@ func (m *Manager) loadHistory() {
 	if threads == nil {
 		threads = []MCPThread{}
 	}
+	missingParticipantsByThread := make(map[string]int)
+	for i := range threads {
+		if len(threads[i].Participants) == 0 {
+			missingParticipantsByThread[threads[i].ID] = i
+		}
+	}
+	if len(missingParticipantsByThread) > 0 {
+		for i := len(calls) - 1; i >= 0; i-- {
+			tid := strings.TrimSpace(calls[i].ThreadID)
+			if idx, ok := missingParticipantsByThread[tid]; ok {
+				updateThreadParticipantsLocked(&threads[idx], calls[i])
+			}
+		}
+	}
+	for i := range threads {
+		if isProvisionalThreadTitle(threads[i].Title) {
+			threads[i].Title = deriveThreadTitleFromCalls(calls, threads[i].ID, threads[i].Title)
+		}
+		if threads[i].Preview == "" {
+			threads[i].Preview = deriveThreadPreviewFromCalls(calls, threads[i].ID)
+		}
+	}
 	current := doc.Current
 	if current == nil {
 		current = make(map[string]string)
@@ -2108,7 +2601,9 @@ func (m *Manager) saveHistory() {
 	calls := make([]CallLog, len(m.calls))
 	copy(calls, m.calls)
 	threads := make([]MCPThread, len(m.threads))
-	copy(threads, m.threads)
+	for i := range m.threads {
+		threads[i] = cloneThread(m.threads[i])
+	}
 	current := make(map[string]string, len(m.currentThread))
 	for k, v := range m.currentThread {
 		current[k] = v
@@ -2135,6 +2630,10 @@ func (m *Manager) beginCall(ag config.AgentProfile, toolName string, rawArgs jso
 }
 
 func (m *Manager) beginCallWithClient(ag config.AgentProfile, toolName string, rawArgs json.RawMessage, client mcpClientInfo) string {
+	return m.beginCallWithDelegation(ag, toolName, rawArgs, client, "", "", "")
+}
+
+func (m *Manager) beginCallWithDelegation(ag config.AgentProfile, toolName string, rawArgs json.RawMessage, client mcpClientInfo, threadID, delegatedBy, delegatedByName string) string {
 	id := newSessionID()
 	var args map[string]any
 	if len(bytes.TrimSpace(rawArgs)) > 0 {
@@ -2143,7 +2642,7 @@ func (m *Manager) beginCallWithClient(ag config.AgentProfile, toolName string, r
 	filePath := filepath.ToSlash(strings.TrimSpace(stringArg(args, "path")))
 	command := strings.TrimSpace(stringArg(args, "command"))
 	query := strings.TrimSpace(stringArg(args, "query"))
-	promptText := toolName
+	promptText := humanizeMCPToolName(toolName)
 	switch toolName {
 	case "run_command":
 		if command != "" {
@@ -2151,11 +2650,19 @@ func (m *Manager) beginCallWithClient(ag config.AgentProfile, toolName string, r
 		}
 	case "search_code":
 		if query != "" {
-			promptText = fmt.Sprintf("search_code(%q)", query)
+			promptText = fmt.Sprintf("Search codebase for `%s`", query)
 		}
-	case "read_file", "write_file", "patch_file":
+	case "read_file":
 		if filePath != "" {
-			promptText = fmt.Sprintf("%s(%q)", toolName, filePath)
+			promptText = fmt.Sprintf("Read `%s`", filePath)
+		}
+	case "write_file":
+		if filePath != "" {
+			promptText = fmt.Sprintf("Write `%s`", filePath)
+		}
+	case "patch_file":
+		if filePath != "" {
+			promptText = fmt.Sprintf("Patch `%s`", filePath)
 		}
 	}
 	argsPreview := ""
@@ -2175,19 +2682,22 @@ func (m *Manager) beginCallWithClient(ag config.AgentProfile, toolName string, r
 		}
 	}
 	entry := CallLog{
-		ID:            id,
-		Timestamp:     time.Now().UTC().Format(time.RFC3339),
-		AgentID:       ag.ID,
-		AgentName:     ag.Name,
-		ClientName:    client.Name,
-		ClientVersion: client.Version,
-		Tool:          toolName,
-		Status:      "running",
-		Success:     true,
-		FilePath:    filePath,
-		PromptText:  promptText,
-		ArgsPreview: argsPreview,
-		Summary:     "Running " + promptText,
+		ID:              id,
+		Timestamp:       time.Now().UTC().Format(time.RFC3339),
+		AgentID:         ag.ID,
+		AgentName:       ag.Name,
+		DelegatedBy:     strings.TrimSpace(delegatedBy),
+		DelegatedByName: strings.TrimSpace(delegatedByName),
+		ClientName:      client.Name,
+		ClientVersion:   client.Version,
+		ThreadID:        strings.TrimSpace(threadID),
+		Tool:            toolName,
+		Status:          "running",
+		Success:         true,
+		FilePath:        filePath,
+		PromptText:      promptText,
+		ArgsPreview:     argsPreview,
+		Summary:         "Running " + promptText,
 	}
 	m.mu.Lock()
 	m.ensureThreadForCallLocked(&entry, true)
@@ -2250,6 +2760,12 @@ func (m *Manager) finishCall(id string, entry CallLog) {
 		if m.calls[i].ID == entry.ID {
 			if entry.ThreadID == "" {
 				entry.ThreadID = m.calls[i].ThreadID
+			}
+			if entry.DelegatedBy == "" {
+				entry.DelegatedBy = m.calls[i].DelegatedBy
+			}
+			if entry.DelegatedByName == "" {
+				entry.DelegatedByName = m.calls[i].DelegatedByName
 			}
 			m.calls[i] = entry
 			m.ensureThreadForCallLocked(&m.calls[i], false)
@@ -2478,7 +2994,7 @@ func buildRichCallLog(ctx context.Context, target Target, ag config.AgentProfile
 	kind := "inspect"
 	statusOverride := ""
 	shortSummary := ""
-	promptText := toolName
+	promptText := humanizeMCPToolName(toolName)
 	reasoning := ""
 	lang := "text"
 	var files []string
@@ -2523,6 +3039,29 @@ func buildRichCallLog(ctx context.Context, target Target, ag config.AgentProfile
 		if filePath != "" {
 			files = []string{filePath}
 		}
+
+	case "batch_read_files":
+		kind = "read"
+		if rawFiles, ok := args["files"].([]any); ok && len(rawFiles) > 0 {
+			promptText = fmt.Sprintf("Read %d workspace files", len(rawFiles))
+		} else {
+			promptText = "Batch read workspace files"
+		}
+		reasoning = "Reading multiple workspace files in parallel inside the sandbox."
+
+	case "list_team_agents":
+		kind = "inspect"
+		promptText = "Inspect APW team roster"
+		reasoning = "Listing APW team agents, roles, and capabilities for CEO orchestration."
+
+	case "get_task_status":
+		kind = "inspect"
+		if taskID := strings.TrimSpace(stringArg(args, "task_id")); taskID != "" {
+			promptText = fmt.Sprintf("Check APW task status (%s)", taskID)
+		} else {
+			promptText = "Check APW task status"
+		}
+		reasoning = "Polling asynchronous APW task status and report."
 
 	case "search_code":
 		kind = "search"

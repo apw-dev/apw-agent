@@ -411,4 +411,355 @@ describe('AgentWorkspaceView chat clarity', () => {
     expect(within(turn1).getByTestId('mcp-turn-summary-toggle')).toHaveAttribute('aria-expanded', 'true');
     expect(within(turn1).getByTestId('mcp-trace-row')).toHaveTextContent('Ran npm run build');
   });
+
+  it('renders delegated work inside caller MCP thread as a team room with handoff bubbles and teammate turns', () => {
+    const uiAgent: AgentProfile = {
+      id: 'ui',
+      name: 'UI',
+      role: 'Frontend Designer',
+      tier: 'specialist',
+      avatar: 'diamond',
+      expression: 'happy',
+      color: '#A855F7',
+    };
+    const auditorAgent: AgentProfile = {
+      id: 'auditor',
+      name: 'Quality Auditor',
+      role: 'Reviewer',
+      tier: 'specialist',
+      avatar: 'blob',
+      expression: 'sparkle',
+      color: '#34D399',
+    };
+
+    const teamThread: MCPThread = {
+      id: 'mcpt_ceo_team',
+      agent_id: 'ceo',
+      agent_name: 'CEO Orchestrator',
+      title: 'Team room task',
+      started_at: '2026-12-14T01:00:00Z',
+      last_at: '2026-12-14T01:05:00Z',
+      call_count: 6,
+      participants: ['ceo', 'ui', 'auditor'],
+    };
+
+    // Newest-first as returned in StatusSnapshot.RecentCalls
+    const mcpCalls: MCPCallLog[] = [
+      {
+        id: 'call_6_finish',
+        timestamp: '2026-12-14T01:05:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        client_name: 'Gemini CLI',
+        thread_id: 'mcpt_ceo_team',
+        tool: 'finish_turn',
+        kind: 'finish',
+        status: 'done',
+        success: true,
+        duration_ms: 4,
+        output: '**ทำอะไร**\n- ปรับแต่งปุ่มและตรวจผ่านแล้ว\n\n**ตรวจแล้ว**\n- `npm test` ผ่าน\n\n**ยังเหลือ**\n- ไม่มี',
+      },
+      {
+        id: 'call_5_auditor_cmd',
+        timestamp: '2026-12-14T01:04:00Z',
+        agent_id: 'auditor',
+        agent_name: 'Quality Auditor',
+        delegated_by: 'ceo',
+        delegated_by_name: 'CEO Orchestrator',
+        client_name: 'Gemini CLI',
+        thread_id: 'mcpt_ceo_team',
+        tool: 'run_command',
+        kind: 'command',
+        status: 'done',
+        success: true,
+        duration_ms: 120,
+        prompt_text: 'Run `npm test`',
+        args_preview: '{"command":"npm test"}',
+      },
+      {
+        id: 'call_4_ui_patch',
+        timestamp: '2026-12-14T01:03:00Z',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        delegated_by: 'ceo',
+        delegated_by_name: 'CEO Orchestrator',
+        client_name: 'Gemini CLI',
+        thread_id: 'mcpt_ceo_team',
+        tool: 'patch_file',
+        kind: 'patch',
+        status: 'done',
+        success: true,
+        duration_ms: 15,
+        file_path: 'src/Button.tsx',
+        lines_added: 2,
+        lines_removed: 1,
+      },
+      {
+        id: 'call_3_ui_read',
+        timestamp: '2026-12-14T01:02:00Z',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        delegated_by: 'ceo',
+        delegated_by_name: 'CEO Orchestrator',
+        client_name: 'Gemini CLI',
+        thread_id: 'mcpt_ceo_team',
+        tool: 'read_file',
+        kind: 'read',
+        status: 'done',
+        success: true,
+        duration_ms: 8,
+        file_path: 'src/Button.tsx',
+      },
+      {
+        id: 'call_2_handoff',
+        timestamp: '2026-12-14T01:01:00Z',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        delegated_by: 'ceo',
+        delegated_by_name: 'CEO Orchestrator',
+        client_name: 'Gemini CLI',
+        thread_id: 'mcpt_ceo_team',
+        tool: 'delegate_as_agent',
+        kind: 'agent',
+        status: 'done',
+        success: true,
+        duration_ms: 3,
+        prompt_text: '[CEO Orchestrator → UI] Update button padding',
+        args_preview: '{"agent_id":"ui","task":"Update button padding"}',
+      },
+      {
+        id: 'call_1_roster',
+        timestamp: '2026-12-14T01:00:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        client_name: 'Gemini CLI',
+        thread_id: 'mcpt_ceo_team',
+        tool: 'list_team_agents',
+        kind: 'inspect',
+        status: 'done',
+        success: true,
+        duration_ms: 5,
+      },
+    ];
+
+    const baseProps = makeBaseProps();
+    const { rerender } = render(
+      <AgentWorkspaceView
+        {...baseProps}
+        agents={[LEAD_AGENT, uiAgent, auditorAgent]}
+        activeSession={null}
+        activeAgent={LEAD_AGENT}
+        turns={[]}
+        historySelection={{ kind: 'mcp', id: 'mcpt_ceo_team' }}
+        selectedMcpThreadId="mcpt_ceo_team"
+        mcpCalls={mcpCalls}
+        mcpThreads={[teamThread]}
+        mcpCurrentThreads={{ ceo: 'mcpt_ceo_team' }}
+      />
+    );
+
+    const handoff = screen.getByTestId('mcp-handoff-bubble');
+    expect(handoff).toHaveTextContent('CEO Orchestrator → UI');
+    expect(handoff).toHaveTextContent('Update button padding');
+
+    const turnCards = screen.getAllByTestId('mcp-grouped-turn');
+    expect(turnCards).toHaveLength(4); // CEO roster, UI (2 grouped calls), Auditor, CEO finish
+
+    // Turn 0: CEO Orchestrator (no acting-as label)
+    expect(turnCards[0]).toHaveTextContent('CEO Orchestrator');
+    expect(within(turnCards[0]).queryByTestId('mcp-acting-as-label')).toBeNull();
+
+    // Turn 1: UI with teammate avatar/name, grouped 2 calls, and acting-as label
+    expect(turnCards[1].querySelector('[aria-label^="UI "]')).toBeInTheDocument();
+    expect(within(turnCards[1]).getByTestId('mcp-acting-as-label')).toHaveTextContent('Gemini ทำในบท UI');
+    expect(within(turnCards[1]).getByTestId('mcp-turn-summary-toggle')).toHaveTextContent('ใช้ 2 คำสั่ง');
+
+    // Turn 2: Quality Auditor with acting-as label
+    expect(turnCards[2].querySelector('[aria-label^="Quality Auditor"]')).toBeInTheDocument();
+    expect(within(turnCards[2]).getByTestId('mcp-acting-as-label')).toHaveTextContent('Gemini ทำในบท Quality Auditor');
+
+    // Turn 3: CEO finish summary
+    expect(turnCards[3]).toHaveTextContent('CEO Orchestrator');
+    expect(within(turnCards[3]).queryByTestId('mcp-acting-as-label')).toBeNull();
+    expect(within(turnCards[3]).getByTestId('mcp-finish-summary')).toHaveTextContent('ปรับแต่งปุ่มและตรวจผ่านแล้ว');
+
+    // Opening a teammate's own direct MCP thread stays unchanged (no handoff/acting-as)
+    const directUiThread: MCPThread = {
+      id: 'mcpt_ui_direct',
+      agent_id: 'ui',
+      agent_name: 'UI',
+      title: 'Direct UI work',
+      started_at: '2026-12-14T02:00:00Z',
+      last_at: '2026-12-14T02:01:00Z',
+      call_count: 1,
+      participants: ['ui'],
+    };
+    const directUiCalls: MCPCallLog[] = [
+      {
+        id: 'call_ui_direct_1',
+        timestamp: '2026-12-14T02:00:00Z',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        thread_id: 'mcpt_ui_direct',
+        tool: 'read_file',
+        kind: 'read',
+        status: 'done',
+        success: true,
+        duration_ms: 6,
+        file_path: 'src/Button.tsx',
+      },
+    ];
+    rerender(
+      <AgentWorkspaceView
+        {...baseProps}
+        agents={[LEAD_AGENT, uiAgent, auditorAgent]}
+        activeSession={null}
+        activeAgent={uiAgent}
+        turns={[]}
+        historySelection={{ kind: 'mcp', id: 'mcpt_ui_direct' }}
+        selectedMcpThreadId="mcpt_ui_direct"
+        mcpCalls={directUiCalls}
+        mcpThreads={[directUiThread]}
+        mcpCurrentThreads={{ ui: 'mcpt_ui_direct' }}
+      />
+    );
+    expect(screen.queryByTestId('mcp-handoff-bubble')).toBeNull();
+    expect(screen.queryByTestId('mcp-acting-as-label')).toBeNull();
+    expect(screen.getByTestId('mcp-grouped-turn')).toHaveTextContent('UI');
+  });
+
+  it('derives clean MCP timeline divider title from first handoff or humanized label instead of raw list_team_agents', () => {
+    const uiAgent: AgentProfile = {
+      id: 'ui',
+      name: 'UI',
+      role: 'Frontend Designer',
+      tier: 'specialist',
+      avatar: 'diamond',
+      expression: 'happy',
+      color: '#A855F7',
+    };
+
+    const rawTeamThread: MCPThread = {
+      id: 'mcpt_raw_roster',
+      agent_id: 'ceo',
+      agent_name: 'CEO Orchestrator',
+      title: 'list_team_agents',
+      started_at: '2026-12-14T04:00:00Z',
+      last_at: '2026-12-14T04:02:00Z',
+      call_count: 3,
+      participants: ['ceo', 'ui'],
+    };
+
+    const teamCalls: MCPCallLog[] = [
+      {
+        id: 'c_read',
+        timestamp: '2026-12-14T04:02:00Z',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        delegated_by: 'ceo',
+        delegated_by_name: 'CEO Orchestrator',
+        thread_id: 'mcpt_raw_roster',
+        tool: 'read_file',
+        kind: 'read',
+        status: 'done',
+        success: true,
+        duration_ms: 6,
+        file_path: 'src/Button.tsx',
+      },
+      {
+        id: 'c_handoff',
+        timestamp: '2026-12-14T04:01:00Z',
+        agent_id: 'ui',
+        agent_name: 'UI',
+        delegated_by: 'ceo',
+        delegated_by_name: 'CEO Orchestrator',
+        thread_id: 'mcpt_raw_roster',
+        tool: 'delegate_as_agent',
+        kind: 'agent',
+        status: 'done',
+        success: true,
+        duration_ms: 2,
+        args_preview: '{"agent_id":"ui","task":"Update button padding"}',
+      },
+      {
+        id: 'c_roster',
+        timestamp: '2026-12-14T04:00:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        thread_id: 'mcpt_raw_roster',
+        tool: 'list_team_agents',
+        kind: 'inspect',
+        status: 'done',
+        success: true,
+        duration_ms: 4,
+      },
+    ];
+
+    const baseProps = makeBaseProps();
+    const { rerender } = render(
+      <AgentWorkspaceView
+        {...baseProps}
+        lang="th"
+        agents={[LEAD_AGENT, uiAgent]}
+        activeSession={null}
+        activeAgent={LEAD_AGENT}
+        turns={[]}
+        historySelection={{ kind: 'mcp', id: 'mcpt_raw_roster' }}
+        selectedMcpThreadId="mcpt_raw_roster"
+        mcpCalls={teamCalls}
+        mcpThreads={[rawTeamThread]}
+        mcpCurrentThreads={{ ceo: 'mcpt_raw_roster' }}
+      />
+    );
+
+    const marker = screen.getByTestId('timeline-marker');
+    expect(marker).toHaveTextContent('MCP · Update button padding');
+    expect(marker).not.toHaveTextContent('list_team_agents');
+
+    // Thread with only a roster call falls back to a humanized label instead of raw list_team_agents
+    const rosterOnlyThread: MCPThread = {
+      id: 'mcpt_roster_only',
+      agent_id: 'ceo',
+      agent_name: 'CEO Orchestrator',
+      title: 'list_team_agents',
+      started_at: '2026-12-14T05:00:00Z',
+      last_at: '2026-12-14T05:00:00Z',
+      call_count: 1,
+      participants: ['ceo'],
+    };
+    const rosterOnlyCalls: MCPCallLog[] = [
+      {
+        id: 'c_only_roster',
+        timestamp: '2026-12-14T05:00:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        thread_id: 'mcpt_roster_only',
+        tool: 'list_team_agents',
+        kind: 'inspect',
+        status: 'done',
+        success: true,
+        duration_ms: 3,
+      },
+    ];
+
+    rerender(
+      <AgentWorkspaceView
+        {...baseProps}
+        lang="th"
+        agents={[LEAD_AGENT, uiAgent]}
+        activeSession={null}
+        activeAgent={LEAD_AGENT}
+        turns={[]}
+        historySelection={{ kind: 'mcp', id: 'mcpt_roster_only' }}
+        selectedMcpThreadId="mcpt_roster_only"
+        mcpCalls={rosterOnlyCalls}
+        mcpThreads={[rosterOnlyThread]}
+        mcpCurrentThreads={{ ceo: 'mcpt_roster_only' }}
+      />
+    );
+
+    const rosterMarker = screen.getByTestId('timeline-marker');
+    expect(rosterMarker).toHaveTextContent('MCP · ดูรายชื่อทีม APW');
+    expect(rosterMarker).not.toHaveTextContent('list_team_agents');
+  });
 });

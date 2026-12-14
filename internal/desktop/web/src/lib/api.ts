@@ -672,6 +672,8 @@ export interface MCPCallLog {
   timestamp: string;
   agent_id: string;
   agent_name: string;
+  delegated_by?: string;
+  delegated_by_name?: string;
   client_name?: string;
   client_version?: string;
   thread_id?: string;
@@ -704,9 +706,11 @@ export interface MCPThread {
   agent_id: string;
   agent_name: string;
   title: string;
+  preview?: string;
   started_at: string;
   last_at: string;
   call_count: number;
+  participants?: string[];
 }
 
 export interface MCPThreadDetail {
@@ -761,6 +765,7 @@ export interface MCPStatusPayload {
   tunnel_token_set?: boolean;
   tunnel_url?: string;
   tunnel_error?: string;
+  tunnel_error_code?: string;
   tunnel_logs?: string[];
   cloudflared_installed: boolean;
   cloudflared_path?: string;

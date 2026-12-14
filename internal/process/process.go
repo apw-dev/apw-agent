@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os/exec"
 	"sync"
@@ -92,6 +93,79 @@ func RunLimited(ctx context.Context, cmd *exec.Cmd, limits Limits) error {
 		return ctx.Err()
 	}
 	return err
+}
+
+// Job owns a long-running subprocess and its OS process-group/job handle so callers can
+// wait asynchronously while guaranteeing descendants terminate on Kill, Close, or parent exit.
+type Job struct {
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	inner  *processJob
+	closed bool
+}
+
+// StartInJob prepares cmd inside a job/process group (with HideWindow on Windows), starts it,
+// and attaches it before resuming so descendants terminate on Kill, Close, or parent exit.
+func StartInJob(cmd *exec.Cmd) (*Job, error) {
+	if cmd == nil {
+		return nil, errors.New("process: cmd is nil")
+	}
+	inner, err := prepare(cmd, Limits{})
+	if err != nil {
+		return nil, err
+	}
+	j := &Job{cmd: cmd, inner: inner}
+	if cmd.WaitDelay == 0 {
+		cmd.WaitDelay = 2 * time.Second
+	}
+	if err := cmd.Start(); err != nil {
+		inner.close()
+		return nil, err
+	}
+	if err := inner.attach(cmd); err != nil {
+		_ = inner.kill(cmd)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		inner.close()
+		return nil, err
+	}
+	return j, nil
+}
+
+// Kill terminates the job/process group without releasing the job handle.
+func (j *Job) Kill() error {
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed || j.inner == nil {
+		return nil
+	}
+	return j.inner.kill(j.cmd)
+}
+
+// Close terminates the job/process group if still active and releases the underlying job handle.
+func (j *Job) Close() error {
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	if j.closed {
+		j.mu.Unlock()
+		return nil
+	}
+	j.closed = true
+	inner := j.inner
+	cmd := j.cmd
+	if inner != nil {
+		_ = inner.kill(cmd)
+	}
+	j.mu.Unlock()
+	if inner != nil {
+		inner.close()
+	}
+	return nil
 }
 
 var _ io.Writer = (*Buffer)(nil)

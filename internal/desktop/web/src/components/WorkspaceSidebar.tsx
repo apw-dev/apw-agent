@@ -10,8 +10,17 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '../framework/primitives';
-import { resolveAgentProfileById } from '../lib/agentIdentity';
-import type { AgentProfile, MCPThread, SessionSummary, StatusPayload } from '../lib/api';
+import {
+  formatMcpThreadParticipantsTitle,
+  formatMcpThreadTeamChip,
+  resolveAgentProfileById,
+  resolveMcpThreadParticipants,
+} from '../lib/agentIdentity';
+import type { AgentProfile, MCPCallLog, MCPThread, SessionSummary, StatusPayload } from '../lib/api';
+import {
+  deriveMcpThreadPreview,
+  orderMcpCallsChronologically,
+} from './RichAgentTraceCard';
 import { chooseWorkspace, type ProjectFolderView } from '../lib/shell';
 import { formatRelativeShort } from '../lib/time';
 import type { HistorySelection, LangMode } from '../types/workspace';
@@ -66,6 +75,7 @@ export function WorkspaceSidebar({
   onNewChat,
   onSwitchWorkspace,
   mcpThreads = [],
+  mcpCalls = [],
   activeMcpThreadId = '',
   onSelectMcpThread,
 }: {
@@ -83,6 +93,7 @@ export function WorkspaceSidebar({
   onNewChat: (agentId?: string, chatName?: string) => void;
   onSwitchWorkspace: (dir: string) => Promise<void>;
   mcpThreads?: MCPThread[];
+  mcpCalls?: MCPCallLog[];
   activeMcpThreadId?: string;
   onSelectMcpThread?: (thread: MCPThread) => void;
 }) {
@@ -225,24 +236,49 @@ export function WorkspaceSidebar({
     });
   }, [sessions, agents, sessionNames, filter]);
 
+  const mcpCallsByThread = React.useMemo(() => {
+    const grouped = new Map<string, MCPCallLog[]>();
+    for (const call of mcpCalls) {
+      if (!call.thread_id) continue;
+      const existing = grouped.get(call.thread_id);
+      if (existing) {
+        existing.push(call);
+      } else {
+        grouped.set(call.thread_id, [call]);
+      }
+    }
+    for (const [tid, list] of grouped.entries()) {
+      grouped.set(tid, orderMcpCallsChronologically(list));
+    }
+    return grouped;
+  }, [mcpCalls]);
+
   const filteredMcpThreads = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!q) return mcpThreads;
     return mcpThreads.filter((t) => {
-      const resolved = resolveAgentProfileById({
-        agentId: t.agent_id,
-        explicitName: t.agent_name,
+      const participants = resolveMcpThreadParticipants({
+        thread: t,
         agents,
         leadAgent,
       });
+      const participantTitle = formatMcpThreadParticipantsTitle(participants, lang);
+      const teamChipLabel = formatMcpThreadTeamChip(participants);
+      const threadCalls = mcpCallsByThread.get(t.id) || [];
+      const rowPreview = deriveMcpThreadPreview(threadCalls, t, lang);
       return (
         (t.title || '').toLowerCase().includes(q) ||
+        rowPreview.toLowerCase().includes(q) ||
         (t.agent_name || '').toLowerCase().includes(q) ||
         (t.agent_id || '').toLowerCase().includes(q) ||
-        resolved.displayName.toLowerCase().includes(q)
+        participantTitle.toLowerCase().includes(q) ||
+        teamChipLabel.toLowerCase().includes(q) ||
+        participants.some(
+          (p) => p.id.toLowerCase().includes(q) || p.displayName.toLowerCase().includes(q)
+        )
       );
     });
-  }, [mcpThreads, agents, leadAgent, filter]);
+  }, [mcpThreads, mcpCallsByThread, agents, leadAgent, filter, lang]);
 
   const combinedThreads = React.useMemo(() => {
     const items: Array<
@@ -411,12 +447,19 @@ export function WorkspaceSidebar({
                   ? historySelection?.kind === 'mcp' && historySelection.id === t.id
                   : Boolean(activeMcpThreadId && t.id === activeMcpThreadId);
               const relTime = formatRelativeShort(t.last_at || t.started_at);
-              const { profile: mcpAvatarProfile, displayName: mcpDisplayName } = resolveAgentProfileById({
-                agentId: t.agent_id,
-                explicitName: t.agent_name,
+              const participants = resolveMcpThreadParticipants({
+                thread: t,
                 agents,
                 leadAgent,
               });
+              const isMultiParticipant = participants.length >= 2;
+              const leadDisplayName =
+                participants[0]?.displayName || leadAgent?.name || t.agent_name || t.agent_id;
+              const teamChipLabel = formatMcpThreadTeamChip(participants);
+              const mcpDisplayName = formatMcpThreadParticipantsTitle(participants, lang);
+              const mcpAvatarProfile = participants[0]?.profile || leadAgent;
+              const threadCalls = mcpCallsByThread.get(t.id) || [];
+              const rowPreview = deriveMcpThreadPreview(threadCalls, t, lang);
               const tooltip = `${mcpDisplayName || t.agent_id} · ${t.call_count} ${tr('calls', 'ครั้ง')}`;
               return (
                 <div
@@ -443,11 +486,30 @@ export function WorkspaceSidebar({
                   )}
                 >
                   <div className="relative shrink-0">
-                    <AgentAvatar avatar={profileToAvatarConfig(mcpAvatarProfile)} size="md" />
+                    {isMultiParticipant ? (
+                      <div
+                        data-testid="mcp-row-participants"
+                        data-participant-count={participants.length}
+                        title={participants.map((p) => p.displayName).join(', ')}
+                        className="flex items-center -space-x-2.5"
+                      >
+                        {participants.slice(0, 3).map((p, idx) => (
+                          <span
+                            key={`${p.id}-${idx}`}
+                            className="relative inline-flex rounded-full bg-zinc-100 ring-2 ring-zinc-50 dark:bg-zinc-900 dark:ring-[#0d0d11]"
+                            style={{ zIndex: 3 - idx }}
+                          >
+                            <AgentAvatar avatar={profileToAvatarConfig(p.profile)} size="xs" />
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <AgentAvatar avatar={profileToAvatarConfig(mcpAvatarProfile)} size="md" />
+                    )}
                     <span
                       aria-hidden="true"
                       data-testid="mcp-avatar-badge"
-                      className="absolute -right-0.5 -bottom-0.5 grid size-4 place-items-center rounded-full bg-zinc-900 text-sky-400 ring-2 ring-zinc-50 dark:bg-zinc-950 dark:ring-[#0d0d11]"
+                      className="absolute -right-0.5 -bottom-0.5 z-10 grid size-4 place-items-center rounded-full bg-zinc-900 text-sky-400 ring-2 ring-zinc-50 dark:bg-zinc-950 dark:ring-[#0d0d11]"
                     >
                       <PlugZap className="size-2.5" />
                     </span>
@@ -459,8 +521,16 @@ export function WorkspaceSidebar({
                           data-testid="history-row-who"
                           className="min-w-0 truncate text-[0.9375rem] font-semibold leading-snug text-zinc-900 dark:text-zinc-100"
                         >
-                          {mcpDisplayName}
+                          {leadDisplayName}
                         </span>
+                        {teamChipLabel && (
+                          <span
+                            data-testid="mcp-row-team-chip"
+                            className="shrink-0 whitespace-nowrap rounded bg-zinc-200/75 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                          >
+                            {teamChipLabel}
+                          </span>
+                        )}
                         <span
                           data-testid="mcp-row-tag"
                           className="shrink-0 rounded bg-zinc-200/70 px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none text-zinc-500 dark:bg-zinc-800/80 dark:text-zinc-400"
@@ -474,8 +544,11 @@ export function WorkspaceSidebar({
                         </span>
                       )}
                     </div>
-                    <div className="mt-0.5 truncate text-[0.875rem] leading-snug text-zinc-500 dark:text-zinc-400">
-                      {t.title || tr('MCP chat', 'แชท MCP')}
+                    <div
+                      data-testid="mcp-row-preview"
+                      className="mt-0.5 truncate text-[0.875rem] leading-snug text-zinc-500 dark:text-zinc-400"
+                    >
+                      {rowPreview}
                     </div>
                   </div>
                 </div>
