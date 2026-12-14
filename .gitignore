@@ -43,3 +43,6 @@ internal/desktop/web/playwright-report/
 
 # Brainstorming mockups (superpowers visual companion)
 .superpowers/
+
+# Stray logs at the repo root
+/*.log
