@@ -6,8 +6,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/transport"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/transport"
 )
 
 type manageAgentTemplateRequest struct {

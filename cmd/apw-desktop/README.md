@@ -33,7 +33,7 @@ The binary lands in `build/bin/APW.exe`. `apwd.exe` must sit next to it, because
 the Desktop starts the daemon for each workspace:
 
 ```bash
-go build -o build/bin/apwd.exe github.com/apiwat/apw-agent/cmd/apwd
+go build -o build/bin/apwd.exe github.com/apw-dev/apw-agent/cmd/apwd
 ```
 
 ## Run

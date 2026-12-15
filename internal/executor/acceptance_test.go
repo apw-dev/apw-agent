@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/provider/mock"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/provider/mock"
 )
 
 func TestAcceptanceUsesSnapshotScopeAndFixedVerification(t *testing.T) {

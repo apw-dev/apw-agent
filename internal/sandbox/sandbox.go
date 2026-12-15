@@ -30,9 +30,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/process"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 const (

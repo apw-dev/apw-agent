@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/core"
 )
 
 type Job struct {

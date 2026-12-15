@@ -12,13 +12,13 @@ import (
 	"os"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/buildinfo"
-	"github.com/apiwat/apw-agent/internal/channels/telegram"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/retention"
-	"github.com/apiwat/apw-agent/internal/surgeon"
-	"github.com/apiwat/apw-agent/internal/transport"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/buildinfo"
+	"github.com/apw-dev/apw-agent/internal/channels/telegram"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/retention"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/transport"
 )
 
 func resolveTelegramBot(cfg *config.Config, version string) (*telegram.Bot, error) {

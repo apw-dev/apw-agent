@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/core"
 )
 
 func newTestLocalProvider(t *testing.T, serverURL string) *Provider {

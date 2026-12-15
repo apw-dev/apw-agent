@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/daemon"
 )
 
 func newAgentsTestServer(t *testing.T) (*Server, http.Handler) {

@@ -18,12 +18,12 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/daemon"
-	"github.com/apiwat/apw-agent/internal/process"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 const (

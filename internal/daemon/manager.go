@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/buildinfo"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/retention"
-	"github.com/apiwat/apw-agent/internal/transport"
+	"github.com/apw-dev/apw-agent/internal/buildinfo"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/retention"
+	"github.com/apw-dev/apw-agent/internal/transport"
 )
 
 type State struct {

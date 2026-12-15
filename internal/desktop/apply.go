@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/daemon"
-	"github.com/apiwat/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/store"
 )
 
 // maxApprovalFiles bounds how many changed files an approval description lists.

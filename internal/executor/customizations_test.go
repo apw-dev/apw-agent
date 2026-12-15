@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/sandbox"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/sandbox"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 func TestProgressiveSkillsRulesAndSecurityBoundary(t *testing.T) {

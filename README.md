@@ -2,7 +2,7 @@
 
 <img src="cmd/apw-desktop/build/appicon.png" alt="APW logo" width="112" height="112">
 
-# APW — Apiwat Agent
+# APW Agent
 
 **Your AI coding team on the desktop.**
 It plans, edits and tests in a separate Git worktree, and only touches your files when you approve.
@@ -223,7 +223,7 @@ Run `apw` with no arguments to open the shell. Type a task in plain words, or a 
 
 ```text
   ▄▀█ █▀█ █░█░█
-  █▀█ █▀▀ ▀▄▀▄▀   v0.1.0 (Apiwat Agent)
+  █▀█ █▀▀ ▀▄▀▄▀   v0.1.0 (APW Agent)
  ───────────────────────────────────────────────────────
   Brain 1 (Reflex) : Reflex Engine [Available]
   Brain 2 (Deep)   : Architect     [Standby]

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/project"
-	"github.com/apiwat/apw-agent/internal/provider/mock"
+	"github.com/apw-dev/apw-agent/internal/project"
+	"github.com/apw-dev/apw-agent/internal/provider/mock"
 )
 
 func writeTree(t *testing.T, root string, files map[string]string) {

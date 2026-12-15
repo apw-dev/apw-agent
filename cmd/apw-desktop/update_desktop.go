@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/buildinfo"
-	"github.com/apiwat/apw-agent/internal/desktop"
-	"github.com/apiwat/apw-agent/internal/update"
+	"github.com/apw-dev/apw-agent/internal/buildinfo"
+	"github.com/apw-dev/apw-agent/internal/desktop"
+	"github.com/apw-dev/apw-agent/internal/update"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 

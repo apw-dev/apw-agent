@@ -14,11 +14,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/store"
 )
 
 func TestServer_Endpoints(t *testing.T) {

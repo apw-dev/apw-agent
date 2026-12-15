@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/browser"
-	"github.com/apiwat/apw-agent/internal/project"
+	"github.com/apw-dev/apw-agent/internal/browser"
+	"github.com/apw-dev/apw-agent/internal/project"
 )
 
 func TestBrowserStage(t *testing.T) {

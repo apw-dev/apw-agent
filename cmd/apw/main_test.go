@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/daemon"
 )
 
 func TestRun_InteractiveBannerAndCommands(t *testing.T) {

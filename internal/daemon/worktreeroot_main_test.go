@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 // TestMain keeps task worktrees created by tests out of the real user cache directory.

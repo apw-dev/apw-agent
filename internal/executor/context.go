@@ -12,9 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/project"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/project"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 // contextTruncatedMarker starts the index of files that did not fit the code context.

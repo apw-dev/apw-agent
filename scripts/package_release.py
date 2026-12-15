@@ -131,7 +131,7 @@ def main():
     goos, goarch = run(["go", "env", "GOOS", "GOARCH"]).splitlines()
     package = args.output.resolve() / f"apw-{args.version}-{goos}-{goarch}-{fingerprint[:12]}"
     package.mkdir(parents=True, exist_ok=False)
-    ldflags = " ".join(f"-X github.com/apiwat/apw-agent/internal/buildinfo.{key}={value}"
+    ldflags = " ".join(f"-X github.com/apw-dev/apw-agent/internal/buildinfo.{key}={value}"
                        for key, value in {"Version": args.version, "Revision": revision,
                                           "BuiltAt": built_at, "SourceHash": fingerprint}.items())
     suffix = ".exe" if goos == "windows" else ""

@@ -2,7 +2,7 @@ package cli
 
 import (
 	"context"
-	"github.com/apiwat/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/process"
 	"os"
 	"os/exec"
 	"strings"

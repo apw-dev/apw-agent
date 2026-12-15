@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/provider"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/provider"
 )
 
 // SubtaskAction represents the operational type for an atomic step

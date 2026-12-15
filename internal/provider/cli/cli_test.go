@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/core"
 )
 
 const (

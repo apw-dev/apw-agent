@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/core"
 )
 
 // routedProvider answers by the first rule whose marker the prompt contains and records prompts.

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/core"
 )
 
 func openTest(t *testing.T) *Store {

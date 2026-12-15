@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/store"
 )
 
 type fakeAPI struct {

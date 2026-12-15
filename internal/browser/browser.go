@@ -24,7 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/process"
 )
 
 // Env overrides browser discovery with an explicit executable path.

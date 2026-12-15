@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/browser"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/browser"
 )
 
 func TestBrowserAcceptanceCheck(t *testing.T) {

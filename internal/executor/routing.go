@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/core"
 )
 
 // FailoverSnapshot preserves cooldowns across checkpoints without storing credentials.

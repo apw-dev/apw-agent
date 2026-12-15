@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 // DefaultSubagentConcurrency is the default maximum number of parallel Surgeon subagents

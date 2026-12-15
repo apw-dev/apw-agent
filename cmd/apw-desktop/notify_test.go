@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/desktop"
+	"github.com/apw-dev/apw-agent/internal/desktop"
 )
 
 func TestApprovalNotifier_FiresOnceWhenUnfocusedAndRespectsFocus(t *testing.T) {

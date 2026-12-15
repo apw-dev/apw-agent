@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/executor"
-	"github.com/apiwat/apw-agent/internal/mcpserver"
-	"github.com/apiwat/apw-agent/internal/session"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/executor"
+	"github.com/apw-dev/apw-agent/internal/mcpserver"
+	"github.com/apw-dev/apw-agent/internal/session"
 )
 
 // The completion gate walks review → preview → execute → cancel → resume → apply. Each step

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/mcpserver"
+	"github.com/apw-dev/apw-agent/internal/mcpserver"
 )
 
 func TestDesktopMCPStartStopAndCopyURL(t *testing.T) {

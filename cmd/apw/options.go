@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/apiwat/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/store"
 )
 
 type cliOptions struct {

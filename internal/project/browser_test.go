@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/browser"
+	"github.com/apw-dev/apw-agent/internal/browser"
 )
 
 // TestMain hides any installed browser so pipelines are deterministic; browser tests opt back in.

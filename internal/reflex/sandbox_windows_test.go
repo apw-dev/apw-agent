@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/project"
-	"github.com/apiwat/apw-agent/internal/sandbox"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/project"
+	"github.com/apw-dev/apw-agent/internal/sandbox"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 // TestRestrictedSandboxVerifiesRealWorktree runs the Go pipeline in a low-integrity sandbox inside a

@@ -1,11 +1,11 @@
-module github.com/apiwat/apw-agent/cmd/apw-desktop
+module github.com/apw-dev/apw-agent/cmd/apw-desktop
 
 go 1.27.0
 
-replace github.com/apiwat/apw-agent => ../..
+replace github.com/apw-dev/apw-agent => ../..
 
 require (
-	github.com/apiwat/apw-agent v0.0.0-00010101000000-000000000000
+	github.com/apw-dev/apw-agent v0.0.0-00010101000000-000000000000
 	github.com/wailsapp/wails/v2 v2.17.0
 	golang.org/x/sys v0.48.0
 )

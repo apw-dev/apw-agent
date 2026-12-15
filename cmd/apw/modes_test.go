@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/daemon"
 )
 
 // modeWorkspace creates an untrusted Git workspace with a mock-provider config.

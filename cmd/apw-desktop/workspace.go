@@ -15,13 +15,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/buildinfo"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/desktop"
-	"github.com/apiwat/apw-agent/internal/mcpserver"
-	"github.com/apiwat/apw-agent/internal/process"
-	"github.com/apiwat/apw-agent/internal/session"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/buildinfo"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/desktop"
+	"github.com/apw-dev/apw-agent/internal/mcpserver"
+	"github.com/apw-dev/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/session"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 var ErrNoConfig = errors.New("folder has no apw.json")

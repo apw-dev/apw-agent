@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/apiwat/apw-agent/internal/surgeon"
-	"github.com/apiwat/apw-agent/internal/workspace"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/workspace"
 )
 
 type RecoveryExport struct {

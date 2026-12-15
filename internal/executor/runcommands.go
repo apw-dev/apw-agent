@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/apiwat/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/architect"
 )
 
 const (

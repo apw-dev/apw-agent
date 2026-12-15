@@ -2,7 +2,7 @@
 
 <img src="cmd/apw-desktop/build/appicon.png" alt="โลโก้ APW" width="112" height="112">
 
-# APW — Apiwat Agent
+# APW Agent
 
 **ทีม AI ช่วยเขียนโค้ดบนเดสก์ท็อปของคุณ**
 วางแผน แก้โค้ด และรันเทสต์ใน Git worktree แยกต่างหาก ไฟล์จริงของคุณไม่ถูกแตะจนกว่าคุณจะกดอนุมัติ
@@ -223,7 +223,7 @@ apw model set reflex <provider>
 
 ```text
   ▄▀█ █▀█ █░█░█
-  █▀█ █▀▀ ▀▄▀▄▀   v0.1.0 (Apiwat Agent)
+  █▀█ █▀▀ ▀▄▀▄▀   v0.1.0 (APW Agent)
  ───────────────────────────────────────────────────────
   Brain 1 (Reflex) : Reflex Engine [Available]
   Brain 2 (Deep)   : Architect     [Standby]

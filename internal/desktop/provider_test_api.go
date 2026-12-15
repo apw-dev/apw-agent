@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/daemon"
-	"github.com/apiwat/apw-agent/internal/provider/api"
-	"github.com/apiwat/apw-agent/internal/provider/local"
-	"github.com/apiwat/apw-agent/internal/transport"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/provider/api"
+	"github.com/apw-dev/apw-agent/internal/provider/local"
+	"github.com/apw-dev/apw-agent/internal/transport"
 )
 
 type testProviderRequest struct {

@@ -9,7 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/apiwat/apw-agent/internal/acp"
+	"github.com/apw-dev/apw-agent/internal/acp"
 )
 
 // runACP serves the Agent Client Protocol on stdin/stdout: apw acp [--config path]. Only ACP

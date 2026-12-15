@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/core"
 )
 
 // ErrNoMoreResponses is returned when the mock provider runs out of queued responses.

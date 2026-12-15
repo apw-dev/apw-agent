@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/process"
 )
 
 // DiscoveredModel represents a real model fetched from an authenticated CLI or API account.

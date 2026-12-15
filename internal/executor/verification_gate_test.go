@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/project"
-	"github.com/apiwat/apw-agent/internal/provider/mock"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/project"
+	"github.com/apw-dev/apw-agent/internal/provider/mock"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 // completedFileCheckFixture returns a resume checkpoint whose steps are all done and whose only

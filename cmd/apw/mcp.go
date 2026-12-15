@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/apiwat/apw-agent/internal/mcpserver"
+	"github.com/apw-dev/apw-agent/internal/mcpserver"
 )
 
 type cliApprover struct {

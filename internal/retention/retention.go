@@ -15,11 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/executor"
-	"github.com/apiwat/apw-agent/internal/store"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/executor"
+	"github.com/apw-dev/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 // LegacyTaskID is the pre-manifest task whose work must be preserved until it is reviewed by hand.

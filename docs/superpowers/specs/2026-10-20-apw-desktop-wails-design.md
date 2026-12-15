@@ -50,7 +50,7 @@ internal/desktop/
   ui.go                      deleted once the new frontend reaches parity (phase 2)
 ```
 
-- **Separate module.** `go build ./...` at the root does not descend into nested modules, so ubuntu CI and `go mod tidy -diff` never see Wails dependencies. The nested module may import `github.com/apiwat/apw-agent/internal/...` because its import path lies under the module root that owns `internal/`.
+- **Separate module.** `go build ./...` at the root does not descend into nested modules, so ubuntu CI and `go mod tidy -diff` never see Wails dependencies. The nested module may import `github.com/apw-dev/apw-agent/internal/...` because its import path lies under the module root that owns `internal/`.
 - **Data flow.** WebView2 → Wails AssetServer (`wails://`) → `desktop.Server.Handler()` (existing token guard) → `daemon.Connect` → `apwd`. Everything runs in one process and no localhost port is opened. The Desktop polls, with no SSE or WebSocket, so AssetServer's request/response model is sufficient.
 - **Workspace manager.** `APW.exe` holds one `desktop.Server` for the selected workspace's `apw.json` and swaps the AssetServer handler atomically when the user switches. Recent workspaces, window state, panel widths, the last selected conversation/task per workspace, collapsed cards and the theme override are stored in `%APPDATA%\APW\desktop.json`, written atomically. The folder picker is the native Windows dialog (Wails runtime).
 - **One frontend, two hosts.** `APW.exe` and `apw desktop` both serve the same embedded `web/dist`. On Windows, `apw desktop` launches `APW.exe` when it is installed next to `apw.exe`, and otherwise falls back to the current Edge `--app` window.

@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/daemon"
-	"github.com/apiwat/apw-agent/internal/session"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/session"
 )
 
 // desktopOwner is the job owner of everything the Desktop and CLI submit.

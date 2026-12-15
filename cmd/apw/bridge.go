@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/apiwat/apw-agent/internal/bridge"
+	"github.com/apw-dev/apw-agent/internal/bridge"
 )
 
 func runBridgeCmd(args []string, stdout, stderr io.Writer) int {

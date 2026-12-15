@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/config"
 )
 
 // ErrNoModelConnected rejects work while a role still uses the built-in placeholder provider.

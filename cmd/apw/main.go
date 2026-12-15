@@ -17,14 +17,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/buildinfo"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/daemon"
-	"github.com/apiwat/apw-agent/internal/desktop"
-	"github.com/apiwat/apw-agent/internal/session"
-	"github.com/apiwat/apw-agent/internal/surgeon"
-	"github.com/apiwat/apw-agent/internal/tui"
+	"github.com/apw-dev/apw-agent/internal/buildinfo"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/desktop"
+	"github.com/apw-dev/apw-agent/internal/session"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/tui"
 )
 
 const (
@@ -152,7 +152,7 @@ func printBanner(w io.Writer, workspace string) {
 	stack := config.DetectStack(workspace)
 
 	fmt.Fprintln(w, "  ▄▀█ █▀█ █░█░█")
-	fmt.Fprintf(w, "  █▀█ █▀▀ ▀▄▀▄▀   v%s (Apiwat Agent)\n", version)
+	fmt.Fprintf(w, "  █▀█ █▀▀ ▀▄▀▄▀   v%s (APW Agent)\n", version)
 	fmt.Fprintln(w, " ───────────────────────────────────────────────────────")
 	fmt.Fprintln(w, "  Brain 1 (Reflex) : Reflex Engine [Available]")
 	fmt.Fprintln(w, "  Brain 2 (Deep)   : Architect     [Standby]")
@@ -711,7 +711,7 @@ func buildCodebaseOverview(workspace string) string {
 }
 
 func printHelp(w io.Writer) {
-	fmt.Fprintln(w, "apw — Apiwat Agent CLI & Desktop (Next-Gen Triad Architecture)")
+	fmt.Fprintln(w, "apw — APW Agent CLI & Desktop (Next-Gen Triad Architecture)")
 	fmt.Fprintln(w, "Usage: apw [command] [arguments]")
 	fmt.Fprintln(w, "\nInteractive & Desktop:")
 	fmt.Fprintln(w, "  apw                            Launch interactive Triad CLI shell (apw > _)")

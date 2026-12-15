@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/process"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 func checkpointPath(workspace, planID, suffix string) (string, error) {

@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/daemon"
-	"github.com/apiwat/apw-agent/internal/store"
-	"github.com/apiwat/apw-agent/internal/surgeon"
-	"github.com/apiwat/apw-agent/internal/transport"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/transport"
 )
 
 func (s *Server) withAutonomyStore(w http.ResponseWriter, fn func(*config.Config, *store.Store)) {

@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/provider"
-	"github.com/apiwat/apw-agent/internal/provider/api"
-	"github.com/apiwat/apw-agent/internal/provider/cli"
-	"github.com/apiwat/apw-agent/internal/provider/local"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/provider"
+	"github.com/apw-dev/apw-agent/internal/provider/api"
+	"github.com/apw-dev/apw-agent/internal/provider/cli"
+	"github.com/apw-dev/apw-agent/internal/provider/local"
 )
 
 // New instantiates a provider.Provider from a ProviderConfig.

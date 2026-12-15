@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/mcpserver"
-	"github.com/apiwat/apw-agent/internal/transport"
+	"github.com/apw-dev/apw-agent/internal/mcpserver"
+	"github.com/apw-dev/apw-agent/internal/transport"
 )
 
 type manageMCPRequest struct {

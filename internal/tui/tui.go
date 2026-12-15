@@ -13,9 +13,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/apiwat/apw-agent/internal/auth"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/auth"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/daemon"
 )
 
 // ANSI color & style constants
@@ -295,7 +295,7 @@ func RenderDashboardConfig(w io.Writer, workspace, cfgPath, version, sessionID s
 		fmt.Fprintf(w, "%s│%s%s %s│%s %s%s│%s\n", cAmber, cReset, lPadded, cDim+cAmber, cReset, rPadded, cAmber, cReset)
 	}
 	fmt.Fprintln(w, botBorder)
-	fmt.Fprintf(w, "\n%sWelcome to Apiwat Agent!%s Type your instruction or %s/%s for commands (%s/model%s · %s/auth%s).\n",
+	fmt.Fprintf(w, "\n%sWelcome to APW Agent!%s Type your instruction or %s/%s for commands (%s/model%s · %s/auth%s).\n",
 		cBold+cWhite, cReset, cCyan, cReset, cCyan, cReset, cCyan, cReset)
 }
 

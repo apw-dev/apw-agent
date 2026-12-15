@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/provider/mock"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/provider/mock"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 func gitOut(t *testing.T, dir string, args ...string) string {

@@ -25,8 +25,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/apiwat/apw-agent/internal/browser"
-	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/browser"
+	"github.com/apw-dev/apw-agent/internal/config"
 )
 
 // DefaultHosts are documentation sites fetchable without configuration. A host also allows its

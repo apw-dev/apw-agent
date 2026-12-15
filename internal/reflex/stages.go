@@ -19,9 +19,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/apiwat/apw-agent/internal/browser"
-	"github.com/apiwat/apw-agent/internal/project"
-	"github.com/apiwat/apw-agent/internal/sandbox"
+	"github.com/apw-dev/apw-agent/internal/browser"
+	"github.com/apw-dev/apw-agent/internal/project"
+	"github.com/apw-dev/apw-agent/internal/sandbox"
 )
 
 // maxPromptOutput bounds the raw tool output sent back to the repair model.

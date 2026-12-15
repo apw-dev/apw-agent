@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/reflex"
-	"github.com/apiwat/apw-agent/internal/research"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/reflex"
+	"github.com/apw-dev/apw-agent/internal/research"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 const (

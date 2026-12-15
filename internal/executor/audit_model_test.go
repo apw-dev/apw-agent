@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/core"
 )
 
 // auditProvider answers each auditor by role and records the prompts it receives.

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/update"
+	"github.com/apw-dev/apw-agent/internal/update"
 )
 
 // AssetInfo describes a release installer or checksum asset.

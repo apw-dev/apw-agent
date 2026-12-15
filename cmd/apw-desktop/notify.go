@@ -6,7 +6,7 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/apiwat/apw-agent/internal/desktop"
+	"github.com/apw-dev/apw-agent/internal/desktop"
 )
 
 const maxSeenApprovalNotifications = 512

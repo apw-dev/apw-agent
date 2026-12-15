@@ -7,8 +7,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/core"
 )
 
 const validPlanJSON = `{"objective":"change greeting","affected_files":["main.go"],"subtasks":[{"id":"one","action":"patch","target_file":"main.go","instruction":"return hello"}],"acceptance_criteria":["updated"],"checks":[{"criterion":"updated","kind":"contains","file":"main.go","value":"hello"}]}`

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/project"
+	"github.com/apw-dev/apw-agent/internal/project"
 )
 
 // TestHelperProcess is not a real test: stage tests run the test binary itself as

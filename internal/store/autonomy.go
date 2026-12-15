@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 // GovernorState holds the 24/7 autonomous safety and rate-limit circuit breaker state.

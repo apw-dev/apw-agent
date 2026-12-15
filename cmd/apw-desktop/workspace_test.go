@@ -11,9 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/desktop"
-	"github.com/apiwat/apw-agent/internal/mcpserver"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/desktop"
+	"github.com/apw-dev/apw-agent/internal/mcpserver"
 )
 
 func init() {

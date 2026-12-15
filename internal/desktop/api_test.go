@@ -17,15 +17,15 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/architect"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/executor"
-	"github.com/apiwat/apw-agent/internal/session"
-	"github.com/apiwat/apw-agent/internal/store"
-	"github.com/apiwat/apw-agent/internal/surgeon"
-	"github.com/apiwat/apw-agent/internal/workspace"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/architect"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/executor"
+	"github.com/apw-dev/apw-agent/internal/session"
+	"github.com/apw-dev/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/workspace"
 )
 
 // stubBackend is an app.API that records submissions, applies, and cancellations.

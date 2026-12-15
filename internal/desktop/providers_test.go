@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/session"
-	"github.com/apiwat/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/session"
+	"github.com/apw-dev/apw-agent/internal/store"
 )
 
 func stubDiscovery(t *testing.T, keys ...string) *int {

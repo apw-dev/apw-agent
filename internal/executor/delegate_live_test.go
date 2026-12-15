@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/provider/cli"
+	"github.com/apw-dev/apw-agent/internal/provider/cli"
 )
 
 // TestLiveDelegate runs one delegated subagent against an explicitly selected real CLI model.

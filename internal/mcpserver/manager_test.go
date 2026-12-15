@@ -15,7 +15,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/config"
 )
 
 type stubApprover struct {

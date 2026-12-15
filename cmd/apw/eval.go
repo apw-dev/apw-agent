@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/daemon"
-	"github.com/apiwat/apw-agent/internal/eval"
+	"github.com/apw-dev/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/eval"
 )
 
 // runEval measures APW on the task suite: apw eval [--config path] [--suite dir] [--only a,b]

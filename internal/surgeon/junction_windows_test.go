@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/workspace"
+	"github.com/apw-dev/apw-agent/internal/workspace"
 )
 
 func TestWindowsJunctionsCannotRedirectSourceOrState(t *testing.T) {

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/update"
+	"github.com/apw-dev/apw-agent/internal/update"
 	"github.com/wailsapp/wails/v2/pkg/options"
 )
 

@@ -1,4 +1,4 @@
-module github.com/apiwat/apw-agent
+module github.com/apw-dev/apw-agent
 
 go 1.27.0
 

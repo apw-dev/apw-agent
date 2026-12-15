@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/apiwat/apw-agent/internal/workspace"
+	"github.com/apw-dev/apw-agent/internal/workspace"
 )
 
 type applyEntry struct {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/process"
 )
 
 func run(t *testing.T, s *Session, spec Spec) (string, error) {

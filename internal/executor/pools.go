@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/provider"
-	"github.com/apiwat/apw-agent/internal/provider/factory"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/provider"
+	"github.com/apw-dev/apw-agent/internal/provider/factory"
 )
 
 // ConfigureFailover uses selected roles and explicit fallbacks only. In particular,

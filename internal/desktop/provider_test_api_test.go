@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/config"
 )
 
 func TestServer_HandleTestProvider(t *testing.T) {

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/provider/mock"
-	"github.com/apiwat/apw-agent/internal/session"
-	"github.com/apiwat/apw-agent/internal/surgeon"
+	"github.com/apw-dev/apw-agent/internal/provider/mock"
+	"github.com/apw-dev/apw-agent/internal/session"
+	"github.com/apw-dev/apw-agent/internal/surgeon"
 )
 
 func TestExecutor_EndToEndWithSelfHeal(t *testing.T) {

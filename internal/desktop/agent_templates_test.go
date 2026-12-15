@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/config"
 )
 
 func TestAgentTemplatesGetSaveUpsertDeleteAndValidation(t *testing.T) {

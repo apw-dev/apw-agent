@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/process"
 )
 
 var (

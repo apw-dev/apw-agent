@@ -1,7 +1,7 @@
 package auth
 
 import (
-	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/config"
 	"testing"
 )
 

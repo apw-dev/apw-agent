@@ -11,10 +11,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/apiwat/apw-agent/internal/daemon"
-	"github.com/apiwat/apw-agent/internal/retention"
-	"github.com/apiwat/apw-agent/internal/store"
-	"github.com/apiwat/apw-agent/internal/workspace"
+	"github.com/apw-dev/apw-agent/internal/daemon"
+	"github.com/apw-dev/apw-agent/internal/retention"
+	"github.com/apw-dev/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/workspace"
 )
 
 func runCleanup(args []string, stdout, stderr io.Writer) int {

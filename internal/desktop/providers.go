@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/apiwat/apw-agent/internal/auth"
-	"github.com/apiwat/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/auth"
+	"github.com/apw-dev/apw-agent/internal/config"
 )
 
 // discoverModels merges the models of connected accounts into cfg; tests replace it.

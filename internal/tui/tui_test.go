@@ -28,7 +28,7 @@ func TestRenderDashboard(t *testing.T) {
 	var buf bytes.Buffer
 	RenderDashboard(&buf, ".", "0.1.0-alpha", "1234abcd")
 	out := buf.String()
-	for _, want := range []string{"Brain 1 (Reflex)", "Brain 2 (Deep)", "Daemon (apwd)", "Available Skills", "Welcome to Apiwat Agent!"} {
+	for _, want := range []string{"Brain 1 (Reflex)", "Brain 2 (Deep)", "Daemon (apwd)", "Available Skills", "Welcome to APW Agent!"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected dashboard output to contain %q, got:\n%s", want, out)
 		}

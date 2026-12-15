@@ -18,12 +18,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/app"
-	"github.com/apiwat/apw-agent/internal/config"
-	"github.com/apiwat/apw-agent/internal/core"
-	"github.com/apiwat/apw-agent/internal/executor"
-	"github.com/apiwat/apw-agent/internal/process"
-	"github.com/apiwat/apw-agent/internal/store"
+	"github.com/apw-dev/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/config"
+	"github.com/apw-dev/apw-agent/internal/core"
+	"github.com/apw-dev/apw-agent/internal/executor"
+	"github.com/apw-dev/apw-agent/internal/process"
+	"github.com/apw-dev/apw-agent/internal/store"
 )
 
 // Outcome classifies one task run.

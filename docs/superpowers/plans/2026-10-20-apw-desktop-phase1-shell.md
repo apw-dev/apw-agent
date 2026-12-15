@@ -112,7 +112,7 @@ func TestInProcessHostTrustedOnlyWhenConfigured(t *testing.T) {
 ### Task 3: `cmd/apw-desktop` module and `desktop.json` store
 
 **Files:**
-- Create: `cmd/apw-desktop/go.mod` (module `github.com/apiwat/apw-agent/cmd/apw-desktop`, `go 1.27.0`, `require github.com/apiwat/apw-agent v0.0.0-00010101000000-000000000000`, `replace github.com/apiwat/apw-agent => ../..`, `require github.com/wailsapp/wails/v2 <latest v2>`)
+- Create: `cmd/apw-desktop/go.mod` (module `github.com/apw-dev/apw-agent/cmd/apw-desktop`, `go 1.27.0`, `require github.com/apw-dev/apw-agent v0.0.0-00010101000000-000000000000`, `replace github.com/apw-dev/apw-agent => ../..`, `require github.com/wailsapp/wails/v2 <latest v2>`)
 - Create: `cmd/apw-desktop/settings.go`, `cmd/apw-desktop/settings_test.go`
 
 **Interfaces:**

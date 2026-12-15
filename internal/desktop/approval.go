@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apiwat/apw-agent/internal/app"
+	"github.com/apw-dev/apw-agent/internal/app"
 )
 
 // ApprovalDecisionType represents the user's choice on a human-in-the-loop tool prompt.
