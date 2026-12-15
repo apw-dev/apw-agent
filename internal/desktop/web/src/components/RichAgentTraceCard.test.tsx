@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { AgentProfile, MCPCallLog } from '../lib/api';
 import {
   McpGroupedTurnCard,
@@ -822,5 +822,126 @@ describe('McpGroupedTurnCard running shimmer status', () => {
     );
 
     expect(screen.getByText('CEO Orchestrator')).toBeInTheDocument();
+  });
+
+  it('shows steady amber waiting status without shimmer when waitingForApproval is true', () => {
+    const blockedWriteCall: MCPCallLog = {
+      id: 'call-blocked-write',
+      timestamp: new Date(Date.now() - 2000).toISOString(),
+      agent_id: 'builder',
+      agent_name: 'Core Builder',
+      tool: 'write_file',
+      kind: 'write',
+      status: 'running',
+      success: true,
+      duration_ms: 0,
+      file_path: 'src/index.ts',
+    };
+
+    const { rerender } = render(
+      <McpGroupedTurnCard
+        lang="en"
+        group={{
+          id: 'turn-wait-1',
+          agentId: 'builder',
+          agentName: 'Core Builder',
+          startedAt: blockedWriteCall.timestamp,
+          endedAt: blockedWriteCall.timestamp,
+          calls: [blockedWriteCall],
+        }}
+        agent={BUILDER_AGENT}
+        allAgents={[BUILDER_AGENT]}
+        isLatest
+        waitingForApproval
+      />
+    );
+
+    const liveStatusEn = screen.getByTestId('mcp-live-status');
+    expect(liveStatusEn).toHaveTextContent('Waiting for your approval');
+    expect(liveStatusEn.className).toContain('amber');
+    expect(liveStatusEn.querySelector('.apw-shimmer-text')).toBeNull();
+
+    const blockedRow = screen.getByTestId('mcp-trace-row');
+    expect(blockedRow.querySelector('.apw-shimmer-text')).toBeNull();
+
+    rerender(
+      <McpGroupedTurnCard
+        lang="th"
+        group={{
+          id: 'turn-wait-1',
+          agentId: 'builder',
+          agentName: 'Core Builder',
+          startedAt: blockedWriteCall.timestamp,
+          endedAt: blockedWriteCall.timestamp,
+          calls: [blockedWriteCall],
+        }}
+        agent={BUILDER_AGENT}
+        allAgents={[BUILDER_AGENT]}
+        isLatest
+        waitingForApproval
+      />
+    );
+
+    const liveStatusTh = screen.getByTestId('mcp-live-status');
+    expect(liveStatusTh).toHaveTextContent('รอคุณอนุมัติ');
+    expect(liveStatusTh.querySelector('.apw-shimmer-text')).toBeNull();
+  });
+
+  it('shimmers thinking text without shimmering elapsed seconds counter and does not remount across 1s ticks', () => {
+    vi.useFakeTimers();
+    try {
+      const baseNow = new Date('2026-12-14T04:00:00Z').getTime();
+      vi.setSystemTime(baseNow + 2000);
+
+      const doneReadCall: MCPCallLog = {
+        id: 'call-read-think',
+        timestamp: '2026-12-14T04:00:00Z',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        tool: 'read_file',
+        kind: 'read',
+        status: 'done',
+        success: true,
+        duration_ms: 20,
+        file_path: 'src/index.ts',
+      };
+
+      render(
+        <McpGroupedTurnCard
+          lang="th"
+          group={{
+            id: 'turn-think-1',
+            agentId: 'builder',
+            agentName: 'Core Builder',
+            startedAt: '2026-12-14T04:00:00Z',
+            endedAt: '2026-12-14T04:00:00Z',
+            calls: [doneReadCall],
+          }}
+          agent={BUILDER_AGENT}
+          allAgents={[BUILDER_AGENT]}
+          isLatest
+        />
+      );
+
+      const liveStatus = screen.getByTestId('mcp-live-status');
+      const initialShimmerEl = liveStatus.querySelector('.apw-shimmer-text') as HTMLElement;
+      expect(initialShimmerEl).not.toBeNull();
+      expect(initialShimmerEl).toHaveTextContent('กำลังคิด');
+      expect(initialShimmerEl.textContent).not.toContain('s');
+      expect(within(liveStatus).getByText('2s')).not.toHaveClass('apw-shimmer-text');
+
+      const thoughtRow = screen.getByTestId('mcp-thought-row');
+      expect(thoughtRow.querySelector('.apw-shimmer-text')).toHaveTextContent('กำลังคิดและวิเคราะห์ผลลัพธ์');
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      const afterTickShimmerEl = screen.getByTestId('mcp-live-status').querySelector('.apw-shimmer-text');
+      expect(afterTickShimmerEl).toBe(initialShimmerEl);
+      expect(screen.getByTestId('mcp-live-status')).toHaveTextContent('กำลังคิด 3s');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

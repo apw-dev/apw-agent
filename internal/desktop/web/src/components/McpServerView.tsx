@@ -21,7 +21,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import { Button, cn } from '../framework/primitives';
-import type { ApprovalsPayload, MCPAgentEndpoint, MCPStatusPayload } from '../lib/api';
+import type { AgentProfile, ApprovalDecision, ApprovalsPayload, MCPAgentEndpoint, MCPStatusPayload } from '../lib/api';
+import { ApprovalRequestCard, sortApprovalsOldestFirst } from './ApprovalRequestCard';
 import { formatClock, formatLocalDate } from '../lib/time';
 import type { LangMode } from '../types/workspace';
 
@@ -77,6 +78,8 @@ export function McpServerView({
   mcp,
   approvals,
   highlightAgentId,
+  agents: profileAgents = [],
+  leadAgent,
   onAction,
   onDecideApproval,
   onRefresh,
@@ -88,8 +91,10 @@ export function McpServerView({
   mcp: MCPStatusPayload | null;
   approvals: ApprovalsPayload | null;
   highlightAgentId?: string;
+  agents?: AgentProfile[];
+  leadAgent?: AgentProfile;
   onAction: (payload: Record<string, unknown>) => Promise<{ ok: boolean; message: string }>;
-  onDecideApproval: (id: string, decision: 'once' | 'always' | 'deny') => Promise<void>;
+  onDecideApproval: (id: string, decision: ApprovalDecision) => Promise<void>;
   onRefresh: () => Promise<void>;
   onOpenNewAgent: () => void;
   onOpenAgentChat?: (agentId?: string) => void;
@@ -365,45 +370,28 @@ export function McpServerView({
 
         {/* Semi-Harness Live Approvals */}
         {pendingApprovals.length > 0 && (
-          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-amber-400">
+          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3" data-testid="mcp-pending-approvals">
+            <div className="flex items-center gap-2 text-sm font-semibold text-amber-700 dark:text-amber-400">
               <ShieldAlert className="size-4" />
               <span>
                 {tr(
-                  `Semi-Harness Approval Required (${pendingApprovals.length})`,
+                  `Approval Required (${pendingApprovals.length})`,
                   `คำขออนุมัติจาก MCP Client รอการยืนยัน (${pendingApprovals.length})`
                 )}
               </span>
             </div>
             <div className="space-y-2">
-              {pendingApprovals.map((app) => (
-                <div
+              {sortApprovalsOldestFirst(pendingApprovals).map((app, index, list) => (
+                <ApprovalRequestCard
                   key={app.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-zinc-950/70 p-3"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-amber-300">
-                        {app.tool_name}
-                      </span>
-                      <span className="truncate text-xs text-zinc-300">{app.description}</span>
-                    </div>
-                    <pre className="overflow-x-auto rounded bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-amber-200">
-                      {app.command}
-                    </pre>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button size="sm" variant="accent" onClick={() => void onDecideApproval(app.id, 'once')}>
-                      {tr('Allow Once', 'อนุญาตครั้งนี้')}
-                    </Button>
-                    <Button size="sm" variant="secondary" onClick={() => void onDecideApproval(app.id, 'always')}>
-                      {tr('Always', 'อนุญาตเสมอ')}
-                    </Button>
-                    <Button size="sm" variant="danger" onClick={() => void onDecideApproval(app.id, 'deny')}>
-                      {tr('Deny', 'ปฏิเสธ')}
-                    </Button>
-                  </div>
-                </div>
+                  lang={lang}
+                  request={app}
+                  agents={profileAgents}
+                  leadAgent={leadAgent}
+                  pendingCount={list.length}
+                  queuePosition={index + 1}
+                  onDecide={onDecideApproval}
+                />
               ))}
             </div>
           </div>
@@ -705,7 +693,10 @@ export function McpServerView({
             <label className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-zinc-50 px-3.5 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950">
               <div>
                 <p className="font-medium text-zinc-900 dark:text-zinc-100">
-                  {tr('Require APW Desktop Approval (Double-Gate)', 'ขอยืนยันซ้ำใน APW Desktop ด้วย (Double-Gate)')}
+                  {tr(
+                    'Require APW Desktop Approval for edits, tasks & commands (off = Full allow)',
+                    'ขอยืนยันใน APW Desktop ก่อนแก้ไฟล์ รันงาน และคำสั่ง (ปิด = Full allow)'
+                  )}
                 </p>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                   {tr(
@@ -720,7 +711,12 @@ export function McpServerView({
                 onChange={(e) =>
                   void runAction(
                     { action: 'update_settings', require_apw_approval: e.target.checked },
-                    e.target.checked ? tr('APW Desktop double-gate enabled.', 'เปิดการยืนยันซ้ำใน APW Desktop แล้ว') : tr('Client-only confirmation enabled.', 'ใช้การยืนยันฝั่ง Client อย่างเดียวแล้ว')
+                    e.target.checked
+                      ? tr('APW Desktop approval enabled.', 'เปิดการยืนยันใน APW Desktop แล้ว')
+                      : tr(
+                          'Full allow enabled (MCP edits, tasks, and enabled commands skip APW confirmation).',
+                          'เปิด Full allow แล้ว (การแก้ไฟล์ รันงาน และคำสั่งที่เปิดไว้ผ่าน MCP จะไม่ถามซ้ำใน APW)'
+                        )
                   )
                 }
                 className="size-4 rounded accent-blue-600"

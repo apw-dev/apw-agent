@@ -192,14 +192,16 @@ type openWorkspace struct {
 // concurrent use: Open retains opened workspace servers in memory so multiple projects
 // can run tasks concurrently and switch instantaneously.
 type WorkspaceHost struct {
-	current atomic.Pointer[openWorkspace]
-	notice  atomic.Pointer[string]
-	mu      sync.Mutex
-	token   string
-	servers map[string]*openWorkspace
-	mcpOnce sync.Once
-	mcp     *mcpserver.Manager
-	closed  bool
+	current      atomic.Pointer[openWorkspace]
+	notice       atomic.Pointer[string]
+	mu           sync.Mutex
+	token        string
+	servers      map[string]*openWorkspace
+	mcpOnce      sync.Once
+	mcp          *mcpserver.Manager
+	notifierOnce sync.Once
+	notifier     *approvalNotifier
+	closed       bool
 }
 
 func (h *WorkspaceHost) sharedMCP() *mcpserver.Manager {
@@ -230,6 +232,36 @@ func (h *WorkspaceHost) Shutdown() {
 	if mgr != nil {
 		mgr.Stop()
 	}
+	cleanupApprovalNotifyFn()
+}
+
+func (h *WorkspaceHost) approvalNotifier() *approvalNotifier {
+	h.notifierOnce.Do(func() {
+		h.notifier = newApprovalNotifier(h.lookupMCPAgentName)
+	})
+	return h.notifier
+}
+
+func (h *WorkspaceHost) lookupMCPAgentName(agentID string) string {
+	cleanID := strings.TrimSpace(agentID)
+	if cleanID == "" {
+		return ""
+	}
+	h.mu.Lock()
+	mgr := h.mcp
+	h.mu.Unlock()
+	if mgr == nil {
+		return ""
+	}
+	st := mgr.Status()
+	for _, ag := range st.Agents {
+		if strings.EqualFold(strings.TrimSpace(ag.ID), cleanID) {
+			if name := strings.TrimSpace(ag.Name); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // SetNotice sets the message the chooser shows when no ?error= is given, e.g. why the last
@@ -315,6 +347,10 @@ func (h *WorkspaceHost) Open(dir string) error {
 	}
 	srv.InProcessHost = desktop.WailsHost
 	srv.MCP = mcpMgr
+	notifier := h.approvalNotifier()
+	srv.Gatekeeper.OnPending(func(req desktop.ToolApprovalRequest) {
+		go notifier.HandlePending(req)
+	})
 	srv.SyncMCPTarget()
 	ws := &openWorkspace{dir: abs, srv: srv, handler: srv.Handler()}
 	h.servers[strings.ToLower(filepath.Clean(abs))] = ws

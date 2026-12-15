@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -535,13 +536,17 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch ApprovalDecisionType(body.Decision) {
-	case DecisionOnce, DecisionAlways, DecisionDeny:
+	case DecisionOnce, DecisionAlways, DecisionAgentEdits, DecisionDeny:
 	default:
-		writeError(w, http.StatusBadRequest, "invalid_decision", "decision must be once, always or deny")
+		writeError(w, http.StatusBadRequest, "invalid_decision", "decision must be once, always, agent_edits, or deny")
 		return
 	}
 	resolved, err := s.gatekeeper().Resolve(r.PathValue("id"), ApprovalDecisionType(body.Decision))
 	if err != nil {
+		if errors.Is(err, ErrInvalidApprovalDecision) {
+			writeError(w, http.StatusBadRequest, "invalid_decision", err.Error())
+			return
+		}
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}

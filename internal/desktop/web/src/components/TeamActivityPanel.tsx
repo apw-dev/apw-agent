@@ -416,7 +416,11 @@ export function TeamActivityPanel({
                     )}
                   </span>
                   <span className="min-w-0 truncate text-zinc-500 dark:text-zinc-400">
-                    {row.message}
+                    {row.status === 'running' ? (
+                      <span className="apw-shimmer-text">{row.message || tr('Working...', 'กำลังทำงาน...')}</span>
+                    ) : (
+                      row.message
+                    )}
                   </span>
                 </div>
 

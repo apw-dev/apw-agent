@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { McpServerView } from './McpServerView';
-import type { MCPStatusPayload } from '../lib/api';
+import type { ApprovalsPayload, MCPStatusPayload } from '../lib/api';
 
 afterEach(() => {
   cleanup();
@@ -386,5 +386,64 @@ describe('McpServerView security controls, token expiry, and lockout indicator',
       />
     );
     expect(screen.getByTestId('mcp-locked-clients')).toHaveTextContent('บล็อกชั่วคราว 2 เครื่อง');
+  });
+
+  it('uses shared oldest-first approval cards with agent_edits scope restricted to MCP file edits', async () => {
+    const onDecideApproval = vi.fn(async () => {});
+    const approvals: ApprovalsPayload = {
+      pending: [
+        {
+          id: 'appr-newer-cmd',
+          task_id: 'mcp:builder',
+          tool_name: 'MCP Run Command',
+          command: 'npm test',
+          target_path: 'repo',
+          description: 'Run tests',
+          status: 'pending',
+          created_at: '2026-12-14T10:02:00Z',
+        },
+        {
+          id: 'appr-older-write',
+          task_id: 'mcp:builder',
+          tool_name: 'MCP Write File',
+          command: 'write src/app.ts',
+          target_path: 'src/app.ts',
+          description: 'Write src/app.ts',
+          status: 'pending',
+          created_at: '2026-12-14T10:01:00Z',
+        },
+      ],
+      always_allowed: [],
+    };
+
+    render(
+      <McpServerView
+        lang="en"
+        mcp={makeMcpStatus()}
+        approvals={approvals}
+        agents={[{ id: 'builder', name: 'Core Builder', role: 'Dev' }]}
+        onAction={vi.fn(async () => ({ ok: true, message: '' }))}
+        onDecideApproval={onDecideApproval}
+        onRefresh={vi.fn(async () => {})}
+        onOpenNewAgent={vi.fn()}
+      />
+    );
+
+    const cards = screen.getAllByTestId('approval-request-card');
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toHaveAttribute('data-approval-id', 'appr-older-write');
+    expect(cards[1]).toHaveAttribute('data-approval-id', 'appr-newer-cmd');
+
+    expect(within(cards[0]).getByTestId('approval-agent-name')).toHaveTextContent('Core Builder');
+    expect(within(cards[0]).getByTestId('approval-decide-agent-edits')).toBeInTheDocument();
+    expect(within(cards[0]).queryByTestId('approval-decide-always')).toBeNull();
+
+    expect(within(cards[1]).queryByTestId('approval-decide-agent-edits')).toBeNull();
+    expect(within(cards[1]).getByTestId('approval-decide-always')).toBeInTheDocument();
+
+    fireEvent.click(within(cards[0]).getByTestId('approval-decide-agent-edits'));
+    await waitFor(() => {
+      expect(onDecideApproval).toHaveBeenCalledWith('appr-older-write', 'agent_edits');
+    });
   });
 });

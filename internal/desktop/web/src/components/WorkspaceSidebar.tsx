@@ -16,7 +16,9 @@ import {
   resolveAgentProfileById,
   resolveMcpThreadParticipants,
 } from '../lib/agentIdentity';
-import type { AgentProfile, MCPCallLog, MCPThread, SessionSummary, StatusPayload } from '../lib/api';
+import { RUNNING_TASK_STATUSES } from '../lib/agentActivity';
+import type { AgentProfile, ApprovalsPayload, MCPCallLog, MCPThread, SessionSummary, StatusPayload, TaskJob } from '../lib/api';
+import { hasPendingApprovalForMcpAgent, hasPendingApprovalForTask } from './ApprovalRequestCard';
 import {
   deriveMcpThreadPreview,
   orderMcpCallsChronologically,
@@ -76,6 +78,9 @@ export function WorkspaceSidebar({
   onSwitchWorkspace,
   mcpThreads = [],
   mcpCalls = [],
+  jobs = [],
+  approvals = null,
+  leadAgentId,
   activeMcpThreadId = '',
   onSelectMcpThread,
   onDeleteMcpThread,
@@ -95,6 +100,9 @@ export function WorkspaceSidebar({
   onSwitchWorkspace: (dir: string) => Promise<void>;
   mcpThreads?: MCPThread[];
   mcpCalls?: MCPCallLog[];
+  jobs?: TaskJob[];
+  approvals?: ApprovalsPayload | null;
+  leadAgentId?: string;
   activeMcpThreadId?: string;
   onSelectMcpThread?: (thread: MCPThread) => void;
   onDeleteMcpThread?: (id: string) => void;
@@ -304,6 +312,7 @@ export function WorkspaceSidebar({
 
   const wsName =
     (status?.workspace || 'workspace').split(/[/\\]/).filter(Boolean).pop() || 'APW Workspace';
+  const effectiveLeadId = (leadAgentId || leadAgent?.id || '').trim();
 
   return (
     <aside
@@ -346,34 +355,52 @@ export function WorkspaceSidebar({
             className="absolute left-3 right-3 top-full z-30 mt-1 overflow-hidden rounded-xl border border-zinc-200/80 bg-white p-1.5 shadow-md dark:border-zinc-800/80 dark:bg-[#141419]"
           >
             <div className="max-h-60 space-y-0.5 overflow-y-auto">
-              {projects.map((p) => (
-                <button
-                  key={p.path}
-                  type="button"
-                  role="menuitem"
-                  data-active={p.active ? 'true' : undefined}
-                  onClick={() => {
-                    setProjectMenuOpen(false);
-                    void onSwitchWorkspace(p.path);
-                  }}
-                  className={cn(
-                    'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[0.875rem] transition-colors',
-                    p.active
-                      ? 'bg-sky-500/12 font-semibold text-sky-600 dark:text-sky-300'
-                      : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/70'
-                  )}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    {p.active ? (
-                      <Check className="size-3.5 shrink-0 text-sky-500 dark:text-sky-300" />
-                    ) : (
-                      <span className="size-3.5 shrink-0" />
+              {projects.map((p) => {
+                const projectWaitingApproval = Boolean(
+                  p.active && p.running && (approvals?.pending?.length || 0) > 0
+                );
+                return (
+                  <button
+                    key={p.path}
+                    type="button"
+                    role="menuitem"
+                    data-active={p.active ? 'true' : undefined}
+                    onClick={() => {
+                      setProjectMenuOpen(false);
+                      void onSwitchWorkspace(p.path);
+                    }}
+                    className={cn(
+                      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[0.875rem] transition-colors',
+                      p.active
+                        ? 'bg-sky-500/12 font-semibold text-sky-600 dark:text-sky-300'
+                        : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/70'
                     )}
-                    <span className="truncate">{p.name}</span>
-                  </span>
-                  {p.running && <span className="size-2 shrink-0 rounded-full bg-sky-400 animate-pulse" />}
-                </button>
-              ))}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {p.active ? (
+                        <Check className="size-3.5 shrink-0 text-sky-500 dark:text-sky-300" />
+                      ) : (
+                        <span className="size-3.5 shrink-0" />
+                      )}
+                      <span
+                        className={cn(
+                          'truncate',
+                          projectWaitingApproval
+                            ? 'font-medium text-amber-600 dark:text-amber-400'
+                            : p.running && 'apw-shimmer-text'
+                        )}
+                      >
+                        {p.name}
+                      </span>
+                    </span>
+                    {projectWaitingApproval ? (
+                      <span className="size-2 shrink-0 rounded-full bg-amber-500 dark:bg-amber-400" />
+                    ) : p.running ? (
+                      <span className="size-2 shrink-0 rounded-full bg-sky-400 animate-pulse" />
+                    ) : null}
+                  </button>
+                );
+              })}
             </div>
             <div className="my-1 border-t border-zinc-200/70 dark:border-zinc-800/70" />
             <button
@@ -461,6 +488,20 @@ export function WorkspaceSidebar({
               const mcpDisplayName = formatMcpThreadParticipantsTitle(participants, lang);
               const mcpAvatarProfile = participants[0]?.profile || leadAgent;
               const threadCalls = mcpCallsByThread.get(t.id) || [];
+              const runningThreadCalls = threadCalls.filter((c) => {
+                const st = (c.status || '').trim().toLowerCase();
+                return st === 'running' || st === 'in_progress';
+              });
+              const isThreadRunning = runningThreadCalls.length > 0;
+              const isThreadWaitingApproval =
+                isThreadRunning &&
+                runningThreadCalls.some((c) =>
+                  hasPendingApprovalForMcpAgent({
+                    approvals,
+                    agentId: (c.agent_id || t.agent_id || '').trim(),
+                    leadAgentId: effectiveLeadId,
+                  })
+                );
               const rowPreview = deriveMcpThreadPreview(threadCalls, t, lang);
               const tooltip = `${mcpDisplayName || t.agent_id} · ${t.call_count} ${tr('calls', 'ครั้ง')}`;
               return (
@@ -565,7 +606,15 @@ export function WorkspaceSidebar({
                       data-testid="mcp-row-preview"
                       className="mt-0.5 truncate text-[0.875rem] leading-snug text-zinc-500 dark:text-zinc-400"
                     >
-                      {rowPreview}
+                      {isThreadWaitingApproval ? (
+                        <span className="font-medium text-amber-600 dark:text-amber-400">
+                          {tr('Waiting for your approval', 'รอคุณอนุมัติ')}
+                        </span>
+                      ) : isThreadRunning ? (
+                        <span className="apw-shimmer-text">{rowPreview}</span>
+                      ) : (
+                        rowPreview
+                      )}
                     </div>
                   </div>
                 </div>
@@ -585,6 +634,15 @@ export function WorkspaceSidebar({
               sess.last_instruction ||
               sess.first_instruction ||
               tr('New chat', 'แชทใหม่');
+            const runningSessionJobs = jobs.filter((j) => {
+              if (j.session_id !== sess.id) return false;
+              const st = (j.status || '').trim().toLowerCase();
+              return st !== 'queued' && RUNNING_TASK_STATUSES.includes(st);
+            });
+            const isSessionRunning = runningSessionJobs.length > 0;
+            const isSessionWaitingApproval = runningSessionJobs.some((j) =>
+              hasPendingApprovalForTask({ approvals, taskId: j.id })
+            );
             const tooltip = `${sess.agent || 'ceo'} · ${sess.turn_count || 0} turns`;
             return (
               <div
@@ -641,7 +699,15 @@ export function WorkspaceSidebar({
                     </div>
                   </div>
                   <div className="mt-0.5 truncate text-[0.875rem] leading-snug text-zinc-500 dark:text-zinc-400">
-                    {preview}
+                    {isSessionWaitingApproval ? (
+                      <span className="font-medium text-amber-600 dark:text-amber-400">
+                        {tr('Waiting for your approval', 'รอคุณอนุมัติ')}
+                      </span>
+                    ) : isSessionRunning ? (
+                      <span className="apw-shimmer-text">{preview}</span>
+                    ) : (
+                      preview
+                    )}
                   </div>
                 </div>
               </div>

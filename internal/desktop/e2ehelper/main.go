@@ -30,21 +30,36 @@ func main() {
 	}
 }
 
+var setEnv = os.Setenv
+
+func newTempServer(ws string) (*desktop.Server, string, error) {
+	mcpCfgPath := filepath.Join(ws, "mcp.json")
+	if err := setEnv("APW_MCP_CONFIG_PATH", mcpCfgPath); err != nil {
+		return nil, "", fmt.Errorf("set APW_MCP_CONFIG_PATH: %w", err)
+	}
+	cfgPath := filepath.Join(ws, "apw.json")
+	cfg := `{"workspace": ` + strconv.Quote(ws) + `, "policy": {"trusted": true}, ` +
+		`"providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		return nil, "", err
+	}
+
+	srv := desktop.NewServer(cfgPath, "e2e")
+	srv.Backend = newFlowBackend(ws)
+	return srv, mcpCfgPath, nil
+}
+
 func run(addr string) error {
 	ws, err := os.MkdirTemp("", "apw-e2e-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(ws)
-	cfgPath := filepath.Join(ws, "apw.json")
-	cfg := `{"workspace": ` + strconv.Quote(ws) + `, "policy": {"trusted": true}, ` +
-		`"providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
-	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+
+	srv, _, err := newTempServer(ws)
+	if err != nil {
 		return err
 	}
-
-	srv := desktop.NewServer(cfgPath, "e2e")
-	srv.Backend = newFlowBackend(ws)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err

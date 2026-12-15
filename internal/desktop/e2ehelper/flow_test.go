@@ -3,11 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/apiwat/apw-agent/internal/app"
 	"github.com/apiwat/apw-agent/internal/core"
 	"github.com/apiwat/apw-agent/internal/executor"
+	"github.com/apiwat/apw-agent/internal/mcpserver"
 	"github.com/apiwat/apw-agent/internal/session"
 )
 
@@ -59,5 +64,44 @@ func TestFlowBackendCompletionGate(t *testing.T) {
 	sess, err := session.Load(ws, app.SessionFileID("local", "conv-1"))
 	if err != nil || len(sess.History) != 3 || !sess.History[2].Applied {
 		t.Fatalf("session turns = %+v, %v", sess, err)
+	}
+}
+
+func TestNewTempServerOverridesMCPConfigPathInsideTempDir(t *testing.T) {
+	ws := t.TempDir()
+	realSentinel := filepath.Join(t.TempDir(), "real-appdata", "APW", "mcp.json")
+	t.Setenv("APW_MCP_CONFIG_PATH", realSentinel)
+
+	srv, mcpCfgPath, err := newTempServer(ws)
+	if err != nil {
+		t.Fatalf("newTempServer failed: %v", err)
+	}
+	if srv == nil {
+		t.Fatal("expected non-nil desktop server")
+	}
+
+	gotEnv := os.Getenv("APW_MCP_CONFIG_PATH")
+	if gotEnv == realSentinel || gotEnv != mcpCfgPath {
+		t.Fatalf("APW_MCP_CONFIG_PATH = %q, want %q (not %q)", gotEnv, mcpCfgPath, realSentinel)
+	}
+	gotDefault, err := mcpserver.DefaultConfigPath()
+	if err != nil {
+		t.Fatalf("DefaultConfigPath failed: %v", err)
+	}
+	if gotDefault != mcpCfgPath {
+		t.Fatalf("DefaultConfigPath() = %q, want %q", gotDefault, mcpCfgPath)
+	}
+	rel, err := filepath.Rel(ws, mcpCfgPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		t.Fatalf("mcp config path %q is not inside temp workspace %q (rel=%q, err=%v)", mcpCfgPath, ws, rel, err)
+	}
+
+	origSetEnv := setEnv
+	t.Cleanup(func() { setEnv = origSetEnv })
+	setEnv = func(string, string) error {
+		return errors.New("setenv boom")
+	}
+	if _, _, err := newTempServer(ws); err == nil {
+		t.Fatal("expected error when setting APW_MCP_CONFIG_PATH fails")
 	}
 }

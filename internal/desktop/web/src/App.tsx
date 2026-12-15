@@ -15,7 +15,9 @@ import {
   type AgentProfile,
   type AgentsPayload,
   type ApiResult,
+  type ApprovalDecision,
   type ApprovalsPayload,
+  type FilePayload,
   type MCPStatusPayload,
   type MCPThread,
   type ModelsPayload,
@@ -59,7 +61,7 @@ import { AgentWorkspaceView } from './components/AgentWorkspaceView';
 import { McpServerView } from './components/McpServerView';
 import { NavRail } from './components/NavRail';
 import { NewAgentView, type SaveAgentPayload } from './components/NewAgentView';
-import { ReviewPanel } from './components/ReviewPanel';
+import { ReviewPanel, type SelectedFileState } from './components/ReviewPanel';
 import {
   SettingsView,
   resolveSettingsSection,
@@ -380,8 +382,16 @@ export default function App() {
   const [terminalState, setTerminalState] = React.useState<TerminalStatePayload | null>(null);
   const [terminalBusy, setTerminalBusy] = React.useState(false);
   const [repoFiles, setRepoFiles] = React.useState<string[]>([]);
-  const [selectedFilePath, setSelectedFilePath] = React.useState('');
-  const [selectedFileContent, setSelectedFileContent] = React.useState('');
+  const [selectedFileState, setSelectedFileState] = React.useState<SelectedFileState>({
+    path: '',
+    content: '',
+    loading: false,
+    binary: false,
+    truncated: false,
+    error: '',
+  });
+  const [fileOpenSeq, setFileOpenSeq] = React.useState(0);
+  const fileLoadSeqRef = React.useRef(0);
   const [mcpStatus, setMcpStatus] = React.useState<MCPStatusPayload | null>(null);
   const [selectedMcpThreads, setSelectedMcpThreads] = React.useState<Record<string, string>>({});
   const [mcpFocusSeq, setMcpFocusSeq] = React.useState(0);
@@ -948,21 +958,27 @@ export default function App() {
         const list = Array.isArray(res.data) ? res.data : (res.data.tasks || []);
         setAllJobs((prev) => mergeJobList(prev, list));
       });
+      if (!mcpStatus?.running) {
+        void fetchLatestApprovals();
+      }
     }, 2000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [anyJobRunning]);
+  }, [anyJobRunning, mcpStatus?.running, fetchLatestApprovals]);
 
   React.useEffect(() => {
     const unsub = subscribeNativeEvent<MCPStatusPayload>('apw:mcp', (payload) => {
       applyMcpStatus(payload);
+      if (payload?.running) {
+        void fetchLatestApprovals();
+      }
     });
     return () => {
       unsub?.();
     };
-  }, [applyMcpStatus]);
+  }, [applyMcpStatus, fetchLatestApprovals]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -1137,7 +1153,12 @@ export default function App() {
             if (rawFrame === lastMcpJsonRef.current) continue;
             try {
               const parsed = JSON.parse(rawFrame) as MCPStatusPayload;
-              if (!cancelled && parsed) applyMcpStatus(parsed);
+              if (!cancelled && parsed) {
+                applyMcpStatus(parsed);
+                if (parsed.running) {
+                  void fetchLatestApprovals();
+                }
+              }
             } catch {
               // ignore malformed keepalive/partial frame
             }
@@ -1337,13 +1358,54 @@ export default function App() {
     [sessions, activeSessionId]
   );
 
+  const handleCloseFile = React.useCallback(() => {
+    fileLoadSeqRef.current += 1;
+    setSelectedFileState({
+      path: '',
+      content: '',
+      loading: false,
+      binary: false,
+      truncated: false,
+      error: '',
+    });
+  }, []);
+
   const handleOpenFile = React.useCallback(async (path: string) => {
+    const seq = ++fileLoadSeqRef.current;
     setInspectorPreference(true);
-    setSelectedFilePath(path);
-    const res = await getAPI<{ content?: string }>(`/api/file?path=${encodeURIComponent(path)}`);
-    if (res.ok && res.data) {
-      setSelectedFileContent(res.data.content || '');
+    setFileOpenSeq((n) => n + 1);
+    setSelectedFileState({
+      path,
+      content: '',
+      loading: true,
+      binary: false,
+      truncated: false,
+      error: '',
+    });
+    const res = await getAPI<FilePayload>(`/api/file?path=${encodeURIComponent(path)}`);
+    if (unmountedRef.current || seq !== fileLoadSeqRef.current) {
+      return;
     }
+    if (!res.ok || !res.data) {
+      setSelectedFileState({
+        path,
+        content: '',
+        loading: false,
+        binary: false,
+        truncated: false,
+        error: res.message || res.error || `HTTP ${res.status}`,
+      });
+      return;
+    }
+    setSelectedFileState({
+      path: res.data.path || path,
+      content: res.data.binary ? '' : res.data.content || '',
+      source: res.data.source,
+      loading: false,
+      binary: Boolean(res.data.binary),
+      truncated: Boolean(res.data.truncated),
+      error: '',
+    });
   }, [setInspectorPreference]);
 
   const handleRunSearch = async (q: string) => {
@@ -1730,6 +1792,17 @@ export default function App() {
     return { ok: true, message: '' };
   };
 
+  const handleDecideApproval = React.useCallback(
+    async (id: string, decision: ApprovalDecision) => {
+      const res = await postAPI(`/api/approvals/${id}/decide`, { decision });
+      if (!res.ok) {
+        throw new Error(res.message || 'Failed to resolve approval');
+      }
+      await loadAll();
+    },
+    [loadAll]
+  );
+
   const handleNewMcpThread = React.useCallback(async (agentId: string): Promise<MCPThread | null> => {
     const res = await newMcpThread(agentId);
     if (!res.ok || !res.data?.thread) return null;
@@ -2054,6 +2127,9 @@ export default function App() {
               onNewChat={(agId, chatName) => void handleNewChat(agId, chatName)}
               mcpThreads={mcpStatus?.threads || []}
               mcpCalls={mcpStatus?.recent_calls || []}
+              jobs={allJobs}
+              approvals={approvals}
+              leadAgentId={leadAgent.id}
               activeMcpThreadId={activeMcpThreadId}
               onSelectMcpThread={handleSelectMcpThread}
               onDeleteMcpThread={requestDeleteMcpThread}
@@ -2161,6 +2237,10 @@ export default function App() {
               streamFilter={streamFilter}
               onChangeStreamFilter={setStreamFilter}
               highlightedTaskId={highlightedTaskId}
+              approvals={approvals}
+              mcpStatus={mcpStatus}
+              onDecideApproval={handleDecideApproval}
+              onMcpAction={handleMCPAction}
             />
           )}
 
@@ -2285,11 +2365,10 @@ export default function App() {
               mcp={mcpStatus}
               approvals={approvals}
               highlightAgentId={highlightMcpAgentId}
+              agents={agents}
+              leadAgent={leadAgent}
               onAction={handleMCPAction}
-              onDecideApproval={async (id, decision) => {
-                await postAPI(`/api/approvals/${id}/decide`, { decision });
-                await loadAll();
-              }}
+              onDecideApproval={handleDecideApproval}
               onRefresh={async () => {
                 const res = await getAPI<MCPStatusPayload>('/api/mcp');
                 if (res.ok && res.data) setMcpStatus(res.data);
@@ -2434,9 +2513,12 @@ export default function App() {
               job={activeJob}
               approvals={approvals}
               repoFiles={repoFiles}
-              selectedFilePath={selectedFilePath}
-              selectedFileContent={selectedFileContent}
+              selectedFilePath={selectedFileState.path}
+              selectedFileContent={selectedFileState.content}
+              selectedFile={selectedFileState}
+              selectedFileOpenSeq={fileOpenSeq}
               onSelectFile={handleOpenFile}
+              onCloseFile={handleCloseFile}
               onRefreshFiles={async () => {
                 const res = await getAPI<{ files?: Array<string | { path?: string }> }>('/api/files');
                 if (res.ok && res.data?.files) setRepoFiles(extractFilePaths(res.data.files));
@@ -2460,10 +2542,7 @@ export default function App() {
                 await postAPI('/api/trust', { trusted: true });
                 await loadAll();
               }}
-              onDecideApproval={async (id, decision) => {
-                await postAPI(`/api/approvals/${id}/decide`, { decision });
-                await loadAll();
-              }}
+              onDecideApproval={handleDecideApproval}
               terminalState={terminalState}
               terminalBusy={terminalBusy}
               onStartTerminal={handleStartTerminal}

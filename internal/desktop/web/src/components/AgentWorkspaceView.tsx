@@ -36,7 +36,10 @@ import {
   isRunningStatus,
   newMcpThread,
   type AgentProfile,
+  type ApprovalDecision,
+  type ApprovalsPayload,
   type MCPCallLog,
+  type MCPStatusPayload,
   type MCPThread,
   type SessionSummary,
   type StatusPayload,
@@ -49,6 +52,11 @@ import { deriveAgentActivity, formatAgentActivityLabel, RUNNING_TASK_STATUSES, t
 import { resolveAgentProfileById } from '../lib/agentIdentity';
 import type { HistorySelection, LangMode, RunMode, WorkspaceSection } from '../types/workspace';
 import { AgentAvatar, profileToAvatarConfig } from './AgentAvatar';
+import {
+  ChatApprovalDock,
+  hasPendingApprovalForMcpAgent,
+  hasPendingApprovalForTask,
+} from './ApprovalRequestCard';
 import { MarkdownContent } from './MarkdownMessage';
 import { TeamActivityPanel } from './TeamActivityPanel';
 import {
@@ -142,6 +150,10 @@ export function AgentWorkspaceView({
   streamFilter: streamFilterProp,
   onChangeStreamFilter,
   highlightedTaskId = '',
+  approvals = null,
+  mcpStatus = null,
+  onDecideApproval,
+  onMcpAction,
 }: {
   lang: LangMode;
   status: StatusPayload | null;
@@ -188,6 +200,10 @@ export function AgentWorkspaceView({
   streamFilter?: 'all' | 'chat' | 'mcp';
   onChangeStreamFilter?: (f: 'all' | 'chat' | 'mcp') => void;
   highlightedTaskId?: string;
+  approvals?: ApprovalsPayload | null;
+  mcpStatus?: MCPStatusPayload | null;
+  onDecideApproval?: (id: string, decision: ApprovalDecision) => Promise<void>;
+  onMcpAction?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; message: string }>;
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
   const [draft, setDraft] = React.useState('');
@@ -1074,7 +1090,7 @@ export function AgentWorkspaceView({
             <div className="ml-2 border-l-2 border-sky-500/40 pl-3 py-1 text-[12px]">
               <div className="mb-1 flex items-center gap-1.5 font-medium text-sky-600 dark:text-sky-300">
                 <Loader2 className="size-3 animate-spin" />
-                <span>{tr('Streaming response...', 'กำลังสตรีมคำตอบสด...')}</span>
+                <span className="apw-shimmer-text">{tr('Streaming response...', 'กำลังสตรีมคำตอบสด...')}</span>
               </div>
               <p className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-zinc-700 dark:text-zinc-200">
                 {lastStream.message}
@@ -1561,46 +1577,64 @@ export function AgentWorkspaceView({
           )}
 
           {/* Unobtrusive live MCP activity pill when viewing a session */}
-          {!isMcpView && liveMcpCall && (
-            <div
-              data-testid="mcp-live-banner"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200/70 bg-zinc-50/80 px-4 py-2.5 text-[0.875rem] text-zinc-700 dark:border-zinc-800/70 dark:bg-zinc-900/50 dark:text-zinc-200"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="size-2 shrink-0 rounded-full bg-sky-400 animate-pulse" aria-hidden="true" />
-                <span className="truncate font-medium">
-                  {tr('Gemini is working via MCP', 'Gemini กำลังทำงานผ่าน MCP')}
-                </span>
-                {(liveMcpCall.agent_name || liveMcpCall.agent_id) && (
-                  <span className="hidden truncate text-[0.8125rem] text-zinc-500 sm:inline dark:text-zinc-400">
-                    ·{' '}
-                    {
-                      resolveAgentProfileById({
-                        agentId: liveMcpCall.agent_id,
-                        explicitName: liveMcpCall.agent_name,
-                        agents: allTeam,
-                        leadAgent,
-                      }).displayName
-                    }
-                  </span>
+          {!isMcpView && liveMcpCall && (() => {
+            const liveWaitingApproval = hasPendingApprovalForMcpAgent({
+              approvals,
+              agentId: liveMcpCall.agent_id,
+              leadAgentId: leadAgent.id,
+            });
+            return (
+              <div
+                data-testid="mcp-live-banner"
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-[0.875rem]',
+                  liveWaitingApproval
+                    ? 'border-amber-500/35 bg-amber-50/90 text-amber-800 dark:border-amber-500/30 dark:bg-[#1a1610] dark:text-amber-200'
+                    : 'border-zinc-200/70 bg-zinc-50/80 text-zinc-700 dark:border-zinc-800/70 dark:bg-zinc-900/50 dark:text-zinc-200'
                 )}
-              </div>
-              <button
-                type="button"
-                data-testid="mcp-live-open-btn"
-                onClick={() => {
-                  if (liveMcpThread && onSelectMcpThread) {
-                    onSelectMcpThread(liveMcpThread);
-                  } else {
-                    setStreamFilter('mcp');
-                  }
-                }}
-                className="shrink-0 rounded-lg bg-zinc-200/80 px-3 py-1 text-[0.8125rem] font-medium text-zinc-800 transition-colors hover:bg-zinc-300/80 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
               >
-                {tr('Open', 'เปิดดู')}
-              </button>
-            </div>
-          )}
+                <div className="flex min-w-0 items-center gap-2">
+                  {liveWaitingApproval ? (
+                    <ShieldAlert className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400" aria-hidden="true" />
+                  ) : (
+                    <span className="size-2 shrink-0 rounded-full bg-sky-400 animate-pulse" aria-hidden="true" />
+                  )}
+                  <span className={cn('truncate font-medium', !liveWaitingApproval && 'apw-shimmer-text')}>
+                    {liveWaitingApproval
+                      ? tr('Waiting for your approval', 'รอคุณอนุมัติ')
+                      : tr('Gemini is working via MCP', 'Gemini กำลังทำงานผ่าน MCP')}
+                  </span>
+                  {(liveMcpCall.agent_name || liveMcpCall.agent_id) && (
+                    <span className="hidden truncate text-[0.8125rem] text-zinc-500 sm:inline dark:text-zinc-400">
+                      ·{' '}
+                      {
+                        resolveAgentProfileById({
+                          agentId: liveMcpCall.agent_id,
+                          explicitName: liveMcpCall.agent_name,
+                          agents: allTeam,
+                          leadAgent,
+                        }).displayName
+                      }
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid="mcp-live-open-btn"
+                  onClick={() => {
+                    if (liveMcpThread && onSelectMcpThread) {
+                      onSelectMcpThread(liveMcpThread);
+                    } else {
+                      setStreamFilter('mcp');
+                    }
+                  }}
+                  className="shrink-0 rounded-lg bg-zinc-200/80 px-3 py-1 text-[0.8125rem] font-medium text-zinc-800 transition-colors hover:bg-zinc-300/80 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                >
+                  {tr('Open', 'เปิดดู')}
+                </button>
+              </div>
+            );
+          })()}
 
           {!isMcpView && mergedStreamItems.length === 0 && (
             <div data-testid="workspace-empty-state" className="flex min-h-[42vh] items-center justify-center text-center">
@@ -1659,10 +1693,15 @@ export function AgentWorkspaceView({
                   })()
                 : headerAgent;
               const rawStatus = turnJob?.status || (turnApplied ? 'succeeded' : '');
+              const normalizedRawStatus = rawStatus.trim().toLowerCase();
               const turnCancelled = Boolean(turnJob && isCancelledStatus(turnJob.status));
+              const turnQueued = normalizedRawStatus === 'queued';
               const turnRunning = isActiveTurn
                 ? isRunning
                 : Boolean(turnJob && isRunningStatus(turnJob.status));
+              const turnWaitingApproval = Boolean(
+                turnRunning && !turnQueued && hasPendingApprovalForTask({ approvals, taskId: turnId })
+              );
               const effectiveApplied = !turnCancelled && Boolean(turnApplied || turnJob?.report?.applied);
               const effectiveSuccess =
                 !turnCancelled &&
@@ -1676,24 +1715,32 @@ export function AgentWorkspaceView({
               const effectiveSummary = turnCancelled ? '' : turnSummary || turnJob?.report?.summary || '';
               const statusText = turnCancelled
                 ? tr('Discarded', 'ทิ้งแล้ว')
-                : turnRunning
-                  ? tr('Running...', 'กำลังทำงาน...')
-                  : effectiveApplied
-                    ? 'Applied'
-                    : effectiveSuccess
-                      ? 'Verified'
-                      : turnJob?.status
-                        ? friendlyTaskStatus(turnJob.status, lang)
-                        : 'Ended';
+                : turnWaitingApproval
+                  ? tr('Waiting for your approval', 'รอคุณอนุมัติ')
+                  : turnQueued
+                    ? friendlyTaskStatus('queued', lang)
+                    : turnRunning
+                      ? tr('Running...', 'กำลังทำงาน...')
+                      : effectiveApplied
+                        ? 'Applied'
+                        : effectiveSuccess
+                          ? 'Verified'
+                          : turnJob?.status
+                            ? friendlyTaskStatus(turnJob.status, lang)
+                            : 'Ended';
               const statusClass = turnCancelled
                 ? 'text-zinc-500 dark:text-zinc-400'
-                : turnRunning
-                  ? 'apw-shimmer-text font-medium'
-                  : effectiveSuccess || effectiveApplied
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : turnJob && isPreviewStatus(turnJob.status)
-                      ? 'text-amber-500 dark:text-amber-400'
-                      : 'text-rose-500 dark:text-rose-400';
+                : turnWaitingApproval
+                  ? 'font-medium text-amber-600 dark:text-amber-400'
+                  : turnQueued
+                    ? 'font-medium text-zinc-500 dark:text-zinc-400'
+                    : turnRunning
+                      ? 'apw-shimmer-text font-medium'
+                      : effectiveSuccess || effectiveApplied
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : turnJob && isPreviewStatus(turnJob.status)
+                          ? 'text-amber-500 dark:text-amber-400'
+                          : 'text-rose-500 dark:text-rose-400';
               const showCard = !requireCardContent || Boolean(effectiveSummary || isActiveTurn || turnCancelled);
 
               return (
@@ -1766,6 +1813,14 @@ export function AgentWorkspaceView({
               }
               const callAgent = findAgentMeta(group.agentId, group.agentName);
               const lastCallId = group.calls[group.calls.length - 1]?.id || '';
+              const isTurnLatest = (!activeMcpThread || isCurrentMcpThread) && mcpIdx === groupedMcpTurns.length - 1;
+              const waitingForApproval =
+                isTurnLatest &&
+                hasPendingApprovalForMcpAgent({
+                  approvals,
+                  agentId: group.agentId || callAgent.id,
+                  leadAgentId: leadAgent.id,
+                });
               return (
                 <McpGroupedTurnCard
                   key={group.id}
@@ -1774,8 +1829,9 @@ export function AgentWorkspaceView({
                   agent={callAgent}
                   allAgents={allTeam}
                   leadAgent={leadAgent}
-                  isLatest={(!activeMcpThread || isCurrentMcpThread) && mcpIdx === groupedMcpTurns.length - 1}
+                  isLatest={isTurnLatest}
                   isManuallyClosed={Boolean(lastCallId && closedMcpCallIds.has(lastCallId))}
+                  waitingForApproval={waitingForApproval}
                   onEndRound={handleEndMcpRound}
                   onOpenFile={onOpenFile}
                   onSelectAgent={onSelectAgent}
@@ -1801,9 +1857,11 @@ export function AgentWorkspaceView({
                       data-testid="mcp-empty-state"
                       className="py-12 text-center text-[0.9375rem] text-zinc-500 dark:text-zinc-400"
                     >
-                      {loadingMcpThread
-                        ? tr('Loading MCP thread…', 'กำลังโหลดแชท MCP…')
-                        : tr('Waiting for Gemini to call this agent…', 'รอ Gemini เรียกใช้ agent นี้…')}
+                      {loadingMcpThread ? (
+                        <span className="apw-shimmer-text">{tr('Loading MCP thread…', 'กำลังโหลดแชท MCP…')}</span>
+                      ) : (
+                        tr('Waiting for Gemini to call this agent…', 'รอ Gemini เรียกใช้ agent นี้…')
+                      )}
                     </p>
                   ) : (
                     mergedStreamItems.map((item) =>
@@ -1919,6 +1977,16 @@ export function AgentWorkspaceView({
               ))}
             </div>
           )}
+
+          <ChatApprovalDock
+            lang={lang}
+            approvals={approvals}
+            mcpStatus={mcpStatus}
+            agents={allTeam}
+            leadAgent={leadAgent}
+            onDecideApproval={onDecideApproval}
+            onMcpAction={onMcpAction}
+          />
 
           <form
             onSubmit={handleSubmit}

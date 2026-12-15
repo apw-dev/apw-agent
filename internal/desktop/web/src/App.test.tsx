@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
-import type { AgentProfile, MCPCallLog, MCPStatusPayload, MCPThread, SessionSummary, TaskEvent, TaskJob } from './lib/api';
+import type {
+  AgentProfile,
+  ApprovalDecision,
+  MCPCallLog,
+  MCPStatusPayload,
+  MCPThread,
+  SessionSummary,
+  TaskEvent,
+  TaskJob,
+  ToolApprovalRequest,
+} from './lib/api';
 import type { UpdateState } from './lib/shell';
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -38,6 +48,9 @@ function setupAppFetchMock({
   mcpThreads = [],
   mcpCalls = [],
   mcpCurrentThreads = {},
+  initialApprovals = [],
+  initialRequireApwApproval = true,
+  initialRequireAuth = false,
   daemonRunning = true,
   onFetch,
   onDeleteMcpThread,
@@ -48,6 +61,9 @@ function setupAppFetchMock({
   mcpThreads?: MCPThread[];
   mcpCalls?: MCPCallLog[];
   mcpCurrentThreads?: Record<string, string>;
+  initialApprovals?: ToolApprovalRequest[];
+  initialRequireApwApproval?: boolean;
+  initialRequireAuth?: boolean;
   daemonRunning?: boolean | (() => boolean);
   onFetch?: (path: string, method: string) => void;
   onDeleteMcpThread?: (id: string) => { status: number; body: unknown } | void;
@@ -63,6 +79,7 @@ function setupAppFetchMock({
   let liveMcpThreads: MCPThread[] = [...mcpThreads];
   let liveMcpCalls: MCPCallLog[] = [...mcpCalls];
   const liveMcpCurrentThreads: Record<string, string> = { ...mcpCurrentThreads };
+  let livePendingApprovals: ToolApprovalRequest[] = [...initialApprovals];
   let storedJobs: TaskJob[] = [];
   const storedEventsByJob: Record<string, TaskEvent[]> = {};
   let seq = 0;
@@ -73,7 +90,9 @@ function setupAppFetchMock({
     configured_port: 18790,
     tunnel_running: false,
     cloudflared_installed: false,
-    require_auth: false,
+    require_auth: initialRequireAuth,
+    require_apw_approval: initialRequireApwApproval,
+    run_command_enabled: false,
     token: '',
     auto_start: false,
     agents: [],
@@ -81,6 +100,8 @@ function setupAppFetchMock({
   };
 
   const sessionPosts: Array<{ kind?: string; agent?: string; reuse_empty?: boolean }> = [];
+  const approvalDecisions: Array<{ id: string; decision: ApprovalDecision }> = [];
+  const mcpSettingPosts: Array<Record<string, unknown>> = [];
 
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const rawUrl = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
@@ -133,9 +154,6 @@ function setupAppFetchMock({
     if (path === '/api/terminal') {
       return jsonResponse({ workspace: 'D:/repo', scripts: [], sessions: [], active_ports: [] });
     }
-    if (path === '/api/approvals') {
-      return jsonResponse({ pending: [], always_allowed: [] });
-    }
     if (path === '/v1/tasks') {
       return jsonResponse({ tasks: storedJobs });
     }
@@ -186,6 +204,29 @@ function setupAppFetchMock({
         },
       ];
       return jsonResponse(job);
+    }
+    if (path === '/api/approvals' && method === 'GET') {
+      return jsonResponse({ pending: livePendingApprovals, always_allowed: [] });
+    }
+    if (path.startsWith('/api/approvals/') && path.endsWith('/decide') && method === 'POST') {
+      const id = decodeURIComponent(path.slice('/api/approvals/'.length, -'/decide'.length));
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { decision: ApprovalDecision };
+      approvalDecisions.push({ id, decision: body.decision });
+      livePendingApprovals = livePendingApprovals.filter((a) => a.id !== id);
+      return jsonResponse({ id, status: `approved_${body.decision}` });
+    }
+    if (path === '/api/mcp' && method === 'POST') {
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>;
+      mcpSettingPosts.push(body);
+      if (body.action === 'update_settings' && typeof body.require_apw_approval === 'boolean') {
+        mcpStatusBase.require_apw_approval = body.require_apw_approval;
+      }
+      return jsonResponse({
+        ...mcpStatusBase,
+        recent_calls: liveMcpCalls,
+        threads: liveMcpThreads,
+        current_threads: { ...liveMcpCurrentThreads },
+      });
     }
     if (path === '/api/mcp') {
       return jsonResponse({
@@ -262,7 +303,7 @@ function setupAppFetchMock({
     return jsonResponse({});
   });
 
-  return { sessionPosts };
+  return { sessionPosts, approvalDecisions, mcpSettingPosts };
 }
 
 beforeEach(() => {
@@ -1284,5 +1325,58 @@ describe('App chat clarity integration', () => {
       delete window.go;
       delete window.runtime;
     }
+  });
+
+  it('(o) renders pending approval dock in chat, resolves agent_edits via API, and toggles Full allow via confirmation & one-click off', async () => {
+    localStorage.setItem('apw_lang', 'en');
+    const mock = setupAppFetchMock({
+      initialApprovals: [
+        {
+          id: 'appr-app-1',
+          task_id: 'mcp:builder',
+          tool_name: 'MCP Write File',
+          command: 'write src/App.tsx',
+          target_path: 'src/App.tsx',
+          description: 'Write src/App.tsx',
+          status: 'pending',
+          created_at: '2026-12-14T09:00:00Z',
+        },
+      ],
+      initialRequireApwApproval: true,
+      initialRequireAuth: false,
+    });
+
+    render(<App />);
+    const card = await screen.findByTestId('approval-request-card');
+    const dock = screen.getByTestId('chat-approval-dock');
+    expect(within(dock).getByTestId('approval-request-card')).toBe(card);
+    expect(within(card).getByTestId('approval-agent-name')).toHaveTextContent('Core Builder');
+
+    fireEvent.click(within(card).getByTestId('approval-decide-agent-edits'));
+    await waitFor(() => {
+      expect(mock.approvalDecisions).toEqual([{ id: 'appr-app-1', decision: 'agent_edits' }]);
+      expect(screen.queryByTestId('chat-pending-approvals')).toBeNull();
+    });
+
+    fireEvent.click(screen.getByTestId('full-allow-enable-btn'));
+    const confirmDialog = screen.getByTestId('full-allow-confirm');
+    expect(within(confirmDialog).getByTestId('full-allow-no-auth-warning')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('full-allow-confirm-submit'));
+    await waitFor(() => {
+      expect(mock.mcpSettingPosts).toContainEqual({
+        action: 'update_settings',
+        require_apw_approval: false,
+      });
+    });
+
+    const offBadge = await screen.findByTestId('full-allow-active-badge');
+    fireEvent.click(offBadge);
+    await waitFor(() => {
+      expect(mock.mcpSettingPosts).toContainEqual({
+        action: 'update_settings',
+        require_apw_approval: true,
+      });
+    });
   });
 });

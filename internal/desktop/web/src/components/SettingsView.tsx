@@ -1649,7 +1649,7 @@ export function SettingsView({
                             </p>
                           ) : updateChecking ? (
                             <p className="text-zinc-600 dark:text-zinc-300">
-                              {tr('Checking for updates...', 'กำลังตรวจหาอัปเดต...')}
+                              <span className="apw-shimmer-text">{tr('Checking for updates...', 'กำลังตรวจหาอัปเดต...')}</span>
                             </p>
                           ) : updatePhase === 'failed' ? (
                             <div className="space-y-1.5">
@@ -1778,9 +1778,14 @@ export function SettingsView({
                                       />
                                     </div>
                                     <span className="font-mono text-xs tabular-nums text-sky-700 dark:text-sky-300">
-                                      {updatePhase === 'verifying'
-                                        ? `${tr('Verifying', 'กำลังตรวจ')} ${dlPercent}%`
-                                        : `${dlPercent}%`}
+                                      {updatePhase === 'verifying' ? (
+                                        <>
+                                          <span className="apw-shimmer-text">{tr('Verifying', 'กำลังตรวจ')}</span>{' '}
+                                          <span>{dlPercent}%</span>
+                                        </>
+                                      ) : (
+                                        `${dlPercent}%`
+                                      )}
                                     </span>
                                   </div>
                                   <button

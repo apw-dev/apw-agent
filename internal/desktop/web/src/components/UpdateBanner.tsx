@@ -282,9 +282,14 @@ export function UpdateBanner({
                   />
                 </div>
                 <span className="font-mono text-[11px] font-medium tabular-nums text-sky-700 dark:text-sky-300">
-                  {phase === 'verifying'
-                    ? `${tr('Verifying', 'กำลังตรวจ')} ${percent}%`
-                    : `${percent}%`}
+                  {phase === 'verifying' ? (
+                    <>
+                      <span className="apw-shimmer-text">{tr('Verifying', 'กำลังตรวจ')}</span>{' '}
+                      <span>{percent}%</span>
+                    </>
+                  ) : (
+                    `${percent}%`
+                  )}
                 </span>
               </div>
               <button

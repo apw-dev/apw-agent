@@ -17,6 +17,7 @@ import {
   ListChecks,
   Loader2,
   PlugZap,
+  ShieldAlert,
   Sparkles,
   Terminal,
   WrapText,
@@ -1463,6 +1464,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   leadAgent,
   isLatest = false,
   isManuallyClosed = false,
+  waitingForApproval = false,
   onEndRound,
   onOpenFile,
   onSelectAgent,
@@ -1475,6 +1477,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   leadAgent?: AgentProfile;
   isLatest?: boolean;
   isManuallyClosed?: boolean;
+  waitingForApproval?: boolean;
   onEndRound?: (lastCallId: string) => void;
   onOpenFile?: (path: string) => void;
   onSelectAgent?: (ag: AgentProfile) => void;
@@ -1623,9 +1626,10 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
   // Keep the latest turn live across MCP_TURN_WINDOW_MS while Gemini Web may still be thinking or between tool calls,
   // unless closed early by finish_turn or the manual "End this round" fallback.
   const isThinkingLive = isLatest && !isCallRunning && !isClosedBySignal && msSinceLastActivity < MCP_TURN_WINDOW_MS;
+  const isWaitingApproval = Boolean(waitingForApproval && !hasFinishTurn);
   const isMaybeDone = isThinkingLive && msSinceLastActivity >= MCP_MAYBE_DONE_AFTER_MS;
   const isWaitingGemini = isThinkingLive && msSinceLastActivity >= MCP_WAITING_AFTER_MS && !isMaybeDone;
-  const isLive = !isClosedBySignal && (isCallRunning || isThinkingLive);
+  const isLive = !isClosedBySignal && (isCallRunning || isThinkingLive || isWaitingApproval);
 
   React.useEffect(() => {
     if (!isLive) return;
@@ -1793,16 +1797,6 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
     onEndRound?.(lastCall.id);
   };
 
-  const activeProcessLabel = isCallRunning
-    ? tr(`Running ${runningCalls[0].tool}...`, `กำลังรัน ${runningCalls[0].tool}...`)
-    : isMaybeDone
-      ? tr(`Idle ${thoughtSeconds}s`, `เงียบ ${thoughtSeconds}s`)
-      : isWaitingGemini
-        ? tr(`Waiting for Gemini (${thoughtSeconds}s)...`, `รอ Gemini… (${thoughtSeconds}s)`)
-        : isThinkingLive
-          ? tr(`Thinking (${thoughtSeconds}s)...`, `กำลังคิดและวิเคราะห์ (${thoughtSeconds}s)...`)
-          : tr('Completed', 'เสร็จสิ้น');
-
   const durationLabel =
     totalToolDurationMs >= 1000
       ? `${(totalToolDurationMs / 1000).toFixed(1)}s`
@@ -1813,26 +1807,69 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
     <div className="space-y-1.5 border-l border-zinc-200 pl-3 py-1 text-[12px] dark:border-zinc-800">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="inline-flex items-center gap-2 font-medium text-zinc-700 dark:text-zinc-300">
-          {isCallRunning ? (
+          {isWaitingApproval ? (
+            <ShieldAlert className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400" strokeWidth={1.75} />
+          ) : isCallRunning ? (
             <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" strokeWidth={1.75} />
           ) : isThinkingLive ? (
             <Brain className="size-3.5 shrink-0 animate-pulse text-zinc-400" strokeWidth={1.75} />
           ) : (
             <ListChecks className="size-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" strokeWidth={1.75} />
           )}
-          <span>
-            {tr('Process', 'การทำงาน')} ·{' '}
-            <span className={cn(isCallRunning ? 'text-sky-500 dark:text-sky-300' : 'text-zinc-500 dark:text-zinc-400')}>
-              {activeProcessLabel}
+          {isWaitingApproval ? (
+            <span>
+              {tr('Process', 'การทำงาน')} ·{' '}
+              <span className="font-medium text-amber-600 dark:text-amber-400">
+                {tr('Waiting for your approval', 'รอคุณอนุมัติ')}
+              </span>
             </span>
-          </span>
+          ) : isCallRunning ? (
+            <span>
+              {tr('Process', 'การทำงาน')} ·{' '}
+              <span className="apw-shimmer-text font-medium">
+                {tr(`Running ${runningCalls[0].tool}...`, `กำลังรัน ${runningCalls[0].tool}...`)}
+              </span>
+            </span>
+          ) : isMaybeDone ? (
+            <span>
+              {tr('Process', 'การทำงาน')} ·{' '}
+              <span className="text-zinc-500 dark:text-zinc-400">
+                {tr(`Idle ${thoughtSeconds}s`, `เงียบ ${thoughtSeconds}s`)}
+              </span>
+            </span>
+          ) : isWaitingGemini ? (
+            <span>
+              {tr('Process', 'การทำงาน')} ·{' '}
+              <span className="apw-shimmer-text font-medium">
+                {tr(`Waiting for Gemini (${thoughtSeconds}s)...`, `รอ Gemini… (${thoughtSeconds}s)`)}
+              </span>
+            </span>
+          ) : isThinkingLive ? (
+            <span>
+              <span className="apw-shimmer-text font-medium">
+                {tr('Process · Thinking', 'การทำงาน · กำลังคิดและวิเคราะห์')}
+              </span>{' '}
+              <span className="tabular-nums text-zinc-500 dark:text-zinc-400">({thoughtSeconds}s)...</span>
+            </span>
+          ) : (
+            <span>
+              {tr('Process', 'การทำงาน')} ·{' '}
+              <span className="text-zinc-500 dark:text-zinc-400">
+                {tr('Completed', 'เสร็จสิ้น')}
+              </span>
+            </span>
+          )}
         </span>
         <div className="flex items-center gap-2.5">
           <div className="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800 sm:w-36">
             <div
               className={cn(
                 'h-full rounded-full transition-all duration-300',
-                isCallRunning || isThinkingLive ? 'animate-pulse bg-sky-500' : 'bg-sky-500'
+                isWaitingApproval
+                  ? 'bg-amber-500'
+                  : isCallRunning || isThinkingLive
+                    ? 'animate-pulse bg-sky-500'
+                    : 'bg-sky-500'
               )}
               style={{ width: `${Math.max(progressPct, isCallRunning ? 15 : 0)}%` }}
             />
@@ -1863,7 +1900,7 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
 
   // Thinking / Thought Row (Studio Agent style)
   const thoughtRow =
-    isThinkingLive || thoughtSeconds > 0 || latestReasoning ? (
+    isWaitingApproval || isThinkingLive || thoughtSeconds > 0 || latestReasoning ? (
       <div className="space-y-1" data-testid="mcp-thought-row">
         <button
           type="button"
@@ -1871,29 +1908,39 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
           onClick={() => setThoughtExpanded((v) => !v)}
           className="group flex w-full max-w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[12px] transition-colors hover:bg-zinc-100/70 dark:hover:bg-zinc-800/60"
         >
-          {isThinkingLive ? (
+          {isWaitingApproval ? (
+            <ShieldAlert className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400" strokeWidth={1.75} />
+          ) : isThinkingLive ? (
             <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" strokeWidth={1.75} />
           ) : (
             <Brain className="size-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
           )}
           <span
-            data-testid={isWaitingGemini ? 'mcp-waiting-gemini' : undefined}
-            className="truncate text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-300 dark:group-hover:text-zinc-100"
+            data-testid={isWaitingGemini && !isWaitingApproval ? 'mcp-waiting-gemini' : undefined}
+            className={cn(
+              'truncate',
+              isWaitingApproval
+                ? 'font-medium text-amber-600 dark:text-amber-400'
+                : isWaitingGemini || (isThinkingLive && !isMaybeDone)
+                  ? 'apw-shimmer-text'
+                  : 'text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-300 dark:group-hover:text-zinc-100'
+            )}
           >
-            {isWaitingGemini
-              ? tr(
-                  `Waiting for Gemini (${thoughtSeconds}s)...`,
-                  `รอ Gemini… (${thoughtSeconds}s)`
-                )
-              : isThinkingLive
-                ? tr(
-                    `Thinking (${thoughtSeconds}s) — Gemini is analyzing results...`,
-                    `กำลังคิดและวิเคราะห์ผลลัพธ์ (${thoughtSeconds}s)...`
-                  )
-                : tr(
-                    `Thought${thoughtSeconds > 0 ? ` for ${thoughtSeconds}s` : ''} — ${latestReasoning || `coordinated ${totalCalls} steps`}`,
-                    `คิดและวิเคราะห์${thoughtSeconds > 0 ? ` ${thoughtSeconds} วินาที` : ''} — ${latestReasoning || `ประสานงานทั้งหมด ${totalCalls} ขั้นตอน`}`
-                  )}
+            {isWaitingApproval
+              ? tr('Waiting for your approval', 'รอคุณอนุมัติ')
+              : isWaitingGemini
+                ? tr(`Waiting for Gemini (${thoughtSeconds}s)...`, `รอ Gemini… (${thoughtSeconds}s)`)
+                : isThinkingLive && !isMaybeDone
+                  ? tr(
+                      `Thinking (${thoughtSeconds}s) — Gemini is analyzing results...`,
+                      `กำลังคิดและวิเคราะห์ผลลัพธ์ (${thoughtSeconds}s)...`
+                    )
+                  : isMaybeDone
+                    ? tr(`Idle (${thoughtSeconds}s)...`, `เงียบ (${thoughtSeconds}s)...`)
+                    : tr(
+                        `Thought${thoughtSeconds > 0 ? ` for ${thoughtSeconds}s` : ''} — ${latestReasoning || `coordinated ${totalCalls} steps`}`,
+                        `คิดและวิเคราะห์${thoughtSeconds > 0 ? ` ${thoughtSeconds} วินาที` : ''} — ${latestReasoning || `ประสานงานทั้งหมด ${totalCalls} ขั้นตอน`}`
+                      )}
           </span>
           {thoughtExpanded ? (
             <ChevronDown className="size-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
@@ -1928,7 +1975,12 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
       {visibleRows.map((call) => {
         const isOpen = !!expandedRows[call.id];
         const isRowRunning = call.status === 'running';
+        const isRowWaitingApproval =
+          isRowRunning &&
+          isWaitingApproval &&
+          ['write_file', 'patch_file', 'run_command', 'ask_agent', 'delegate_as_agent'].includes(call.tool);
         const isMutation = call.tool === 'write_file' || call.tool === 'patch_file';
+        const { detail } = splitTraceRowLabel(call, isRowRunning);
         const hasDelta = !isRowRunning && isMutation && ((call.lines_added || 0) > 0 || (call.lines_removed || 0) > 0);
         const runningElapsedSec = isRowRunning
           ? Math.max(0, Math.round((nowMs - (Date.parse(call.timestamp || '') || nowMs)) / 1000))
@@ -1953,14 +2005,18 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
               onClick={() => toggleRow(call.id)}
               className={cn(
                 'group flex w-full max-w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[12px] transition-colors',
-                isRowRunning
-                  ? 'bg-sky-500/10'
-                  : isOpen
-                    ? 'bg-zinc-100/90 dark:bg-zinc-800/80'
-                    : 'hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50'
+                isRowWaitingApproval
+                  ? 'bg-amber-500/10'
+                  : isRowRunning
+                    ? 'bg-sky-500/10'
+                    : isOpen
+                      ? 'bg-zinc-100/90 dark:bg-zinc-800/80'
+                      : 'hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50'
               )}
             >
-              {isRowRunning ? (
+              {isRowWaitingApproval ? (
+                <ShieldAlert className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400" strokeWidth={1.75} />
+              ) : isRowRunning ? (
                 <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" strokeWidth={1.75} />
               ) : call.success ? (
                 <CheckCircle2
@@ -1977,16 +2033,27 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
               <span
                 className={cn(
                   'truncate font-mono text-[12px]',
-                  isRowRunning
-                    ? 'apw-shimmer-text font-medium text-zinc-700 dark:text-zinc-200'
-                    : !call.success
-                      ? 'text-rose-500 dark:text-rose-400'
-                      : isMutation
-                        ? 'font-medium text-zinc-900 dark:text-zinc-100'
-                        : 'text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-200'
+                  isRowWaitingApproval
+                    ? 'font-medium text-amber-700 dark:text-amber-300'
+                    : isRowRunning
+                      ? 'apw-shimmer-text font-medium text-zinc-700 dark:text-zinc-200'
+                      : !call.success
+                        ? 'text-rose-500 dark:text-rose-400'
+                        : isMutation
+                          ? 'font-medium text-zinc-900 dark:text-zinc-100'
+                          : 'text-zinc-600 group-hover:text-zinc-900 dark:text-zinc-400 dark:group-hover:text-zinc-200'
                 )}
               >
-                {renderInlineCodeInLabel(formatTraceRowLabel(call, isRowRunning))}
+                {isRowWaitingApproval ? (
+                  <>
+                    <span className="font-medium text-amber-600 dark:text-amber-400">
+                      {tr('Waiting approval', 'รออนุมัติ')}
+                    </span>{' '}
+                    {renderInlineCodeInLabel(detail)}
+                  </>
+                ) : (
+                  renderInlineCodeInLabel(formatTraceRowLabel(call, isRowRunning))
+                )}
               </span>
 
               {hasDelta && (
@@ -2059,7 +2126,15 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
         <span className="text-[0.8125rem] font-medium text-zinc-500 dark:text-zinc-400">
           MCP
         </span>
-        {isCallRunning ? (
+        {isWaitingApproval ? (
+          <span
+            data-testid="mcp-live-status"
+            className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+          >
+            <ShieldAlert className="size-3" />
+            <span>{tr('Waiting for your approval', 'รอคุณอนุมัติ')}</span>
+          </span>
+        ) : isCallRunning ? (
           <span
             data-testid="mcp-live-status"
             className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
@@ -2074,11 +2149,22 @@ export const McpGroupedTurnCard = React.memo(function McpGroupedTurnCard({
           >
             <Brain className="size-3 animate-pulse" />
             <span>
-              {isMaybeDone
-                ? tr(`Maybe done ${thoughtSeconds}s`, `อาจเสร็จแล้ว ${thoughtSeconds}s`)
-                : isWaitingGemini
-                  ? tr(`Waiting for Gemini ${thoughtSeconds}s`, `รอ Gemini ${thoughtSeconds}s`)
-                  : tr(`Thinking ${thoughtSeconds}s`, `กำลังคิด ${thoughtSeconds}s`)}
+              {isMaybeDone ? (
+                <>
+                  {tr('Maybe done', 'อาจเสร็จแล้ว')}{' '}
+                  <span className="tabular-nums">{thoughtSeconds}s</span>
+                </>
+              ) : isWaitingGemini ? (
+                <>
+                  <span className="apw-shimmer-text">{tr('Waiting for Gemini', 'รอ Gemini')}</span>{' '}
+                  <span className="tabular-nums">{thoughtSeconds}s</span>
+                </>
+              ) : (
+                <>
+                  <span className="apw-shimmer-text">{tr('Thinking', 'กำลังคิด')}</span>{' '}
+                  <span className="tabular-nums">{thoughtSeconds}s</span>
+                </>
+              )}
             </span>
           </span>
         ) : finishCall && finishStatus === 'failed' ? (

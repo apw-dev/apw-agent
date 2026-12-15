@@ -355,6 +355,7 @@ export function NavRail({
                   {visibleWorktrees.map((j) => {
                     const st = (j.status || '').trim().toLowerCase();
                     const running = RUNNING_TASK_STATUSES.includes(st);
+                    const isShimmering = running && st !== 'queued';
                     const selected = j.id === activeJobId;
                     const canDiscard = isDiscardableStatus(j.status) && !j.report?.applied;
                     const statusLabel = friendlyTaskStatus(j.status, lang);
@@ -395,7 +396,9 @@ export function NavRail({
                             <span className="truncate font-medium">{title}</span>
                           </div>
                           <span className="flex shrink-0 items-center gap-1 text-[0.75rem] tabular-nums text-zinc-400 dark:text-zinc-500">
-                            <span title={j.status}>{statusLabel}</span>
+                            <span title={j.status} className={isShimmering ? 'apw-shimmer-text font-medium' : undefined}>
+                              {statusLabel}
+                            </span>
                             {ageLabel && (
                               <>
                                 <span aria-hidden="true">·</span>

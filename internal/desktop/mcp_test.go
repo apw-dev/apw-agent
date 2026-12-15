@@ -480,3 +480,151 @@ func TestDesktopMCPSecuritySettingsAndRenewToken(t *testing.T) {
 	}
 }
 
+func TestDesktopMCPFullAllowKeepsPendingApprovalsAndPreservesAuthAndRunCommand(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(ws, "apw.json")
+	cfgJSON := `{"workspace": ` + strconv.Quote(ws) + `, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APW_GLOBAL_AGENTS_PATH", filepath.Join(tmp, "agents.json"))
+	if err := os.WriteFile(filepath.Join(tmp, "agents.json"), []byte(`{"agents":[{"id":"builder","name":"Core Builder","role":"Go Engineer"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(cfgPath, "test")
+	mgr := mcpserver.NewManager(filepath.Join(tmp, "mcp.json"))
+	srv.MCP = mgr
+	defer mgr.Stop()
+	srv.SyncMCPTarget()
+
+	h := srv.Handler()
+	doAuthed := func(method, path string, body any) *httptest.ResponseRecorder {
+		var reader *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			reader = bytes.NewReader(raw)
+		} else {
+			reader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Authorization", "Bearer "+srv.Token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	snap := mgr.Status()
+	mcpHandler := mgr.Handler()
+
+	type callResult struct {
+		code int
+		body string
+	}
+	callWrite := func(relPath string) <-chan callResult {
+		ch := make(chan callResult, 1)
+		go func() {
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"method":  "tools/call",
+				"params": map[string]any{
+					"name": "write_file",
+					"arguments": map[string]any{
+						"path":    relPath,
+						"content": "package main\n",
+					},
+				},
+			})
+			req := httptest.NewRequest(http.MethodPost, "/mcp/builder", bytes.NewReader(payload))
+			req.Header.Set("Authorization", "Bearer "+snap.Token)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			mcpHandler.ServeHTTP(rec, req)
+			ch <- callResult{code: rec.Code, body: rec.Body.String()}
+		}()
+		return ch
+	}
+
+	firstDone := callWrite("pending_before_full_allow.go")
+	var pendingID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case early := <-firstDone:
+			t.Fatalf("write_file returned before reaching gatekeeper: %d %s", early.code, early.body)
+		default:
+		}
+		if list := srv.gatekeeper().ListPending(); len(list) > 0 {
+			pendingID = list[0].ID
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pendingID == "" {
+		t.Fatal("timed out waiting for pending approval before full allow")
+	}
+
+	// Enabling full allow (require_apw_approval=false) must NOT change require_auth or run_command_enabled,
+	// and must leave already-pending approval requests unanswered.
+	updRec := doAuthed(http.MethodPost, "/api/mcp", map[string]any{
+		"action":               "update_settings",
+		"require_apw_approval": false,
+	})
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 turning on full allow, got %d: %s", updRec.Code, updRec.Body.String())
+	}
+	var afterUpd mcpserver.StatusSnapshot
+	if err := json.Unmarshal(updRec.Body.Bytes(), &afterUpd); err != nil {
+		t.Fatal(err)
+	}
+	if afterUpd.RequireAPWApproval {
+		t.Fatal("expected require_apw_approval=false")
+	}
+	if !afterUpd.RequireAuth {
+		t.Fatal("expected require_auth to stay true when full allow toggles")
+	}
+	if afterUpd.RunCommandEnabled {
+		t.Fatal("expected run_command_enabled to stay false when full allow toggles")
+	}
+	stillPending := srv.gatekeeper().ListPending()
+	if len(stillPending) != 1 || stillPending[0].ID != pendingID {
+		t.Fatalf("expected already-pending request %q to remain pending, got %+v", pendingID, stillPending)
+	}
+
+	// Cleanly resolve the earlier pending request as denied.
+	if _, err := srv.gatekeeper().Resolve(pendingID, DecisionDeny); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-firstDone:
+		if res.code != http.StatusOK || !strings.Contains(res.body, "denied") {
+			t.Fatalf("unexpected result for pre-existing request: %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for denied pre-existing call")
+	}
+
+	// Subsequent file write with full allow enabled proceeds without creating a pending request.
+	secondDone := callWrite("after_full_allow.go")
+	select {
+	case res := <-secondDone:
+		if res.code != http.StatusOK || strings.Contains(res.body, `"isError":true`) {
+			t.Fatalf("expected write_file under full allow to succeed, got %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for write_file under full allow")
+	}
+	if len(srv.gatekeeper().ListPending()) != 0 {
+		t.Fatalf("expected no pending approvals while full allow is active")
+	}
+}
+

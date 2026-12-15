@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { AgentWorkspaceView } from './AgentWorkspaceView';
-import type { AgentProfile, MCPCallLog, MCPThread, StatusPayload, TaskJob, TurnView } from '../lib/api';
+import type {
+  AgentProfile,
+  ApprovalsPayload,
+  MCPCallLog,
+  MCPStatusPayload,
+  MCPThread,
+  StatusPayload,
+  TaskJob,
+  TurnView,
+} from '../lib/api';
 
 afterEach(() => {
   cleanup();
@@ -907,5 +916,308 @@ describe('AgentWorkspaceView running shimmer indicator', () => {
     ).getByTestId('task-status');
     expect(enRunningStatus).toHaveTextContent('Running...');
     expect(enRunningStatus).toHaveClass('apw-shimmer-text');
+  });
+
+  it('shows Waiting for your approval without shimmer on paused job and excludes queued jobs from shimmer', () => {
+    const waitingJob: TaskJob = {
+      id: 'job-wait',
+      session_id: 'sess-1',
+      instruction: 'Apply edits',
+      mode: 'execute',
+      status: 'running',
+    };
+    const queuedJob: TaskJob = {
+      id: 'job-queued',
+      session_id: 'sess-1',
+      instruction: 'Next task',
+      mode: 'execute',
+      status: 'queued',
+    };
+    const turns: TurnView[] = [
+      {
+        index: 0,
+        task_id: 'job-wait',
+        timestamp: '2026-12-14T01:00:00Z',
+        instruction: 'Apply edits',
+        success: false,
+        applied: false,
+        summary: '',
+      },
+      {
+        index: 1,
+        task_id: 'job-queued',
+        timestamp: '2026-12-14T01:01:00Z',
+        instruction: 'Next task',
+        success: false,
+        applied: false,
+        summary: 'Queued behind running task',
+      },
+    ];
+    const approvals: ApprovalsPayload = {
+      pending: [
+        {
+          id: 'appr-task-wait',
+          task_id: 'job-wait',
+          tool_name: 'Apply',
+          command: 'apply job-wait',
+          description: 'Apply changes',
+          status: 'pending',
+          created_at: '2026-12-14T01:00:30Z',
+        },
+      ],
+      always_allowed: [],
+    };
+
+    const { container, rerender } = render(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="th"
+        turns={turns}
+        job={waitingJob}
+        jobs={[waitingJob, queuedJob]}
+        approvals={approvals}
+        onDecideApproval={vi.fn(async () => {})}
+      />
+    );
+
+    const waitStatusTh = within(container.querySelector('[data-task-id="job-wait"]') as HTMLElement).getByTestId('task-status');
+    expect(waitStatusTh).toHaveTextContent('รอคุณอนุมัติ');
+    expect(waitStatusTh).not.toHaveClass('apw-shimmer-text');
+
+    const queuedStatus = within(container.querySelector('[data-task-id="job-queued"]') as HTMLElement).getByTestId('task-status');
+    expect(queuedStatus).not.toHaveClass('apw-shimmer-text');
+
+    rerender(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="en"
+        turns={turns}
+        job={waitingJob}
+        jobs={[waitingJob, queuedJob]}
+        approvals={approvals}
+        onDecideApproval={vi.fn(async () => {})}
+      />
+    );
+    const waitStatusEn = within(container.querySelector('[data-task-id="job-wait"]') as HTMLElement).getByTestId('task-status');
+    expect(waitStatusEn).toHaveTextContent('Waiting for your approval');
+    expect(waitStatusEn).not.toHaveClass('apw-shimmer-text');
+  });
+});
+
+function makeWorkspaceMcpStatus(overrides: Partial<MCPStatusPayload> = {}): MCPStatusPayload {
+  return {
+    running: true,
+    port: 18790,
+    configured_port: 18790,
+    tunnel_running: false,
+    cloudflared_installed: true,
+    require_auth: true,
+    require_apw_approval: true,
+    run_command_enabled: false,
+    token: 'tok',
+    auto_start: false,
+    agents: [],
+    tools: [],
+    recent_calls: [],
+    ...overrides,
+  };
+}
+
+describe('AgentWorkspaceView in-chat approvals and Full allow', () => {
+  it('renders oldest pending approval above composer without stealing focus and scopes agent_edits strictly to MCP file edits', async () => {
+    const onDecideApproval = vi.fn(async () => {});
+    const pendingOlderWrite = {
+      id: 'appr-1',
+      task_id: 'mcp:builder',
+      tool_name: 'MCP Patch File',
+      command: 'patch src/main.ts',
+      target_path: 'src/main.ts',
+      description: 'Patch main file',
+      status: 'pending',
+      created_at: '2026-12-14T10:00:00Z',
+    };
+    const pendingNewerCmd = {
+      id: 'appr-2',
+      task_id: 'mcp:builder',
+      tool_name: 'MCP Run Command',
+      command: 'go test ./...',
+      target_path: 'D:/repo',
+      description: 'Run go test',
+      status: 'pending',
+      created_at: '2026-12-14T10:05:00Z',
+    };
+
+    const { rerender } = render(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="en"
+        activeSession={null}
+        approvals={{ pending: [], always_allowed: [] }}
+        mcpStatus={makeWorkspaceMcpStatus()}
+        onDecideApproval={onDecideApproval}
+        onMcpAction={vi.fn(async () => ({ ok: true, message: '' }))}
+      />
+    );
+
+    const composerInput = screen.getByTestId('composer-input') as HTMLTextAreaElement;
+    composerInput.focus();
+    fireEvent.change(composerInput, { target: { value: 'drafting text' } });
+    expect(document.activeElement).toBe(composerInput);
+
+    // Arrival of pending requests (in unsorted array order) keeps focus on composer and shows oldest first.
+    rerender(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="en"
+        activeSession={null}
+        approvals={{ pending: [pendingNewerCmd, pendingOlderWrite], always_allowed: [] }}
+        mcpStatus={makeWorkspaceMcpStatus()}
+        onDecideApproval={onDecideApproval}
+        onMcpAction={vi.fn(async () => ({ ok: true, message: '' }))}
+      />
+    );
+
+    expect(document.activeElement).toBe(composerInput);
+    const dock = screen.getByTestId('chat-approval-dock');
+    expect(within(dock).getByTestId('chat-pending-approval-count')).toHaveTextContent('Waiting for your approval (2)');
+    const card = within(dock).getByTestId('approval-request-card');
+    expect(card).toHaveAttribute('data-approval-id', 'appr-1');
+    expect(within(card).getByTestId('approval-agent-name')).toHaveTextContent('Core Builder');
+    expect(within(card).getByTestId('approval-tool-name')).toHaveTextContent('MCP Patch File');
+    expect(within(card).getByTestId('approval-target')).toHaveTextContent('src/main.ts');
+    expect(within(card).getByTestId('approval-decide-agent-edits')).toBeInTheDocument();
+    expect(within(card).queryByTestId('approval-decide-always')).toBeNull();
+
+    fireEvent.click(within(card).getByTestId('approval-decide-agent-edits'));
+    await waitFor(() => {
+      expect(onDecideApproval).toHaveBeenCalledWith('appr-1', 'agent_edits');
+    });
+
+    // When only MCP Run Command remains, agent_edits button is NOT rendered; Always button is shown instead.
+    rerender(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="en"
+        activeSession={null}
+        approvals={{ pending: [pendingNewerCmd], always_allowed: [] }}
+        mcpStatus={makeWorkspaceMcpStatus()}
+        onDecideApproval={onDecideApproval}
+        onMcpAction={vi.fn(async () => ({ ok: true, message: '' }))}
+      />
+    );
+    const cmdCard = within(screen.getByTestId('chat-approval-dock')).getByTestId('approval-request-card');
+    expect(cmdCard).toHaveAttribute('data-approval-id', 'appr-2');
+    expect(within(cmdCard).queryByTestId('approval-decide-agent-edits')).toBeNull();
+    expect(within(cmdCard).getByTestId('approval-decide-always')).toBeInTheDocument();
+  });
+
+  it('requires explicit confirmation to enable Full allow (covering run_command_enabled false/true and no-auth warning) and disables in 1 click', async () => {
+    const onMcpAction = vi.fn(async () => ({ ok: true, message: '' }));
+
+    const { rerender } = render(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="en"
+        mcpStatus={makeWorkspaceMcpStatus({
+          require_apw_approval: true,
+          require_auth: false,
+          run_command_enabled: false,
+          tunnel_running: true,
+        })}
+        onMcpAction={onMcpAction}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('full-allow-enable-btn'));
+    expect(onMcpAction).not.toHaveBeenCalled();
+
+    const dialogOff = screen.getByTestId('full-allow-confirm');
+    expect(dialogOff).toHaveTextContent('edit files and execute tasks without asking');
+    expect(dialogOff).toHaveTextContent('run_command is currently OFF and stays off');
+    expect(within(dialogOff).getByTestId('full-allow-no-auth-warning')).toHaveTextContent('Anyone with the URL');
+
+    // When run_command_enabled is true, confirmation warns explicitly that shell commands ALSO run without asking.
+    rerender(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="en"
+        mcpStatus={makeWorkspaceMcpStatus({
+          require_apw_approval: true,
+          require_auth: true,
+          run_command_enabled: true,
+          tunnel_running: false,
+        })}
+        onMcpAction={onMcpAction}
+      />
+    );
+    const dialogOn = screen.getByTestId('full-allow-confirm');
+    expect(dialogOn).toHaveTextContent('edit files and execute tasks without asking');
+    expect(dialogOn).toHaveTextContent('Warning: run_command is enabled, so shell commands will ALSO run without asking');
+    expect(within(dialogOn).queryByTestId('full-allow-no-auth-warning')).toBeNull();
+
+    // Thai confirmation warning when run_command_enabled is true
+    rerender(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="th"
+        mcpStatus={makeWorkspaceMcpStatus({
+          require_apw_approval: true,
+          require_auth: true,
+          run_command_enabled: true,
+        })}
+        onMcpAction={onMcpAction}
+      />
+    );
+    expect(screen.getByTestId('full-allow-confirm')).toHaveTextContent('Execute Task');
+    expect(screen.getByTestId('full-allow-confirm')).toHaveTextContent('คำสั่ง shell จะถูกรันโดยไม่ถาม');
+
+    // Switch back to EN and test cancel + submit
+    rerender(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="en"
+        mcpStatus={makeWorkspaceMcpStatus({
+          require_apw_approval: true,
+          require_auth: false,
+          run_command_enabled: false,
+        })}
+        onMcpAction={onMcpAction}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('full-allow-confirm-cancel'));
+    expect(screen.queryByTestId('full-allow-confirm')).toBeNull();
+    expect(onMcpAction).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('full-allow-enable-btn'));
+    fireEvent.click(screen.getByTestId('full-allow-confirm-submit'));
+    await waitFor(() => {
+      expect(onMcpAction).toHaveBeenCalledWith({
+        action: 'update_settings',
+        require_apw_approval: false,
+      });
+    });
+
+    // When active, badge does not claim only edits are auto-approved, and 1 click turns Full allow back off with zero confirmation.
+    onMcpAction.mockClear();
+    rerender(
+      <AgentWorkspaceView
+        {...makeBaseProps()}
+        lang="en"
+        mcpStatus={makeWorkspaceMcpStatus({ require_apw_approval: false })}
+        onMcpAction={onMcpAction}
+      />
+    );
+    const activeBadge = screen.getByTestId('full-allow-active-badge');
+    expect(activeBadge).not.toHaveTextContent(/edits auto-approved/i);
+    expect(activeBadge).toHaveTextContent('APW approval skipped');
+    fireEvent.click(activeBadge);
+    expect(screen.queryByTestId('full-allow-confirm')).toBeNull();
+    await waitFor(() => {
+      expect(onMcpAction).toHaveBeenCalledWith({
+        action: 'update_settings',
+        require_apw_approval: true,
+      });
+    });
   });
 });

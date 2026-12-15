@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -749,5 +750,178 @@ func TestHandleRunPassesAgentID(t *testing.T) {
 	}
 	if len(recBackend.submitted) != 2 || recBackend.submitted[1].AgentID != "" {
 		t.Fatalf("submitted[1] = %+v, want empty AgentID", recBackend.submitted[1])
+	}
+}
+
+func TestApprovalGatekeeper_AgentEditsScopeAndValidation(t *testing.T) {
+	gk := NewApprovalGatekeeper()
+
+	write1, chWrite1 := gk.EnqueueApproval("mcp:coder", "MCP Write File", "write a.ts", "a.ts", "write a.ts")
+	_, chWrite2 := gk.EnqueueApproval("mcp:coder", "MCP Write File", "write b.ts", "b.ts", "write b.ts")
+	_, chPatch1 := gk.EnqueueApproval("mcp:coder", "MCP Patch File", "patch c.ts", "c.ts", "patch c.ts")
+	cmdReq, chCmd := gk.EnqueueApproval("mcp:coder", "MCP Run Command", "npm test", "repo", "run tests")
+	execReq, chExec := gk.EnqueueApproval("mcp:coder", "MCP Execute Task", "fix bug", "repo", "execute task")
+	applyReq, chApply := gk.EnqueueApproval("task-1", applyTool, "apply task-1", "", "apply changes")
+	nonMcpWrite, chNonMcp := gk.EnqueueApproval("task-1", "MCP Write File", "write x.ts", "x.ts", "non-mcp write")
+	otherAgentWrite, chOtherAgent := gk.EnqueueApproval("mcp:reviewer", "MCP Write File", "write d.ts", "d.ts", "reviewer write")
+
+	// Reject agent_edits on non-file-edit tools and non-MCP tasks without removing them from pending.
+	for _, invalid := range []*ToolApprovalRequest{cmdReq, execReq, applyReq, nonMcpWrite} {
+		if _, err := gk.Resolve(invalid.ID, DecisionAgentEdits); !errors.Is(err, ErrInvalidApprovalDecision) {
+			t.Fatalf("Resolve(%s, agent_edits) err = %v, want ErrInvalidApprovalDecision", invalid.ToolName, err)
+		}
+	}
+
+	// Approving write1 with agent_edits releases write1 AND queued write2/patch1 for mcp:coder only.
+	resolved, err := gk.Resolve(write1.ID, DecisionAgentEdits)
+	if err != nil {
+		t.Fatalf("Resolve(write1, agent_edits) failed: %v", err)
+	}
+	if resolved.Status != "approved_agent_edits" {
+		t.Fatalf("resolved.Status = %q, want approved_agent_edits", resolved.Status)
+	}
+	for name, ch := range map[string]<-chan bool{
+		"write1": chWrite1,
+		"write2": chWrite2,
+		"patch1": chPatch1,
+	} {
+		select {
+		case ok := <-ch:
+			if !ok {
+				t.Fatalf("%s expected allowed=true", name)
+			}
+		default:
+			t.Fatalf("%s should have been released immediately", name)
+		}
+	}
+
+	// Non-edit tools and other agents must still remain pending.
+	pending := gk.ListPending()
+	if len(pending) != 5 {
+		t.Fatalf("pending count = %d, want 5 (%+v)", len(pending), pending)
+	}
+
+	// Subsequent file edits for mcp:coder succeed without blocking or creating pending entries.
+	ctx := t.Context()
+	okWrite, err := gk.RequestApproval(ctx, "mcp:coder", "MCP Write File", "write new.ts", "new.ts", "write new.ts")
+	if err != nil || !okWrite {
+		t.Fatalf("RequestApproval subsequent MCP Write File = %v, %v", okWrite, err)
+	}
+	okPatch, err := gk.RequestApproval(ctx, "mcp:coder", "MCP Patch File", "patch old.ts", "old.ts", "patch old.ts")
+	if err != nil || !okPatch {
+		t.Fatalf("RequestApproval subsequent MCP Patch File = %v, %v", okPatch, err)
+	}
+	if len(gk.ListPending()) != 5 {
+		t.Fatalf("subsequent mcp:coder file edits unexpectedly queued")
+	}
+
+	// Other agent's file write and mcp:coder's command must still block and resolve independently.
+	for _, r := range []*ToolApprovalRequest{cmdReq, execReq, applyReq, nonMcpWrite, otherAgentWrite} {
+		if _, err := gk.Resolve(r.ID, DecisionDeny); err != nil {
+			t.Fatalf("cleanup Resolve(%s, deny) failed: %v", r.ID, err)
+		}
+	}
+	for name, ch := range map[string]<-chan bool{
+		"cmd":        chCmd,
+		"exec":       chExec,
+		"apply":      chApply,
+		"nonMcp":     chNonMcp,
+		"otherAgent": chOtherAgent,
+	} {
+		if allowed := <-ch; allowed {
+			t.Fatalf("%s should be denied after cleanup", name)
+		}
+	}
+}
+
+func TestApprovalGatekeeper_OldestFirstAndOnPendingListener(t *testing.T) {
+	gk := NewApprovalGatekeeper()
+
+	var seen []string
+	unsub := gk.OnPending(func(req ToolApprovalRequest) {
+		seen = append(seen, req.ID)
+	})
+
+	r1, ch1 := gk.EnqueueApproval("mcp:a1", "MCP Write File", "write 1", "1.go", "first")
+	r2, ch2 := gk.EnqueueApproval("mcp:a2", "MCP Patch File", "patch 2", "2.go", "second")
+	r3, ch3 := gk.EnqueueApproval("mcp:a3", "MCP Run Command", "go test", ".", "third")
+
+	pending := gk.ListPending()
+	if len(pending) != 3 {
+		t.Fatalf("pending len = %d, want 3", len(pending))
+	}
+	if pending[0].ID != r1.ID || pending[1].ID != r2.ID || pending[2].ID != r3.ID {
+		t.Fatalf("ListPending order = [%s %s %s], want [%s %s %s]",
+			pending[0].ID, pending[1].ID, pending[2].ID, r1.ID, r2.ID, r3.ID)
+	}
+	if len(seen) != 3 || seen[0] != r1.ID || seen[1] != r2.ID || seen[2] != r3.ID {
+		t.Fatalf("OnPending seen = %v, want [%s %s %s]", seen, r1.ID, r2.ID, r3.ID)
+	}
+
+	unsub()
+	r4, ch4 := gk.EnqueueApproval("mcp:a4", "MCP Write File", "write 4", "4.go", "fourth")
+	if len(seen) != 3 {
+		t.Fatalf("OnPending still fired after unsubscribe: %v", seen)
+	}
+
+	for _, id := range []string{r1.ID, r2.ID, r3.ID, r4.ID} {
+		_, _ = gk.Resolve(id, DecisionDeny)
+	}
+	for _, ch := range []<-chan bool{ch1, ch2, ch3, ch4} {
+		<-ch
+	}
+}
+
+func TestHandleDecideApproval_AgentEditsHTTP(t *testing.T) {
+	ws := t.TempDir()
+	cfgPath := filepath.Join(ws, "apw.json")
+	cfgJSON := `{"workspace": ` + mustQuote(ws) + `, "policy": {"trusted": true}, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer(cfgPath, "test")
+	h := srv.Handler()
+
+	cmdReq, chCmd := srv.gatekeeper().EnqueueApproval("mcp:coder", "MCP Run Command", "npm test", "repo", "run tests")
+	writeReq, chWrite := srv.gatekeeper().EnqueueApproval("mcp:coder", "MCP Write File", "write a.ts", "a.ts", "write a.ts")
+
+	postDecide := func(id, decision string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/approvals/"+id+"/decide", strings.NewReader(fmt.Sprintf(`{"decision":%q}`, decision)))
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Authorization", "Bearer "+srv.Token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Out-of-scope agent_edits returns 400 and keeps request pending.
+	badRec := postDecide(cmdReq.ID, "agent_edits")
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for agent_edits on command, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+	if len(srv.gatekeeper().ListPending()) != 2 {
+		t.Fatalf("expected both approvals still pending, got %d", len(srv.gatekeeper().ListPending()))
+	}
+
+	// Valid agent_edits on MCP Write File returns 200 and resolves only writeReq.
+	okRec := postDecide(writeReq.ID, "agent_edits")
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for agent_edits on write, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+	if !(<-chWrite) {
+		t.Fatal("writeReq expected allowed=true")
+	}
+	pending := srv.gatekeeper().ListPending()
+	if len(pending) != 1 || pending[0].ID != cmdReq.ID {
+		t.Fatalf("expected only cmdReq pending, got %+v", pending)
+	}
+
+	if denyRec := postDecide(cmdReq.ID, "deny"); denyRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 denying cmdReq, got %d", denyRec.Code)
+	}
+	if <-chCmd {
+		t.Fatal("cmdReq expected denied")
 	}
 }

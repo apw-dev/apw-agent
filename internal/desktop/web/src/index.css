@@ -59,7 +59,7 @@
   --sb-thumb-hover: rgba(113, 113, 122, 0.48);
   --sb-thumb-active: rgba(82, 82, 91, 0.64);
   --apw-shimmer-base: #71717a;
-  --apw-shimmer-highlight: #d4d4d8;
+  --apw-shimmer-highlight: #18181b;
 }
 
 .dark {
@@ -68,7 +68,7 @@
   --sb-thumb-hover: rgba(161, 161, 170, 0.5);
   --sb-thumb-active: rgba(212, 212, 216, 0.66);
   --apw-shimmer-base: #71717a;
-  --apw-shimmer-highlight: #f4f4f5;
+  --apw-shimmer-highlight: #ffffff;
 }
 
 *::-webkit-scrollbar {
@@ -153,27 +153,27 @@
 
 @keyframes apw-shimmer-text-sweep {
   0% {
-    background-position: 100% 0;
+    background-position: 150% 0;
   }
   100% {
-    background-position: 0% 0;
+    background-position: -50% 0;
   }
 }
 
 .apw-shimmer-text {
   color: transparent;
-  background: linear-gradient(
-    90deg,
-    var(--apw-shimmer-base) 0%,
-    var(--apw-shimmer-base) 40%,
+  background-color: var(--apw-shimmer-base);
+  background-image: linear-gradient(
+    110deg,
+    transparent 40%,
     var(--apw-shimmer-highlight) 50%,
-    var(--apw-shimmer-base) 60%,
-    var(--apw-shimmer-base) 100%
+    transparent 60%
   );
-  background-size: 250% 100%;
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
   -webkit-background-clip: text;
   background-clip: text;
-  animation: apw-shimmer-text-sweep 1.8s linear infinite;
+  animation: apw-shimmer-text-sweep 2s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

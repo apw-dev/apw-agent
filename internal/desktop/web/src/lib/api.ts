@@ -312,6 +312,8 @@ export interface TaskEvent {
   };
 }
 
+export type ApprovalDecision = 'once' | 'always' | 'agent_edits' | 'deny';
+
 export interface ToolApprovalRequest {
   id: string;
   task_id?: string;

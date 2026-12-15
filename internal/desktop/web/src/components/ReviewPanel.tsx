@@ -1,11 +1,13 @@
 import * as React from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ExternalLink,
   FileCode2,
   FolderTree,
   GitCommit,
+  Info,
   Loader2,
   Play,
   RefreshCw,
@@ -20,6 +22,17 @@ import { Button, CodeBlock, cn } from '../framework/primitives';
 import { isCancelledStatus, isDiscardableStatus, isReadyStatus, type ApprovalsPayload, type StatusPayload, type TaskJob, type TerminalStatePayload } from '../lib/api';
 import { parseUnifiedDiff } from '../lib/diff';
 import type { LangMode } from '../types/workspace';
+import { FileTree } from './FileTree';
+
+export interface SelectedFileState {
+  path: string;
+  content: string;
+  source?: string;
+  loading?: boolean;
+  binary?: boolean;
+  truncated?: boolean;
+  error?: string;
+}
 
 export function ReviewPanel({
   lang,
@@ -29,7 +42,10 @@ export function ReviewPanel({
   repoFiles,
   selectedFilePath,
   selectedFileContent,
+  selectedFile,
+  selectedFileOpenSeq = 0,
   onSelectFile,
+  onCloseFile,
   onRefreshFiles,
   onApplyJob,
   applying = false,
@@ -55,7 +71,10 @@ export function ReviewPanel({
   repoFiles: string[];
   selectedFilePath: string;
   selectedFileContent: string;
+  selectedFile?: SelectedFileState | null;
+  selectedFileOpenSeq?: number;
   onSelectFile: (path: string) => Promise<void>;
+  onCloseFile?: () => void;
   onRefreshFiles: () => Promise<void>;
   onApplyJob: (taskId: string) => Promise<void>;
   applying?: boolean;
@@ -75,7 +94,19 @@ export function ReviewPanel({
   onClose: () => void;
 }) {
   const tr = (en: string, th: string) => (lang === 'th' ? th : en);
-  const [tab, setTab] = React.useState<'diff' | 'files'>('diff');
+  const activeFilePath = selectedFilePath || selectedFile?.path || '';
+  const effectiveFile: SelectedFileState | null = activeFilePath
+    ? {
+        path: selectedFile?.path || activeFilePath,
+        content: selectedFile ? selectedFile.content : selectedFileContent,
+        source: selectedFile?.source,
+        loading: Boolean(selectedFile?.loading),
+        binary: Boolean(selectedFile?.binary),
+        truncated: Boolean(selectedFile?.truncated),
+        error: selectedFile?.error || '',
+      }
+    : null;
+  const [tab, setTab] = React.useState<'diff' | 'files'>(() => (activeFilePath ? 'files' : 'diff'));
 
   const isCancelledJob = Boolean(job && isCancelledStatus(job.status));
 
@@ -92,9 +123,22 @@ export function ReviewPanel({
     [diffFiles]
   );
 
+  const prevOpenTriggerRef = React.useRef<{ path: string; seq: number }>({
+    path: activeFilePath,
+    seq: selectedFileOpenSeq,
+  });
+
   React.useEffect(() => {
-    if (selectedFilePath) setTab('files');
-  }, [selectedFilePath]);
+    const prev = prevOpenTriggerRef.current;
+    if (!activeFilePath) {
+      prevOpenTriggerRef.current = { path: '', seq: selectedFileOpenSeq };
+      return;
+    }
+    if (activeFilePath !== prev.path || selectedFileOpenSeq !== prev.seq) {
+      setTab('files');
+    }
+    prevOpenTriggerRef.current = { path: activeFilePath, seq: selectedFileOpenSeq };
+  }, [activeFilePath, selectedFileOpenSeq]);
 
   const normalizedStatus = (job?.status || '').trim().toLowerCase();
   const isApplyingStatus = normalizedStatus === 'applying';
@@ -135,6 +179,7 @@ export function ReviewPanel({
           </button>
           <button
             type="button"
+            data-testid="inspector-files-tab"
             onClick={() => setTab('files')}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors',
@@ -157,7 +202,7 @@ export function ReviewPanel({
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3.5 py-2">
+      <div className={cn('min-h-0 flex-1', tab === 'diff' ? 'overflow-y-auto px-3.5 py-2' : 'flex flex-col overflow-hidden')}>
         {tab === 'diff' ? (
           <div className="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
             {/* Pending Tool Approvals (visually prominent) */}
@@ -412,37 +457,112 @@ export function ReviewPanel({
             </section>
           </div>
         ) : (
-          <div className="space-y-3 py-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-semibold text-zinc-700 dark:text-zinc-200">
-                {tr('Repository Files', 'ไฟล์ในโปรเจกต์')} ({repoFiles.length})
-              </span>
-              <button type="button" onClick={() => void onRefreshFiles()} className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800">
-                <RefreshCw className="size-3.5" />
-              </button>
-            </div>
-            <div className="max-h-52 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/60">
-              {repoFiles.slice(0, 120).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => void onSelectFile(f)}
-                  className={cn(
-                    'block w-full truncate rounded-md px-2.5 py-1.5 text-left font-mono text-[12px] transition-colors',
-                    selectedFilePath === f
-                      ? 'bg-sky-500/12 text-sky-600 dark:text-sky-300'
-                      : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800/60'
-                  )}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-            {selectedFilePath && (
-              <CodeBlock
-                filename={selectedFilePath}
-                code={selectedFileContent || '(empty file)'}
+          <div data-testid="files-tab-panel" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div data-testid="file-tree-pane" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <FileTree
+                lang={lang}
+                files={repoFiles}
+                selectedFilePath={activeFilePath}
+                openSeq={selectedFileOpenSeq}
+                diffFiles={diffFiles}
+                onSelectFile={onSelectFile}
+                onRefreshFiles={onRefreshFiles}
               />
+            </div>
+
+            {effectiveFile && (
+              <div
+                data-testid="file-viewer-pane"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-zinc-200 dark:border-zinc-800/80"
+              >
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200/70 bg-zinc-50/70 px-3.5 py-1.5 dark:border-zinc-800/70 dark:bg-zinc-900/40">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <FileCode2 className="size-3.5 shrink-0 text-sky-500 dark:text-sky-400" />
+                    <span
+                      title={effectiveFile.path}
+                      className="truncate font-mono text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200"
+                    >
+                      {effectiveFile.path}
+                    </span>
+                  </div>
+                  {onCloseFile && (
+                    <button
+                      type="button"
+                      data-testid="file-viewer-close-btn"
+                      onClick={onCloseFile}
+                      title={tr('Close file preview', 'ปิดหน้าต่างดูไฟล์')}
+                      aria-label={tr('Close file preview', 'ปิดหน้าต่างดูไฟล์')}
+                      className="grid size-6 shrink-0 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div data-testid="file-viewer-scroll" className="min-h-0 flex-1 overflow-y-auto p-3">
+                  {effectiveFile.loading ? (
+                    <div
+                      data-testid="file-viewer-loading"
+                      role="status"
+                      className="flex items-center gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50 px-3.5 py-4 text-[12px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300"
+                    >
+                      <Loader2 className="size-4 shrink-0 animate-spin text-sky-500" />
+                      <span className="apw-shimmer-text">{tr('Loading file…', 'กำลังโหลดไฟล์…')}</span>
+                    </div>
+                  ) : effectiveFile.error ? (
+                    <div
+                      data-testid="file-viewer-error"
+                      role="alert"
+                      className="flex items-start gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-3 text-[12px] text-rose-600 dark:text-rose-400"
+                    >
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-medium">{tr('Failed to load file', 'โหลดไฟล์ไม่สำเร็จ')}</p>
+                        <p className="break-words text-[11.5px] opacity-90">{effectiveFile.error}</p>
+                      </div>
+                    </div>
+                  ) : effectiveFile.binary ? (
+                    <div
+                      data-testid="file-viewer-binary"
+                      className="flex items-center gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50 px-3.5 py-4 text-[12px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300"
+                    >
+                      <Info className="size-4 shrink-0 text-zinc-400" />
+                      <span>{tr('Binary file cannot be displayed as text.', 'ไฟล์ไบนารีไม่สามารถแสดงเป็นข้อความได้')}</span>
+                    </div>
+                  ) : !effectiveFile.content ? (
+                    <div
+                      data-testid="file-viewer-empty"
+                      className="flex items-center gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50 px-3.5 py-4 text-[12px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400"
+                    >
+                      <Info className="size-4 shrink-0 text-zinc-400" />
+                      <span>{tr('This file is empty.', 'ไฟล์นี้ไม่มีเนื้อหา')}</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {effectiveFile.truncated && (
+                        <div
+                          data-testid="file-viewer-truncated"
+                          role="status"
+                          className="flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11.5px] text-amber-700 dark:text-amber-300"
+                        >
+                          <AlertTriangle className="size-3.5 shrink-0" />
+                          <span>
+                            {tr(
+                              'Large file truncated for preview (showing first 256 KB).',
+                              'ไฟล์มีขนาดใหญ่ แสดงตัวอย่างเฉพาะส่วนแรก (256 KB)'
+                            )}
+                          </span>
+                        </div>
+                      )}
+                      <CodeBlock
+                        key={effectiveFile.path}
+                        filename={effectiveFile.path}
+                        code={effectiveFile.content}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
           </div>
         )}

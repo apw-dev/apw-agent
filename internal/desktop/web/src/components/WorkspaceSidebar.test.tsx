@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { WorkspaceSidebar } from './WorkspaceSidebar';
-import type { AgentProfile, MCPCallLog, MCPThread, SessionSummary, StatusPayload } from '../lib/api';
+import type { AgentProfile, ApprovalsPayload, MCPCallLog, MCPThread, SessionSummary, StatusPayload, TaskJob } from '../lib/api';
 
 afterEach(() => {
   cleanup();
@@ -607,5 +607,324 @@ describe('WorkspaceSidebar new-chat agent menu & history row who labels', () => 
     expect(onDeleteMcpThread).toHaveBeenCalledTimes(1);
     expect(onDeleteMcpThread).toHaveBeenCalledWith('mcpt_del_1');
     expect(onSelectMcpThread).not.toHaveBeenCalled();
+  });
+
+  it('applies apw-shimmer-text only to running MCP thread and running (non-queued) session previews', () => {
+    const mcpThreads: MCPThread[] = [
+      {
+        id: 'mcpt_run',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        title: 'Editing code',
+        started_at: '2026-12-14T02:00:00Z',
+        last_at: '2026-12-14T02:01:00Z',
+        call_count: 1,
+      },
+      {
+        id: 'mcpt_done',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        title: 'Finished task',
+        started_at: '2026-12-14T01:00:00Z',
+        last_at: '2026-12-14T01:05:00Z',
+        call_count: 1,
+      },
+    ];
+    const mcpCalls: MCPCallLog[] = [
+      {
+        id: 'c-run',
+        thread_id: 'mcpt_run',
+        timestamp: '2026-12-14T02:01:00Z',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        tool: 'write_file',
+        kind: 'write',
+        status: 'running',
+        success: true,
+        duration_ms: 0,
+        file_path: 'src/a.ts',
+      },
+      {
+        id: 'c-done',
+        thread_id: 'mcpt_done',
+        timestamp: '2026-12-14T01:05:00Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        tool: 'finish_turn',
+        kind: 'finish',
+        status: 'done',
+        success: true,
+        duration_ms: 5,
+        output: 'Completed finished task',
+      },
+    ];
+    const sessions: SessionSummary[] = [
+      {
+        id: 'sess-run',
+        updated_at: '2026-12-14T02:02:00Z',
+        turn_count: 1,
+        last_instruction: 'Running refactor',
+        kind: 'direct',
+        agent: 'builder',
+      },
+      {
+        id: 'sess-queued',
+        updated_at: '2026-12-14T01:59:00Z',
+        turn_count: 1,
+        last_instruction: 'Queued task',
+        kind: 'direct',
+        agent: 'ceo',
+      },
+    ];
+    const jobs: TaskJob[] = [
+      {
+        id: 'job-r',
+        session_id: 'sess-run',
+        instruction: 'Running refactor',
+        mode: 'execute',
+        status: 'running',
+      },
+      {
+        id: 'job-q',
+        session_id: 'sess-queued',
+        instruction: 'Queued task',
+        mode: 'execute',
+        status: 'queued',
+      },
+    ];
+
+    render(
+      <WorkspaceSidebar
+        lang="en"
+        status={STATUS}
+        projects={[]}
+        leadAgent={LEAD_AGENT}
+        agents={[LEAD_AGENT, BUILDER_AGENT]}
+        sessions={sessions}
+        mcpThreads={mcpThreads}
+        mcpCalls={mcpCalls}
+        jobs={jobs}
+        historySelection={null}
+        activeSessionId=""
+        onSelectSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onNewChat={vi.fn()}
+        onSwitchWorkspace={vi.fn(async () => {})}
+      />
+    );
+
+    const runMcpRow = screen.getAllByTestId('mcp-thread-item').find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt_run')!;
+    const doneMcpRow = screen.getAllByTestId('mcp-thread-item').find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt_done')!;
+    expect(within(runMcpRow).getByTestId('mcp-row-preview').querySelector('.apw-shimmer-text')).not.toBeNull();
+    expect(within(doneMcpRow).getByTestId('mcp-row-preview').querySelector('.apw-shimmer-text')).toBeNull();
+
+    const runSessionRow = screen.getAllByTestId('session-item').find((el) => el.getAttribute('data-session-id') === 'sess-run')!;
+    const queuedSessionRow = screen.getAllByTestId('session-item').find((el) => el.getAttribute('data-session-id') === 'sess-queued')!;
+    expect(runSessionRow.querySelector('.apw-shimmer-text')).toHaveTextContent('Running refactor');
+    expect(queuedSessionRow.querySelector('.apw-shimmer-text')).toBeNull();
+  });
+
+  it('shows steady amber waiting text without shimmer for rows awaiting approval, leaves other agents/finished threads untouched, and keeps unblocked running rows shimmering', () => {
+    const mcpThreads: MCPThread[] = [
+      {
+        id: 'mcpt_wait_running',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        title: 'Write main.ts',
+        started_at: '2026-12-14T03:00:00Z',
+        last_at: '2026-12-14T03:02:00Z',
+        call_count: 1,
+      },
+      {
+        id: 'mcpt_builder_finished',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        title: 'Earlier completed edit',
+        started_at: '2026-12-14T01:00:00Z',
+        last_at: '2026-12-14T01:05:00Z',
+        call_count: 1,
+      },
+      {
+        id: 'mcpt_other_running',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        title: 'Reviewing architecture',
+        started_at: '2026-12-14T03:01:00Z',
+        last_at: '2026-12-14T03:02:30Z',
+        call_count: 1,
+      },
+    ];
+    const mcpCalls: MCPCallLog[] = [
+      {
+        id: 'c-wait',
+        thread_id: 'mcpt_wait_running',
+        timestamp: '2026-12-14T03:02:00Z',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        tool: 'write_file',
+        kind: 'write',
+        status: 'running',
+        success: true,
+        duration_ms: 0,
+        file_path: 'src/main.ts',
+      },
+      {
+        id: 'c-old-done',
+        thread_id: 'mcpt_builder_finished',
+        timestamp: '2026-12-14T01:05:00Z',
+        agent_id: 'builder',
+        agent_name: 'Core Builder',
+        tool: 'finish_turn',
+        kind: 'finish',
+        status: 'done',
+        success: true,
+        duration_ms: 8,
+        output: 'Completed previous work',
+      },
+      {
+        id: 'c-ceo-run',
+        thread_id: 'mcpt_other_running',
+        timestamp: '2026-12-14T03:02:30Z',
+        agent_id: 'ceo',
+        agent_name: 'CEO Orchestrator',
+        tool: 'read_file',
+        kind: 'read',
+        status: 'running',
+        success: true,
+        duration_ms: 0,
+        file_path: 'README.md',
+      },
+    ];
+    const sessions: SessionSummary[] = [
+      {
+        id: 'sess-wait',
+        updated_at: '2026-12-14T03:03:00Z',
+        turn_count: 1,
+        last_instruction: 'Apply release diff',
+        kind: 'direct',
+        agent: 'builder',
+      },
+      {
+        id: 'sess-run-ok',
+        updated_at: '2026-12-14T03:02:45Z',
+        turn_count: 1,
+        last_instruction: 'Analyze tests',
+        kind: 'direct',
+        agent: 'ceo',
+      },
+    ];
+    const jobs: TaskJob[] = [
+      {
+        id: 'job-wait',
+        session_id: 'sess-wait',
+        instruction: 'Apply release diff',
+        mode: 'execute',
+        status: 'running',
+      },
+      {
+        id: 'job-run-ok',
+        session_id: 'sess-run-ok',
+        instruction: 'Analyze tests',
+        mode: 'execute',
+        status: 'running',
+      },
+    ];
+    const approvals: ApprovalsPayload = {
+      pending: [
+        {
+          id: 'appr-builder-1',
+          task_id: 'mcp:builder',
+          tool_name: 'MCP Write File',
+          command: 'write src/main.ts',
+          target_path: 'src/main.ts',
+          description: 'Write main.ts',
+          status: 'pending',
+          created_at: '2026-12-14T03:02:00Z',
+        },
+        {
+          id: 'appr-job-wait',
+          task_id: 'job-wait',
+          tool_name: 'Apply',
+          command: 'apply job-wait',
+          description: 'Apply changes',
+          status: 'pending',
+          created_at: '2026-12-14T03:03:00Z',
+        },
+      ],
+      always_allowed: [],
+    };
+
+    const { rerender } = render(
+      <WorkspaceSidebar
+        lang="en"
+        status={STATUS}
+        projects={[{ path: 'D:/repo', name: 'repo', active: true, running: true, sessions: [] }]}
+        leadAgent={LEAD_AGENT}
+        agents={[LEAD_AGENT, BUILDER_AGENT]}
+        sessions={sessions}
+        mcpThreads={mcpThreads}
+        mcpCalls={mcpCalls}
+        jobs={jobs}
+        approvals={approvals}
+        leadAgentId={LEAD_AGENT.id}
+        historySelection={null}
+        activeSessionId=""
+        onSelectSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onNewChat={vi.fn()}
+        onSwitchWorkspace={vi.fn(async () => {})}
+      />
+    );
+
+    const mcpRows = screen.getAllByTestId('mcp-thread-item');
+    const waitMcpPreview = within(mcpRows.find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt_wait_running')!).getByTestId('mcp-row-preview');
+    expect(waitMcpPreview).toHaveTextContent('Waiting for your approval');
+    expect(waitMcpPreview.querySelector('.apw-shimmer-text')).toBeNull();
+    expect(waitMcpPreview.querySelector('.text-amber-600')).not.toBeNull();
+
+    const finishedSameAgentPreview = within(mcpRows.find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt_builder_finished')!).getByTestId('mcp-row-preview');
+    expect(finishedSameAgentPreview).toHaveTextContent('Completed previous work');
+    expect(finishedSameAgentPreview).not.toHaveTextContent('Waiting for your approval');
+    expect(finishedSameAgentPreview.querySelector('.apw-shimmer-text')).toBeNull();
+
+    const otherRunningPreview = within(mcpRows.find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt_other_running')!).getByTestId('mcp-row-preview');
+    expect(otherRunningPreview).not.toHaveTextContent('Waiting for your approval');
+    expect(otherRunningPreview.querySelector('.apw-shimmer-text')).not.toBeNull();
+
+    const sessionRows = screen.getAllByTestId('session-item');
+    const waitSessionRow = sessionRows.find((el) => el.getAttribute('data-session-id') === 'sess-wait')!;
+    expect(waitSessionRow).toHaveTextContent('Waiting for your approval');
+    expect(waitSessionRow.querySelector('.apw-shimmer-text')).toBeNull();
+    expect(waitSessionRow.querySelector('.text-amber-600')).not.toBeNull();
+
+    const okSessionRow = sessionRows.find((el) => el.getAttribute('data-session-id') === 'sess-run-ok')!;
+    expect(okSessionRow.querySelector('.apw-shimmer-text')).toHaveTextContent('Analyze tests');
+
+    rerender(
+      <WorkspaceSidebar
+        lang="th"
+        status={STATUS}
+        projects={[{ path: 'D:/repo', name: 'repo', active: true, running: true, sessions: [] }]}
+        leadAgent={LEAD_AGENT}
+        agents={[LEAD_AGENT, BUILDER_AGENT]}
+        sessions={sessions}
+        mcpThreads={mcpThreads}
+        mcpCalls={mcpCalls}
+        jobs={jobs}
+        approvals={approvals}
+        leadAgentId={LEAD_AGENT.id}
+        historySelection={null}
+        activeSessionId=""
+        onSelectSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onNewChat={vi.fn()}
+        onSwitchWorkspace={vi.fn(async () => {})}
+      />
+    );
+    const thWaitMcpPreview = within(
+      screen.getAllByTestId('mcp-thread-item').find((el) => el.getAttribute('data-mcp-thread-id') === 'mcpt_wait_running')!
+    ).getByTestId('mcp-row-preview');
+    expect(thWaitMcpPreview).toHaveTextContent('รอคุณอนุมัติ');
+    expect(thWaitMcpPreview.querySelector('.apw-shimmer-text')).toBeNull();
   });
 });
