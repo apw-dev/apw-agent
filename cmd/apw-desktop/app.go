@@ -124,6 +124,10 @@ func (a *App) OpenWorkspace(dir string) error {
 	a.mu.Unlock()
 	if wasChooser && ctx != nil && shown {
 		runtime.WindowReloadApp(ctx)
+	} else if ctx != nil && shown && prev != "" && !samePath(prev, cur) {
+		// The page stays loaded across project switches, so tell it to drop the old
+		// project's sessions, chat and jobs and load the new one's.
+		runtime.EventsEmit(ctx, "apw:workspace", cur)
 	}
 	return err
 }

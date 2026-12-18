@@ -810,6 +810,47 @@ export default function App() {
     void loadAll();
   }, [loadAll]);
 
+  // The page is not reloaded when the user switches project folder, so everything that
+  // belongs to the old project (selected chat, session list, jobs, events) must be dropped
+  // and loaded again from the new one.
+  const workspaceRef = React.useRef('');
+  const handleWorkspaceChanged = React.useCallback(
+    (nextWorkspace: string | undefined | null) => {
+      const next = (nextWorkspace || '').trim();
+      if (!next) return;
+      const prev = workspaceRef.current;
+      workspaceRef.current = next;
+      const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (!prev || norm(prev) === norm(next)) {
+        return;
+      }
+      updateHistorySelection(null);
+      activeSessionDetailRef.current = null;
+      setActiveSessionDetail(null);
+      applyActiveJobUpdate(() => null);
+      allJobsRef.current = [];
+      setAllJobs([]);
+      setEvents([]);
+      setSessions([]);
+      setRepoFiles([]);
+      void loadAll();
+    },
+    [applyActiveJobUpdate, loadAll, updateHistorySelection]
+  );
+
+  React.useEffect(() => {
+    handleWorkspaceChanged(status?.workspace);
+  }, [status?.workspace, handleWorkspaceChanged]);
+
+  React.useEffect(() => {
+    const unsub = subscribeNativeEvent<string>('apw:workspace', (dir) => {
+      handleWorkspaceChanged(dir);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [handleWorkspaceChanged]);
+
   const daemonRunning = Boolean(status?.daemon_running);
 
   // Poll /api/status cheaply so the NavRail connection indicator turns green once apwd is ready.
