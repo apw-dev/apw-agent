@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -2009,6 +2011,423 @@ func TestMCPDeleteThreadRemovesPersistsAndGuardsRunningAndUnknown(t *testing.T) 
 	nextBuilderThreadID := mgr.Status().CurrentThreads["builder"]
 	if nextBuilderThreadID == "" || nextBuilderThreadID == builderThreadID {
 		t.Fatalf("expected new builder thread ID after delete, got %q (old=%q)", nextBuilderThreadID, builderThreadID)
+	}
+}
+
+func TestMCPWorkspaceIsolationSwitchingAndPersistence(t *testing.T) {
+	tmp := t.TempDir()
+	wsA := filepath.Join(tmp, "project-alpha")
+	wsB := filepath.Join(tmp, "project-beta")
+	for _, ws := range []string{wsA, wsB} {
+		if err := os.MkdirAll(filepath.Join(ws, "src"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "src", "main.go"), []byte("package src\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgAPath := filepath.Join(wsA, "apw.json")
+	cfgAJSON := `{"workspace": ` + strconv.Quote(wsA) + `, "providers": {"m": {"type": "mock", "model": "APW Engine"}}, "roles": {"architect": "m", "reflex": "m"}}`
+	if err := os.WriteFile(cfgAPath, []byte(cfgAJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	agentsPath := filepath.Join(tmp, "agents.json")
+	t.Setenv("APW_GLOBAL_AGENTS_PATH", agentsPath)
+	if err := os.WriteFile(agentsPath, []byte(`{"agents":[{"id":"builder","name":"Core Builder","role":"Go Engineer"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mcpCfgPath := filepath.Join(tmp, "mcp.json")
+	mgr := NewManager(mcpCfgPath)
+	defer mgr.Stop()
+	h := mgr.Handler()
+	tok := mgr.Status().Token
+
+	callBuilder := func(id int, path string) {
+		t.Helper()
+		rec := postMCP(t, h, "/mcp/builder", tok, map[string]any{
+			"jsonrpc": "2.0", "id": id, "method": "tools/call",
+			"params": map[string]any{"name": "read_file", "arguments": map[string]any{"path": path}},
+		})
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"isError":true`) {
+			t.Fatalf("unexpected MCP call result (%d): %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	// 1. Calls under workspace A create a thread and call tagged with A
+	mgr.SetTarget(Target{Workspace: wsA})
+	callBuilder(1, "src/main.go")
+
+	snapA := mgr.Status()
+	threadA := snapA.CurrentThreads["builder"]
+	if threadA == "" {
+		t.Fatalf("expected current_threads[builder] under workspace A, got %+v", snapA.CurrentThreads)
+	}
+	if len(snapA.Threads) != 1 || !sameWorkspace(snapA.Threads[0].Workspace, wsA) {
+		t.Fatalf("expected 1 thread tagged with A, got %+v", snapA.Threads)
+	}
+	if len(snapA.RecentCalls) != 1 || !sameWorkspace(snapA.RecentCalls[0].Workspace, wsA) {
+		t.Fatalf("expected 1 call tagged with A, got %+v", snapA.RecentCalls)
+	}
+	if snapA.Traffic.TotalCalls != 1 {
+		t.Fatalf("expected Traffic.TotalCalls=1 under A, got %d", snapA.Traffic.TotalCalls)
+	}
+
+	// 2. Switching to workspace B hides A's threads/calls/metrics and GetThread(threadA) returns not found
+	mgr.SetTarget(Target{Workspace: wsB})
+	snapBEmpty := mgr.Status()
+	if len(snapBEmpty.Threads) != 0 || len(snapBEmpty.RecentCalls) != 0 || len(snapBEmpty.CurrentThreads) != 0 || snapBEmpty.Traffic.TotalCalls != 0 {
+		t.Fatalf("expected empty threads/calls/current/traffic under B before any calls, got %+v", snapBEmpty)
+	}
+	if _, _, ok := mgr.GetThread(threadA); ok {
+		t.Fatalf("expected GetThread(%q) under B to return not found", threadA)
+	}
+
+	// 3. Call for the same agent under B creates a NEW thread tagged B
+	callBuilder(2, "src/main.go")
+	callBuilder(3, "src/main.go")
+
+	snapB := mgr.Status()
+	threadB := snapB.CurrentThreads["builder"]
+	if threadB == "" || threadB == threadA {
+		t.Fatalf("expected new distinct current_threads[builder] under B, got %q (A=%q)", threadB, threadA)
+	}
+	if len(snapB.CurrentThreads) != 1 {
+		t.Fatalf("expected only B's current thread entries, got %+v", snapB.CurrentThreads)
+	}
+	if len(snapB.Threads) != 1 || snapB.Threads[0].ID != threadB || !sameWorkspace(snapB.Threads[0].Workspace, wsB) || snapB.Threads[0].CallCount != 2 {
+		t.Fatalf("expected only B's thread with CallCount=2, got %+v", snapB.Threads)
+	}
+	if len(snapB.RecentCalls) != 2 {
+		t.Fatalf("expected 2 recent calls under B, got %d", len(snapB.RecentCalls))
+	}
+	for _, c := range snapB.RecentCalls {
+		if c.ThreadID != threadB || !sameWorkspace(c.Workspace, wsB) {
+			t.Fatalf("unexpected call under B: %+v", c)
+		}
+	}
+	if snapB.Traffic.TotalCalls != 2 {
+		t.Fatalf("expected Traffic.TotalCalls=2 under B, got %d", snapB.Traffic.TotalCalls)
+	}
+	if _, _, ok := mgr.GetThread(threadA); ok {
+		t.Fatalf("expected GetThread(%q) under B to remain not found", threadA)
+	}
+	if gotB, gotBCalls, ok := mgr.GetThread(threadB); !ok || gotB.ID != threadB || len(gotBCalls) != 2 {
+		t.Fatalf("expected GetThread(%q) under B to succeed with 2 calls, ok=%v got=%+v len=%d", threadB, ok, gotB, len(gotBCalls))
+	}
+
+	// 4. Switching back to A (including via ConfigPath fallback) restores A's view and CurrentThreads[builder]
+	mgr.SetTarget(Target{ConfigPath: cfgAPath})
+	snapBackA := mgr.Status()
+	if snapBackA.CurrentThreads["builder"] != threadA {
+		t.Fatalf("expected current_threads[builder] to point back to A's thread %q, got %+v", threadA, snapBackA.CurrentThreads)
+	}
+	if len(snapBackA.Threads) != 1 || snapBackA.Threads[0].ID != threadA {
+		t.Fatalf("expected only A's thread %q after switching back, got %+v", threadA, snapBackA.Threads)
+	}
+	if len(snapBackA.RecentCalls) != 1 || snapBackA.RecentCalls[0].ThreadID != threadA || snapBackA.Traffic.TotalCalls != 1 {
+		t.Fatalf("expected only A's call and traffic=1, got calls=%+v traffic=%+v", snapBackA.RecentCalls, snapBackA.Traffic)
+	}
+	if _, _, ok := mgr.GetThread(threadB); ok {
+		t.Fatalf("expected GetThread(%q) under A to return not found", threadB)
+	}
+	// Follow-up call under A continues in threadA
+	callBuilder(4, "src/main.go")
+	if gotA, gotACalls, ok := mgr.GetThread(threadA); !ok || gotA.CallCount != 2 || len(gotACalls) != 2 {
+		t.Fatalf("expected follow-up call under A to reuse %q, ok=%v th=%+v calls=%d", threadA, ok, gotA, len(gotACalls))
+	}
+
+	// 5. NewThread in B only changes B's current thread and persists cleanly across reload
+	mgr.SetTarget(Target{Workspace: wsB})
+	threadB2, err := mgr.NewThread("builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameWorkspace(threadB2.Workspace, wsB) {
+		t.Fatalf("expected NewThread under B to carry workspace B, got %q", threadB2.Workspace)
+	}
+
+	reloaded := NewManager(mcpCfgPath)
+	defer reloaded.Stop()
+	reloaded.SetTarget(Target{Workspace: wsA})
+	if got := reloaded.Status().CurrentThreads["builder"]; got != threadA {
+		t.Fatalf("expected reloaded A current_threads[builder]=%q, got %q", threadA, got)
+	}
+	reloaded.SetTarget(Target{Workspace: wsB})
+	if got := reloaded.Status().CurrentThreads["builder"]; got != threadB2.ID {
+		t.Fatalf("expected reloaded B current_threads[builder]=%q, got %q", threadB2.ID, got)
+	}
+
+	// 6. Delegated CEO calls (ensureCurrentThreadForAgent) and in-flight beginCall->SetTarget->finishCall stay workspace-scoped
+	callCEO := func(id int, task string) {
+		t.Helper()
+		rec := postMCP(t, h, "/mcp/ceo", tok, map[string]any{
+			"jsonrpc": "2.0", "id": id, "method": "tools/call",
+			"params": map[string]any{
+				"name":      "delegate_as_agent",
+				"arguments": map[string]any{"agent_id": "builder", "task": task},
+			},
+		})
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"isError":true`) {
+			t.Fatalf("unexpected delegated MCP call result (%d): %s", rec.Code, rec.Body.String())
+		}
+	}
+	mgr.SetTarget(Target{Workspace: wsA})
+	callCEO(5, "Inspect alpha")
+	ceoThreadA := mgr.Status().CurrentThreads["ceo"]
+	if ceoThreadA == "" {
+		t.Fatal("expected ceo current thread in A")
+	}
+
+	// Start a call in A, switch target to B, then finish the call -> remains in A and hidden from B
+	inFlightID := mgr.beginCall(config.AgentProfile{ID: "builder", Name: "Core Builder"}, "list_files", []byte(`{}`))
+	mgr.SetTarget(Target{Workspace: wsB})
+	mgr.finishCall(inFlightID, CallLog{
+		AgentID:   "builder",
+		AgentName: "Core Builder",
+		Tool:      "list_files",
+		Success:   true,
+	})
+	callCEO(6, "Inspect beta")
+	ceoThreadB := mgr.Status().CurrentThreads["ceo"]
+	if ceoThreadB == "" || ceoThreadB == ceoThreadA {
+		t.Fatalf("expected distinct ceo current thread in B, got %q (A=%q)", ceoThreadB, ceoThreadA)
+	}
+	for _, c := range mgr.Status().RecentCalls {
+		if c.ID == inFlightID {
+			t.Fatalf("expected in-flight call started in A not to leak into B: %+v", c)
+		}
+	}
+	mgr.SetTarget(Target{Workspace: wsA})
+	if gotA, gotACalls, ok := mgr.GetThread(threadA); !ok || gotA.CallCount != 3 || len(gotACalls) != 3 {
+		t.Fatalf("expected in-flight call finished after switch to remain in A's thread %q, ok=%v th=%+v calls=%d", threadA, ok, gotA, len(gotACalls))
+	}
+
+	// 7. DeleteThread still deletes by ID regardless of active workspace
+	mgr.SetTarget(Target{Workspace: wsB})
+	if err := mgr.DeleteThread(ceoThreadA); err != nil {
+		t.Fatalf("expected DeleteThread(%q) to succeed by ID while B active: %v", ceoThreadA, err)
+	}
+	mgr.SetTarget(Target{Workspace: wsA})
+	if _, _, ok := mgr.GetThread(ceoThreadA); ok {
+		t.Fatalf("expected deleted thread %q to be absent under A", ceoThreadA)
+	}
+}
+
+func TestMCPWorkspaceFilteringBeforeSnapshotCaps(t *testing.T) {
+	tmp := t.TempDir()
+	wsA := filepath.Join(tmp, "wsA")
+	wsB := filepath.Join(tmp, "wsB")
+
+	mgr := NewManager("")
+	mgr.SetTarget(Target{Workspace: wsB})
+	for i := 0; i < 2; i++ {
+		if _, err := mgr.NewThread("builder"); err != nil {
+			t.Fatal(err)
+		}
+		mgr.recordCallEntry(CallLog{
+			ID:        fmt.Sprintf("b-%d", i),
+			Timestamp: "2026-12-18T10:00:00Z",
+			AgentID:   "builder",
+			AgentName: "Core Builder",
+			Tool:      "read_file",
+			Success:   true,
+		})
+	}
+
+	// Create more than maxSnapshotThreads (200) and maxRecentCallLogs (100) in workspace A afterwards.
+	mgr.SetTarget(Target{Workspace: wsA})
+	for i := 0; i < maxSnapshotThreads+5; i++ {
+		if _, err := mgr.NewThread("builder"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < maxRecentCallLogs+20; i++ {
+		mgr.recordCallEntry(CallLog{
+			ID:        fmt.Sprintf("a-%d", i),
+			Timestamp: "2026-12-18T10:05:00Z",
+			AgentID:   "builder",
+			AgentName: "Core Builder",
+			Tool:      "read_file",
+			Success:   true,
+		})
+	}
+
+	snapA := mgr.Status()
+	if len(snapA.Threads) != maxSnapshotThreads || len(snapA.RecentCalls) != maxRecentCallLogs {
+		t.Fatalf("expected A capped at %d threads and %d calls, got %d and %d", maxSnapshotThreads, maxRecentCallLogs, len(snapA.Threads), len(snapA.RecentCalls))
+	}
+
+	// Switching to B still returns B's 2 threads and 2 calls because filtering runs before capping.
+	mgr.SetTarget(Target{Workspace: wsB})
+	snapB := mgr.Status()
+	if len(snapB.Threads) != 2 || len(snapB.RecentCalls) != 2 {
+		t.Fatalf("expected B's 2 threads and 2 calls preserved after filtering, got %d threads and %d calls", len(snapB.Threads), len(snapB.RecentCalls))
+	}
+}
+
+func TestMCPWorkspaceLegacyDataHiddenAndPreserved(t *testing.T) {
+	tmp := t.TempDir()
+	wsA := filepath.Join(tmp, "wsA")
+	if err := os.MkdirAll(wsA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mcpCfgPath := filepath.Join(tmp, "mcp.json")
+	histPath := filepath.Join(tmp, "mcp-history.json")
+
+	legacyJSON := `{
+  "version": 2,
+  "calls": [
+    {
+      "id": "legacy-call-1",
+      "timestamp": "2026-12-10T10:00:00Z",
+      "agent_id": "builder",
+      "agent_name": "Core Builder",
+      "thread_id": "mcpt_legacy_1",
+      "tool": "read_file",
+      "status": "done",
+      "success": true
+    }
+  ],
+  "threads": [
+    {
+      "id": "mcpt_legacy_1",
+      "agent_id": "builder",
+      "agent_name": "Core Builder",
+      "title": "Legacy thread",
+      "started_at": "2026-12-10T10:00:00Z",
+      "last_at": "2026-12-10T10:00:00Z",
+      "call_count": 1
+    }
+  ],
+  "current": {
+    "builder": "mcpt_legacy_1"
+  }
+}`
+	if err := os.WriteFile(histPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(mcpCfgPath)
+	defer mgr.Stop()
+
+	// Without an active workspace, legacy data remains visible (standalone CLI compatibility).
+	noWSSnap := mgr.Status()
+	if len(noWSSnap.Threads) != 1 || len(noWSSnap.RecentCalls) != 1 || noWSSnap.CurrentThreads["builder"] != "mcpt_legacy_1" {
+		t.Fatalf("expected legacy data visible without active workspace, got %+v", noWSSnap)
+	}
+
+	// With workspace A active, legacy thread/call/current pointer are hidden.
+	mgr.SetTarget(Target{Workspace: wsA})
+	snapA := mgr.Status()
+	if len(snapA.Threads) != 0 || len(snapA.RecentCalls) != 0 || len(snapA.CurrentThreads) != 0 || snapA.Traffic.TotalCalls != 0 {
+		t.Fatalf("expected legacy data hidden under workspace A, got %+v", snapA)
+	}
+	if _, _, ok := mgr.GetThread("mcpt_legacy_1"); ok {
+		t.Fatal("expected GetThread(mcpt_legacy_1) to return not found under workspace A")
+	}
+
+	// Recording a new call under A creates a new thread and persists without deleting legacy entries.
+	mgr.recordCallEntry(CallLog{
+		ID:        "a-call-1",
+		Timestamp: "2026-12-18T11:00:00Z",
+		AgentID:   "builder",
+		AgentName: "Core Builder",
+		Tool:      "list_files",
+		Success:   true,
+	})
+	snapAfter := mgr.Status()
+	if len(snapAfter.Threads) != 1 || snapAfter.Threads[0].ID == "mcpt_legacy_1" {
+		t.Fatalf("expected new thread for workspace A without reusing legacy thread, got %+v", snapAfter.Threads)
+	}
+
+	savedRaw, err := os.ReadFile(histPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var savedDoc historyFileV2
+	if err := json.Unmarshal(savedRaw, &savedDoc); err != nil {
+		t.Fatal(err)
+	}
+	foundLegacyCall := false
+	foundLegacyThread := false
+	foundACall := false
+	for _, c := range savedDoc.Calls {
+		if c.ID == "legacy-call-1" && c.Workspace == "" {
+			foundLegacyCall = true
+		}
+		if c.ID == "a-call-1" && sameWorkspace(c.Workspace, wsA) {
+			foundACall = true
+		}
+	}
+	for _, th := range savedDoc.Threads {
+		if th.ID == "mcpt_legacy_1" && th.Workspace == "" {
+			foundLegacyThread = true
+		}
+	}
+	if !foundLegacyCall || !foundLegacyThread || !foundACall {
+		t.Fatalf("expected legacy data preserved alongside workspace-tagged data in history file, got calls=%+v threads=%+v", savedDoc.Calls, savedDoc.Threads)
+	}
+}
+
+func TestMCPWorkspacePathNormalizationEquivalence(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "MyProject")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager("")
+	mgr.SetTarget(Target{Workspace: ws})
+	mgr.recordCallEntry(CallLog{
+		ID:        "c-norm-1",
+		Timestamp: "2026-12-18T11:10:00Z",
+		AgentID:   "builder",
+		AgentName: "Core Builder",
+		Tool:      "list_files",
+		Success:   true,
+	})
+	origThreadID := mgr.Status().CurrentThreads["builder"]
+	if origThreadID == "" {
+		t.Fatal("expected initial thread ID")
+	}
+
+	variants := []string{
+		ws + string(filepath.Separator),
+		filepath.ToSlash(ws) + "/",
+		filepath.Join(ws, "."),
+	}
+	if runtime.GOOS == "windows" {
+		variants = append(variants,
+			strings.ToLower(ws),
+			strings.ToUpper(filepath.ToSlash(ws))+"/",
+		)
+	}
+
+	for i, variant := range variants {
+		mgr.SetTarget(Target{Workspace: variant})
+		snap := mgr.Status()
+		if len(snap.Threads) != 1 || snap.Threads[0].ID != origThreadID {
+			t.Fatalf("variant %d (%q): expected thread %q, got %+v", i, variant, origThreadID, snap.Threads)
+		}
+		if snap.CurrentThreads["builder"] != origThreadID {
+			t.Fatalf("variant %d (%q): expected current_threads[builder]=%q, got %+v", i, variant, origThreadID, snap.CurrentThreads)
+		}
+		if _, _, ok := mgr.GetThread(origThreadID); !ok {
+			t.Fatalf("variant %d (%q): expected GetThread(%q) to succeed", i, variant, origThreadID)
+		}
+		mgr.recordCallEntry(CallLog{
+			ID:        fmt.Sprintf("c-norm-v-%d", i),
+			Timestamp: "2026-12-18T11:11:00Z",
+			AgentID:   "builder",
+			AgentName: "Core Builder",
+			Tool:      "read_file",
+			Success:   true,
+		})
+		if got := mgr.Status().CurrentThreads["builder"]; got != origThreadID {
+			t.Fatalf("variant %d (%q): expected call to reuse thread %q, got %q", i, variant, origThreadID, got)
+		}
 	}
 }
 

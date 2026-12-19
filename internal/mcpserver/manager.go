@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,6 +112,7 @@ type CallLog struct {
 	ClientName      string          `json:"client_name,omitempty"`
 	ClientVersion   string          `json:"client_version,omitempty"`
 	ThreadID        string          `json:"thread_id,omitempty"`
+	Workspace       string          `json:"workspace,omitempty"`
 	Tool            string          `json:"tool"`
 	Kind           string          `json:"kind,omitempty"`
 	Status         string          `json:"status,omitempty"` // running | done | error
@@ -140,6 +142,7 @@ type MCPThread struct {
 	ID           string   `json:"id"`
 	AgentID      string   `json:"agent_id"`
 	AgentName    string   `json:"agent_name"`
+	Workspace    string   `json:"workspace,omitempty"`
 	Title        string   `json:"title"`
 	Preview      string   `json:"preview,omitempty"`
 	StartedAt    string   `json:"started_at"`
@@ -649,33 +652,67 @@ func (m *Manager) Status() StatusSnapshot {
 	running := m.httpServer != nil && m.listener != nil
 	port := m.port
 	cfg := m.cfg
-	ws := m.target.Workspace
-	if ws == "" && strings.TrimSpace(m.target.ConfigPath) != "" {
-		if loaded, _, err := daemon.LoadConfig(m.target.ConfigPath); err == nil && loaded != nil {
-			ws = loaded.Workspace
+	ws := m.resolveWorkspaceLocked()
+
+	var allCalls []CallLog
+	if ws == "" {
+		allCalls = make([]CallLog, len(m.calls))
+		copy(allCalls, m.calls)
+	} else {
+		allCalls = make([]CallLog, 0, len(m.calls))
+		for i := range m.calls {
+			if sameWorkspace(m.calls[i].Workspace, ws) {
+				allCalls = append(allCalls, m.calls[i])
+			}
 		}
 	}
-	allCalls := make([]CallLog, len(m.calls))
-	copy(allCalls, m.calls)
-	recentCount := len(m.calls)
+	recentCount := len(allCalls)
 	if recentCount > maxRecentCallLogs {
 		recentCount = maxRecentCallLogs
 	}
 	recentCalls := make([]CallLog, recentCount)
-	copy(recentCalls, m.calls[:recentCount])
+	copy(recentCalls, allCalls[:recentCount])
 
-	threadCount := len(m.threads)
-	if threadCount > maxSnapshotThreads {
-		threadCount = maxSnapshotThreads
-	}
-	threads := make([]MCPThread, threadCount)
-	for i := 0; i < threadCount; i++ {
-		threads[i] = cloneThread(m.threads[i])
+	threadByID := make(map[string]MCPThread, len(m.threads))
+	for i := range m.threads {
+		threadByID[m.threads[i].ID] = m.threads[i]
 	}
 
-	currentThreads := make(map[string]string, len(m.currentThread))
+	var threads []MCPThread
+	if ws == "" {
+		threadCount := len(m.threads)
+		if threadCount > maxSnapshotThreads {
+			threadCount = maxSnapshotThreads
+		}
+		threads = make([]MCPThread, threadCount)
+		for i := 0; i < threadCount; i++ {
+			threads[i] = cloneThread(m.threads[i])
+		}
+	} else {
+		threads = make([]MCPThread, 0)
+		for i := range m.threads {
+			if sameWorkspace(m.threads[i].Workspace, ws) {
+				threads = append(threads, cloneThread(m.threads[i]))
+				if len(threads) >= maxSnapshotThreads {
+					break
+				}
+			}
+		}
+	}
+
+	currentThreads := make(map[string]string)
 	for k, v := range m.currentThread {
-		currentThreads[k] = v
+		if v == "" {
+			continue
+		}
+		kWS, agentID := parseCurrentThreadKey(k)
+		if !workspaceMatchesScope(kWS, ws) {
+			continue
+		}
+		if th, ok := threadByID[v]; ok && !workspaceMatchesScope(th.Workspace, ws) {
+			continue
+		}
+		currentThreads[agentID] = v
 	}
 
 	now := m.currentTime()
@@ -2345,16 +2382,99 @@ func normalizeLoadedCalls(calls []CallLog) []CallLog {
 	return calls
 }
 
-func (m *Manager) findCurrentThreadKeyLocked(agentID string) string {
-	if tid := m.currentThread[agentID]; tid != "" {
-		return agentID
+func normalizeWorkspacePath(ws string) string {
+	trimmed := strings.TrimSpace(ws)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.ToSlash(filepath.Clean(filepath.FromSlash(trimmed)))
+}
+
+func normalizeWorkspaceKey(ws string) string {
+	norm := normalizeWorkspacePath(ws)
+	if norm == "" {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(norm)
+	}
+	return norm
+}
+
+func sameWorkspace(a, b string) bool {
+	na := normalizeWorkspacePath(a)
+	nb := normalizeWorkspacePath(b)
+	if na == "" || nb == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(na, nb)
+	}
+	return na == nb
+}
+
+func workspaceMatchesScope(itemWS, activeWS string) bool {
+	if strings.TrimSpace(activeWS) == "" {
+		return strings.TrimSpace(itemWS) == ""
+	}
+	return sameWorkspace(itemWS, activeWS)
+}
+
+func resolveTargetWorkspace(target Target) string {
+	ws := strings.TrimSpace(target.Workspace)
+	if ws == "" && strings.TrimSpace(target.ConfigPath) != "" {
+		if loaded, _, err := daemon.LoadConfig(target.ConfigPath); err == nil && loaded != nil {
+			ws = strings.TrimSpace(loaded.Workspace)
+		}
+	}
+	if ws == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.FromSlash(ws))
+}
+
+func (m *Manager) resolveWorkspaceLocked() string {
+	return resolveTargetWorkspace(m.target)
+}
+
+func currentThreadKey(ws, agentID string) string {
+	if keyWS := normalizeWorkspaceKey(ws); keyWS != "" {
+		return keyWS + "\x00" + agentID
+	}
+	return agentID
+}
+
+func parseCurrentThreadKey(key string) (ws, agentID string) {
+	if idx := strings.IndexByte(key, '\x00'); idx >= 0 {
+		return key[:idx], key[idx+1:]
+	}
+	return "", key
+}
+
+func (m *Manager) findThreadIndexLocked(id string) int {
+	for i := range m.threads {
+		if m.threads[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *Manager) findCurrentThreadKeyLocked(ws, agentID string) string {
+	wantKey := currentThreadKey(ws, agentID)
+	if tid := m.currentThread[wantKey]; tid != "" {
+		return wantKey
 	}
 	for k, tid := range m.currentThread {
-		if strings.EqualFold(k, agentID) && tid != "" {
+		if tid == "" {
+			continue
+		}
+		kWS, kAgent := parseCurrentThreadKey(k)
+		if workspaceMatchesScope(kWS, ws) && strings.EqualFold(kAgent, agentID) {
 			return k
 		}
 	}
-	return agentID
+	return wantKey
 }
 
 func (m *Manager) countCallsInThreadLocked(threadID string) int {
@@ -2443,12 +2563,11 @@ func (m *Manager) ensureCurrentThreadForAgent(ag config.AgentProfile) string {
 	if m.currentThread == nil {
 		m.currentThread = make(map[string]string)
 	}
-	key := m.findCurrentThreadKeyLocked(agID)
+	ws := m.resolveWorkspaceLocked()
+	key := m.findCurrentThreadKeyLocked(ws, agID)
 	if tid := m.currentThread[key]; tid != "" {
-		for i := range m.threads {
-			if m.threads[i].ID == tid {
-				return tid
-			}
+		if idx := m.findThreadIndexLocked(tid); idx >= 0 && workspaceMatchesScope(m.threads[idx].Workspace, ws) {
+			return tid
 		}
 	}
 	tid := newThreadID()
@@ -2456,6 +2575,7 @@ func (m *Manager) ensureCurrentThreadForAgent(ag config.AgentProfile) string {
 		ID:        tid,
 		AgentID:   agID,
 		AgentName: agName,
+		Workspace: ws,
 		Title:     "MCP chat",
 		StartedAt: now,
 		LastAt:    now,
@@ -2490,38 +2610,44 @@ func (m *Manager) ensureThreadForCallLocked(entry *CallLog, isNewCall bool) {
 		m.currentThread = make(map[string]string)
 	}
 
+	callWS := strings.TrimSpace(entry.Workspace)
+	if callWS == "" && isNewCall {
+		callWS = m.resolveWorkspaceLocked()
+		entry.Workspace = callWS
+	}
+
 	tid := strings.TrimSpace(entry.ThreadID)
 	if tid == "" {
-		key := m.findCurrentThreadKeyLocked(ownerID)
-		tid = m.currentThread[key]
+		key := m.findCurrentThreadKeyLocked(callWS, ownerID)
+		if candidate := m.currentThread[key]; candidate != "" {
+			if idx := m.findThreadIndexLocked(candidate); idx >= 0 && workspaceMatchesScope(m.threads[idx].Workspace, callWS) {
+				tid = candidate
+			}
+		}
 		if tid == "" {
 			tid = newThreadID()
 			m.threads = append([]MCPThread{{
 				ID:        tid,
 				AgentID:   ownerID,
 				AgentName: ownerName,
+				Workspace: callWS,
 				Title:     "MCP chat",
 				StartedAt: now,
 				LastAt:    now,
 				CallCount: 0,
 			}}, m.threads...)
-			m.currentThread[ownerID] = tid
+			m.currentThread[key] = tid
 		}
 		entry.ThreadID = tid
 	}
 
-	tIdx := -1
-	for i := range m.threads {
-		if m.threads[i].ID == tid {
-			tIdx = i
-			break
-		}
-	}
+	tIdx := m.findThreadIndexLocked(tid)
 	if tIdx < 0 {
 		m.threads = append([]MCPThread{{
 			ID:        tid,
 			AgentID:   ownerID,
 			AgentName: ownerName,
+			Workspace: callWS,
 			Title:     "MCP chat",
 			StartedAt: now,
 			LastAt:    now,
@@ -2585,26 +2711,30 @@ func (m *Manager) NewThread(agentID string) (MCPThread, error) {
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+
+	m.mu.Lock()
+	ws := m.resolveWorkspaceLocked()
 	th := MCPThread{
 		ID:        newThreadID(),
 		AgentID:   id,
 		AgentName: agName,
+		Workspace: ws,
 		Title:     "MCP chat",
 		StartedAt: now,
 		LastAt:    now,
 		CallCount: 0,
 	}
-
-	m.mu.Lock()
 	if m.currentThread == nil {
 		m.currentThread = make(map[string]string)
 	}
+	canonicalKey := currentThreadKey(ws, id)
 	for k := range m.currentThread {
-		if strings.EqualFold(k, id) && k != id {
+		kWS, kAgent := parseCurrentThreadKey(k)
+		if workspaceMatchesScope(kWS, ws) && strings.EqualFold(kAgent, id) && k != canonicalKey {
 			delete(m.currentThread, k)
 		}
 	}
-	m.currentThread[id] = th.ID
+	m.currentThread[canonicalKey] = th.ID
 	m.threads = append([]MCPThread{th}, m.threads...)
 	m.mu.Unlock()
 
@@ -2623,17 +2753,12 @@ func (m *Manager) GetThread(id string) (MCPThread, []CallLog, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	var found *MCPThread
-	for i := range m.threads {
-		if m.threads[i].ID == want {
-			th := cloneThread(m.threads[i])
-			found = &th
-			break
-		}
-	}
-	if found == nil {
+	ws := m.resolveWorkspaceLocked()
+	idx := m.findThreadIndexLocked(want)
+	if idx < 0 || (ws != "" && !sameWorkspace(m.threads[idx].Workspace, ws)) {
 		return MCPThread{}, nil, false
 	}
+	found := cloneThread(m.threads[idx])
 
 	calls := make([]CallLog, 0)
 	for i := len(m.calls) - 1; i >= 0; i-- {
@@ -2641,7 +2766,7 @@ func (m *Manager) GetThread(id string) (MCPThread, []CallLog, bool) {
 			calls = append(calls, m.calls[i])
 		}
 	}
-	return *found, calls, true
+	return found, calls, true
 }
 
 var (
@@ -2962,6 +3087,9 @@ func (m *Manager) beginCallWithDelegation(ag config.AgentProfile, toolName strin
 		Summary:         "Running " + promptText,
 	}
 	m.mu.Lock()
+	if strings.TrimSpace(entry.Workspace) == "" {
+		entry.Workspace = m.resolveWorkspaceLocked()
+	}
 	m.ensureThreadForCallLocked(&entry, true)
 	m.calls = append([]CallLog{entry}, m.calls...)
 	if len(m.calls) > maxCallLogs {
@@ -3023,6 +3151,9 @@ func (m *Manager) finishCall(id string, entry CallLog) {
 			if entry.ThreadID == "" {
 				entry.ThreadID = m.calls[i].ThreadID
 			}
+			if entry.Workspace == "" {
+				entry.Workspace = m.calls[i].Workspace
+			}
 			if entry.DelegatedBy == "" {
 				entry.DelegatedBy = m.calls[i].DelegatedBy
 			}
@@ -3036,6 +3167,9 @@ func (m *Manager) finishCall(id string, entry CallLog) {
 		}
 	}
 	if !replaced {
+		if strings.TrimSpace(entry.Workspace) == "" {
+			entry.Workspace = m.resolveWorkspaceLocked()
+		}
 		m.ensureThreadForCallLocked(&entry, true)
 		m.calls = append([]CallLog{entry}, m.calls...)
 		if len(m.calls) > maxCallLogs {
@@ -3062,6 +3196,9 @@ func (m *Manager) recordCallEntry(entry CallLog) {
 		}
 	}
 	m.mu.Lock()
+	if strings.TrimSpace(entry.Workspace) == "" {
+		entry.Workspace = m.resolveWorkspaceLocked()
+	}
 	m.ensureThreadForCallLocked(&entry, true)
 	m.calls = append([]CallLog{entry}, m.calls...)
 	if len(m.calls) > maxCallLogs {
