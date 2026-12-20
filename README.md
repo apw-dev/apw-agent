@@ -170,7 +170,7 @@ Tools exposed to Gemini include `workspace_info`, `list_files`, `search_code`, `
 
 **Portable ZIP.** Extract the ZIP into one folder. Keep `APW.exe` (shipped as `apw-desktop.exe`), `apw.exe`, and `apwd.exe` **together in the same folder**: the CLI and the desktop app always prefer the `apwd.exe` next to them.
 
-**From source.** `go install ./cmd/...` installs the `apw` CLI and the `apwd` daemon. To build the desktop app and the installer, see [docs/release.md](docs/release.md). Check the install with `apw version`.
+**From source.** `go install ./cmd/...` installs the `apw` CLI and the `apwd` daemon. To build the desktop app and the installer, see [docs/release.md](docs/release.md). On Linux (CachyOS / Arch), see [docs/linux.md](docs/linux.md). Check the install with `apw version`.
 
 </details>
 

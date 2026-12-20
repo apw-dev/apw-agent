@@ -170,7 +170,7 @@ APW จะวางแผน แก้ใน worktree ตรวจผล แส�
 
 **ZIP แบบพกพา** แตก ZIP ไว้ในโฟลเดอร์เดียว ให้ `APW.exe` (ในไฟล์ชื่อ `apw-desktop.exe`), `apw.exe` และ `apwd.exe` **อยู่ด้วยกันในโฟลเดอร์เดียว** เพราะ CLI และแอปจะเลือกใช้ `apwd.exe` ที่อยู่ข้างๆ เสมอ
 
-**Build จากซอร์ส** `go install ./cmd/...` ติดตั้ง CLI `apw` และ daemon `apwd` ถ้าจะ build แอปเดสก์ท็อปและตัวติดตั้ง ดู [docs/release.md](docs/release.md) ตรวจการติดตั้งด้วย `apw version`
+**Build จากซอร์ส** `go install ./cmd/...` ติดตั้ง CLI `apw` และ daemon `apwd` ถ้าจะ build แอปเดสก์ท็อปและตัวติดตั้ง ดู [docs/release.md](docs/release.md) ส่วน Linux (CachyOS / Arch) ดู [docs/linux.md](docs/linux.md) ตรวจการติดตั้งด้วย `apw version`
 
 </details>
 
