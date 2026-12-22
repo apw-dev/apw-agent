@@ -59,10 +59,47 @@ jobs:
         working-directory: cmd/apw-desktop
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $ver = "${{ steps.version.outputs.version }}"
-          wails build -s -clean -skipbindings
-          go -C ../.. build -mod=readonly -trimpath -o cmd/apw-desktop/build/bin/cli/apw.exe ./cmd/apw
-          go -C ../.. build -mod=readonly -trimpath -o cmd/apw-desktop/build/bin/apwd.exe ./cmd/apwd
+          if ([string]::IsNullOrWhiteSpace($ver) -or $ver -match '\s') { throw "Invalid release version: '$ver'" }
+
+          # Stamp all three binaries identically so daemon source-hash checks and auto-update work.
+          $rev = ((git rev-parse HEAD) -join "`n").Trim()
+          if ([string]::IsNullOrWhiteSpace($rev)) { throw "Failed to resolve git revision" }
+          $builtAt = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
+          $sourceHash = ((python -B -c "import sys; sys.path.insert(0, '../../scripts'); import package_release; print(package_release.source_hash())") -join "`n").Trim()
+          if ($sourceHash -cnotmatch '^[0-9a-f]{64}$') { throw "Unexpected source_hash from package_release.py: '$sourceHash'" }
+          $ldflags = @(
+            "-X github.com/apw-dev/apw-agent/internal/buildinfo.Version=$ver"
+            "-X github.com/apw-dev/apw-agent/internal/buildinfo.Revision=$rev"
+            "-X github.com/apw-dev/apw-agent/internal/buildinfo.BuiltAt=$builtAt"
+            "-X github.com/apw-dev/apw-agent/internal/buildinfo.SourceHash=$sourceHash"
+          ) -join ' '
+
+          wails build -s -clean -skipbindings -ldflags $ldflags
+          go -C ../.. build -mod=readonly -trimpath -ldflags $ldflags -o cmd/apw-desktop/build/bin/cli/apw.exe ./cmd/apw
+          go -C ../.. build -mod=readonly -trimpath -ldflags $ldflags -o cmd/apw-desktop/build/bin/apwd.exe ./cmd/apwd
+
+          foreach ($check in @(
+            @{ Path = "build/bin/cli/apw.exe"; Args = @("version", "--json") }
+            @{ Path = "build/bin/apwd.exe"; Args = @("--version") }
+          )) {
+            $binArgs = $check.Args
+            $info = ((& $check.Path @binArgs) -join "`n") | ConvertFrom-Json
+            if (-not $info -or $info.version -cne $ver -or $info.revision -cne $rev -or $info.source_hash -cne $sourceHash) {
+              throw "Build metadata mismatch in $($check.Path): got version='$($info.version)' revision='$($info.revision)' source_hash='$($info.source_hash)'; expected version='$ver' revision='$rev' source_hash='$sourceHash'"
+            }
+          }
+
+          # APW.exe is a GUI executable; inspect its embedded bytes instead of launching a window.
+          $apwGuiPath = (Resolve-Path "build/bin/APW.exe").ProviderPath
+          $apwGuiText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($apwGuiPath))
+          if (-not $apwGuiText.Contains($rev, [System.StringComparison]::Ordinal) -or
+              -not $apwGuiText.Contains($sourceHash, [System.StringComparison]::Ordinal)) {
+            throw "Embedded build metadata missing from build/bin/APW.exe (expected revision=$rev and source_hash=$sourceHash)"
+          }
+
           Copy-Item ../../apw.example.json build/bin/apw.example.json -Force
           makensis /DINFO_PRODUCTVERSION="$ver" build/windows/installer/project.nsi
           $setup = Get-Item "build/bin/APW-Setup-$ver.exe"
