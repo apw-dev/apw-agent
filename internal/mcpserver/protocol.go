@@ -100,4 +100,3 @@ func errorResult(text string) toolCallResult {
 		IsError: true,
 	}
 }
-

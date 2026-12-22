@@ -51,12 +51,12 @@ type Task struct {
 }
 
 type ModelRequest struct {
-	RequestID   string            `json:"request_id"`
-	System      string            `json:"system,omitempty"`
-	CachePrefix string            `json:"cache_prefix,omitempty"`
-	Prompt      string            `json:"prompt"`
-	Model       string            `json:"model"`
-	Options     map[string]string `json:"options,omitempty"`
+	RequestID   string             `json:"request_id"`
+	System      string             `json:"system,omitempty"`
+	CachePrefix string             `json:"cache_prefix,omitempty"`
+	Prompt      string             `json:"prompt"`
+	Model       string             `json:"model"`
+	Options     map[string]string  `json:"options,omitempty"`
 	OnToken     func(delta string) `json:"-"`
 }
 

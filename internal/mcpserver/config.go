@@ -198,4 +198,3 @@ func SaveConfig(path string, cfg Config) error {
 	data = append(data, '\n')
 	return surgeon.WriteFileAtomic(path, data, 0o600)
 }
-

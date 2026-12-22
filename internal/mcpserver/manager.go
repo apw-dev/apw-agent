@@ -114,27 +114,27 @@ type CallLog struct {
 	ThreadID        string          `json:"thread_id,omitempty"`
 	Workspace       string          `json:"workspace,omitempty"`
 	Tool            string          `json:"tool"`
-	Kind           string          `json:"kind,omitempty"`
-	Status         string          `json:"status,omitempty"` // running | done | error
-	Success        bool            `json:"success"`
-	DurationMs     int64           `json:"duration_ms"`
-	Summary        string          `json:"summary,omitempty"`
-	PromptText     string          `json:"prompt_text,omitempty"`
-	Reasoning      string          `json:"reasoning,omitempty"`
-	ChainOfThought []TraceStep     `json:"chain_of_thought,omitempty"`
-	ArgsPreview    string          `json:"args_preview,omitempty"`
-	Output         string          `json:"output,omitempty"`
-	FilePath       string          `json:"file_path,omitempty"`
-	Files          []string        `json:"files,omitempty"`
-	Language       string          `json:"language,omitempty"`
-	LinesAdded     int             `json:"lines_added,omitempty"`
-	LinesRemoved   int             `json:"lines_removed,omitempty"`
-	DiffPreview    string          `json:"diff_preview,omitempty"`
-	InputBytes     int             `json:"input_bytes,omitempty"`
-	OutputBytes    int             `json:"output_bytes,omitempty"`
-	EstInputTokens int             `json:"est_input_tokens,omitempty"`
-	EstOutputTokens int            `json:"est_output_tokens,omitempty"`
-	Commit         *CommitSnapshot `json:"commit,omitempty"`
+	Kind            string          `json:"kind,omitempty"`
+	Status          string          `json:"status,omitempty"` // running | done | error
+	Success         bool            `json:"success"`
+	DurationMs      int64           `json:"duration_ms"`
+	Summary         string          `json:"summary,omitempty"`
+	PromptText      string          `json:"prompt_text,omitempty"`
+	Reasoning       string          `json:"reasoning,omitempty"`
+	ChainOfThought  []TraceStep     `json:"chain_of_thought,omitempty"`
+	ArgsPreview     string          `json:"args_preview,omitempty"`
+	Output          string          `json:"output,omitempty"`
+	FilePath        string          `json:"file_path,omitempty"`
+	Files           []string        `json:"files,omitempty"`
+	Language        string          `json:"language,omitempty"`
+	LinesAdded      int             `json:"lines_added,omitempty"`
+	LinesRemoved    int             `json:"lines_removed,omitempty"`
+	DiffPreview     string          `json:"diff_preview,omitempty"`
+	InputBytes      int             `json:"input_bytes,omitempty"`
+	OutputBytes     int             `json:"output_bytes,omitempty"`
+	EstInputTokens  int             `json:"est_input_tokens,omitempty"`
+	EstOutputTokens int             `json:"est_output_tokens,omitempty"`
+	Commit          *CommitSnapshot `json:"commit,omitempty"`
 }
 
 // MCPThread groups MCP tool calls for one agent into a named conversation thread.
@@ -3650,4 +3650,3 @@ func writeRPCError(w http.ResponseWriter, id *json.RawMessage, code int, msg str
 		Error:   &rpcError{Code: code, Message: msg},
 	})
 }
-

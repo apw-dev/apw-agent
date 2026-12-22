@@ -223,4 +223,3 @@ func (s *Server) handleManageMCP(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, mgr.Status())
 }
-

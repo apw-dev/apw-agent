@@ -627,4 +627,3 @@ func TestDesktopMCPFullAllowKeepsPendingApprovalsAndPreservesAuthAndRunCommand(t
 		t.Fatalf("expected no pending approvals while full allow is active")
 	}
 }
-

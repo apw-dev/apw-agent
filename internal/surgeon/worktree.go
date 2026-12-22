@@ -605,4 +605,3 @@ func (w *Worktree) IsUntrackedBuildOutput(ctx context.Context, rel string) (bool
 	}
 	return len(buildOutput) > 0, nil
 }
-

@@ -2430,7 +2430,3 @@ func TestMCPWorkspacePathNormalizationEquivalence(t *testing.T) {
 		}
 	}
 }
-
-
-
-
