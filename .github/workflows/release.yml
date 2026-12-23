@@ -52,9 +52,6 @@ jobs:
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
-
       - name: Install NSIS
         shell: pwsh
         run: |
@@ -70,44 +67,60 @@ jobs:
           & $makensis /VERSION
           if ($LASTEXITCODE -ne 0) { throw "makensis /VERSION failed with exit code $LASTEXITCODE" }
 
-      - name: Build Wails APW.exe and NSIS Installer
-        working-directory: cmd/apw-desktop
+      - name: Build Portable Release Package
+        id: package
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $ver = "${{ steps.version.outputs.version }}"
+          $ver = $env:VERSION
           if ([string]::IsNullOrWhiteSpace($ver) -or $ver -match '\s') { throw "Invalid release version: '$ver'" }
 
-          # Stamp all three binaries identically so daemon source-hash checks and auto-update work.
+          $pkg = ((python scripts/package_release.py --version $ver) -join "`n") | ConvertFrom-Json
+          $manifest = Get-Content -Raw (Join-Path $pkg.directory "manifest.json") | ConvertFrom-Json
           $rev = ((git rev-parse HEAD) -join "`n").Trim()
-          if ([string]::IsNullOrWhiteSpace($rev)) { throw "Failed to resolve git revision" }
-          $builtAt = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture)
-          $sourceHash = ((python -B -c "import sys; sys.path.insert(0, '../../scripts'); import package_release; print(package_release.source_hash())") -join "`n").Trim()
-          if ($sourceHash -cnotmatch '^[0-9a-f]{64}$') { throw "Unexpected source_hash from package_release.py: '$sourceHash'" }
-          $ldflags = @(
-            "-X github.com/apw-dev/apw-agent/internal/buildinfo.Version=$ver"
-            "-X github.com/apw-dev/apw-agent/internal/buildinfo.Revision=$rev"
-            "-X github.com/apw-dev/apw-agent/internal/buildinfo.BuiltAt=$builtAt"
-            "-X github.com/apw-dev/apw-agent/internal/buildinfo.SourceHash=$sourceHash"
-          ) -join ' '
+          if ($manifest.working_tree_dirty -isnot [bool] -or $manifest.working_tree_dirty) {
+            throw "Refusing to release a package built from a dirty working tree"
+          }
+          if ($manifest.build.version -cne $ver -or $manifest.build.revision -cne $rev) {
+            throw "Package metadata mismatch: got version='$($manifest.build.version)' revision='$($manifest.build.revision)'; expected version='$ver' revision='$rev'"
+          }
+          "directory=$($pkg.directory)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-          wails build -s -clean -skipbindings -ldflags $ldflags
-          go -C ../.. build -mod=readonly -trimpath -ldflags $ldflags -o cmd/apw-desktop/build/bin/cli/apw.exe ./cmd/apw
-          go -C ../.. build -mod=readonly -trimpath -ldflags $ldflags -o cmd/apw-desktop/build/bin/apwd.exe ./cmd/apwd
+      # The installer packs the exact binaries from the portable package so both ship identical bytes.
+      - name: Build NSIS Installer from Package
+        working-directory: cmd/apw-desktop
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PACKAGE_DIR: ${{ steps.package.outputs.directory }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ver = $env:VERSION
+          $manifest = Get-Content -Raw (Join-Path $env:PACKAGE_DIR "manifest.json") | ConvertFrom-Json
 
-          foreach ($check in @(
-            @{ Path = "build/bin/cli/apw.exe"; Args = @("version", "--json") }
-            @{ Path = "build/bin/apwd.exe"; Args = @("--version") }
+          New-Item -ItemType Directory -Force -Path "build/bin/cli" | Out-Null
+          # project.nsi uses File /nonfatal, so a missing or wrong input must fail here.
+          foreach ($item in @(
+            @{ Source = "apw-desktop.exe"; Target = "build/bin/APW.exe" }
+            @{ Source = "apwd.exe"; Target = "build/bin/apwd.exe" }
+            @{ Source = "apw.exe"; Target = "build/bin/cli/apw.exe" }
+            @{ Source = "apw.example.json"; Target = "build/bin/apw.example.json" }
           )) {
-            $binArgs = $check.Args
-            $info = ((& $check.Path @binArgs) -join "`n") | ConvertFrom-Json
-            if (-not $info -or $info.version -cne $ver -or $info.revision -cne $rev -or $info.source_hash -cne $sourceHash) {
-              throw "Build metadata mismatch in $($check.Path): got version='$($info.version)' revision='$($info.revision)' source_hash='$($info.source_hash)'; expected version='$ver' revision='$rev' source_hash='$sourceHash'"
-            }
+            Copy-Item -Force (Join-Path $env:PACKAGE_DIR $item.Source) $item.Target
+            $expected = $manifest.files.($item.Source)
+            if (-not $expected) { throw "manifest.json has no hash for $($item.Source)" }
+            $actual = (Get-FileHash $item.Target -Algorithm SHA256).Hash
+            if ($actual -ne $expected) { throw "SHA-256 mismatch for $($item.Target): got $actual, expected $expected" }
           }
 
           # APW.exe is a GUI executable; inspect its embedded bytes instead of launching a window.
+          $rev = $manifest.build.revision
+          $sourceHash = $manifest.build.source_hash
+          if (-not $rev -or -not $sourceHash) { throw "manifest.json is missing build.revision or build.source_hash" }
           $apwGuiPath = (Resolve-Path "build/bin/APW.exe").ProviderPath
           $apwGuiText = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($apwGuiPath))
           if (-not $apwGuiText.Contains($rev, [System.StringComparison]::Ordinal) -or
@@ -115,16 +128,10 @@ jobs:
             throw "Embedded build metadata missing from build/bin/APW.exe (expected revision=$rev and source_hash=$sourceHash)"
           }
 
-          Copy-Item ../../apw.example.json build/bin/apw.example.json -Force
           makensis /DINFO_PRODUCTVERSION="$ver" build/windows/installer/project.nsi
           $setup = Get-Item "build/bin/APW-Setup-$ver.exe"
           $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
           "$hash  $($setup.Name)" | Set-Content -Path "$($setup.FullName).sha256" -Encoding utf8
-
-      - name: Build Portable Release Package
-        shell: pwsh
-        run: |
-          python scripts/package_release.py --version "${{ steps.version.outputs.version }}"
 
       - name: Publish GitHub Release Assets
         if: startsWith(github.ref, 'refs/tags/v')
