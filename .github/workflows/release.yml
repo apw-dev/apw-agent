@@ -55,6 +55,21 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
 
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsisDir = "${env:ProgramFiles(x86)}\NSIS"
+          $makensis = Join-Path $nsisDir 'makensis.exe'
+          if (-not (Test-Path $makensis)) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed with exit code $LASTEXITCODE" }
+          }
+          if (-not (Test-Path $makensis)) { throw "makensis.exe not found in $nsisDir after installing NSIS" }
+          $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $makensis /VERSION
+          if ($LASTEXITCODE -ne 0) { throw "makensis /VERSION failed with exit code $LASTEXITCODE" }
+
       - name: Build Wails APW.exe and NSIS Installer
         working-directory: cmd/apw-desktop
         shell: pwsh

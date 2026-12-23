@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -835,4 +836,111 @@ func TestSubmitAndRunWithAgentID(t *testing.T) {
 			t.Fatalf("expected error event for unknown agent_id, got %+v", events)
 		}
 	})
+}
+
+// A job must become failed only together with its error. Count the writes of
+// tasks.status='failed' with a trigger: more than one means a reader could see
+// the failed status in an earlier transaction, before the error was stored.
+func TestEarlyFailurePersistsStatusAndErrorTogether(t *testing.T) {
+	cases := []struct {
+		name         string
+		agentID      string
+		agents       []config.AgentProfile
+		sessProvider string
+		wantError    string
+	}{
+		{name: "unknown agent id", agentID: "does-not-exist-999", wantError: "unknown agent id"},
+		{name: "conversation provider removed", sessProvider: "gone", wantError: "conversation provider is no longer configured"},
+		{name: "agent provider not configured", agentID: "orphan-test-agent", agents: []config.AgentProfile{{ID: "orphan-test-agent", Name: "Orphan", Provider: "gone"}}, wantError: "is not configured"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := appConfig(t)
+			cfg.Providers = map[string]config.ProviderConfig{"ws": {Type: config.ProviderMock, Model: "APW Engine"}}
+			cfg.Roles.Architect = "ws"
+			cfg.Roles.Reflex = "ws"
+			cfg.Agents = tc.agents
+			if tc.sessProvider != "" {
+				sess := session.New(cfg.Workspace)
+				sess.ID = SessionFileID("local", "conv")
+				sess.Kind = "direct"
+				sess.Provider = tc.sessProvider
+				if err := sess.Save(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, err := Open(context.Background(), cfg, reviewFactory(&testProvider{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+
+			db, err := sql.Open("sqlite", "file:"+filepath.Join(cfg.Workspace, ".apw", "tasks.db")+"?_pragma=busy_timeout(5000)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(`CREATE TABLE failed_writes (task_id TEXT NOT NULL);
+CREATE TRIGGER record_failed_write AFTER UPDATE OF status ON tasks WHEN NEW.status='failed'
+BEGIN INSERT INTO failed_writes VALUES (NEW.id); END;`); err != nil {
+				t.Fatal(err)
+			}
+
+			job, err := s.Submit(context.Background(), "local", Request{RequestID: "early-failure", SessionID: "conv", AgentID: tc.agentID, Instruction: "test", Mode: core.ModePreview})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// The task_status event is committed by SetJob, so seeing it means
+			// every status write of this run has already happened.
+			deadline := time.Now().Add(15 * time.Second)
+			for done := false; !done; {
+				events, err := s.Events(context.Background(), job.ID, "local", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, ev := range events {
+					done = done || (ev.Stage == "task_status" && ev.Message == string(core.StatusFailed))
+				}
+				if !done {
+					if time.Now().After(deadline) {
+						t.Fatalf("timed out waiting for the failed status event, got %+v", events)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+
+			var writes int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM failed_writes WHERE task_id=?`, job.ID).Scan(&writes); err != nil {
+				t.Fatal(err)
+			}
+			if writes != 1 {
+				t.Errorf("status was set to failed %d times, want 1 (together with the error)", writes)
+			}
+			got, err := s.Get(context.Background(), job.ID, "local")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != core.StatusFailed || !strings.Contains(got.Error, tc.wantError) {
+				t.Errorf("got status %q error %q, want failed with %q", got.Status, got.Error, tc.wantError)
+			}
+			events, err := s.Events(context.Background(), job.ID, "local", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The error event must already exist when the job turns failed.
+			errorAt, statusAt := -1, -1
+			for i, ev := range events {
+				if ev.Stage == "error" && strings.Contains(ev.Message, tc.wantError) {
+					errorAt = i
+				}
+				if ev.Stage == "task_status" && ev.Message == string(core.StatusFailed) {
+					statusAt = i
+				}
+			}
+			if errorAt < 0 || errorAt > statusAt {
+				t.Errorf("want error event before failed status, got %+v", events)
+			}
+		})
+	}
 }
