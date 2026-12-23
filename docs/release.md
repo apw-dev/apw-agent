@@ -14,7 +14,7 @@ The output is a new directory and ZIP under `.apw/releases`, a SHA-256 checksum,
 
 `APW.exe` is the native Windows Desktop shell built with Wails v2 (`cmd/apw-desktop`). It hosts the workspace's `internal/desktop` server in-process via the Wails AssetServer (no localhost port opened) and embeds the compiled React + TypeScript + Vite frontend (`internal/desktop/web/dist`).
 
-To build the NSIS installer (`APW-Setup-<version>.exe`) with Start Menu shortcut, uninstaller, and optional PATH registration:
+To build the NSIS installer (`APW-Setup-<version>.exe`) with Start Menu shortcut, uninstaller, and optional PATH registration for local testing (needs the Wails CLI and NSIS):
 
 ```powershell
 cd cmd/apw-desktop
@@ -25,7 +25,7 @@ Copy-Item ../../apw.example.json build/bin/apw.example.json -Force
 makensis /DINFO_PRODUCTVERSION="0.1.0" build/windows/installer/project.nsi
 ```
 
-For a published release, follow the [Maintainer release checklist (GitHub pre-release)](#maintainer-release-checklist-github-pre-release) below: the installer must pack the binaries from the `scripts/package_release.py` output (not a separate `wails build`) so the installer and the ZIP ship identical bytes.
+Do not publish an installer built this way. For a published release, follow the [Maintainer release checklist](#maintainer-release-checklist) below: the installer must pack the binaries from the `scripts/package_release.py` output (not a separate `wails build`) so the installer and the ZIP ship identical bytes.
 
 On a machine without an `apw.json` (and without `ANTHROPIC_API_KEY`), both roles start on the built-in placeholder `apw-builtin`, which cannot plan or edit code. When a workspace opens in `APW.exe` or `apw desktop` while a role still uses it, APW adds the models of connected accounts (AGY, Claude Code, Codex/OpenAI, Ollama) to that workspace's `apw.json`, as `/model` does in the shell; it does not choose the roles. Until the architect and reflex roles name a real model (Settings, `Ctrl+,`), tasks and plans are refused with a message that lists the models found or what to connect. A folder that APW.exe opens for the first time is created untrusted, even when the workspace it copies settings from is trusted: review, preview and unverified work run, but execute and verify (which run the project's install, build and test commands) wait until the user trusts the folder in the workspace popover or with `apw trust`. A workspace that is already trusted keeps its trust. Prerequisites on the target machine: Git, at least one signed-in model account or `ANTHROPIC_API_KEY` or a running Ollama, and the project's own toolchain for verification.
 
@@ -39,117 +39,97 @@ Legacy worktree recovery exports evidence and preserves the old checkout. It doe
 
 Release acceptance is recorded in `docs/acceptance.md` in the repository and `ACCEPTANCE.md` in the ZIP. Unconfigured API credentials or chat channels are not claimed as tested. The portable installation check runs on the current Windows host from a fresh extracted folder, keeping the original PATH to test sibling daemon preference; it is not a clean Windows VM certification. A dirty-tree build records its base Git revision and a separate fingerprint of the saved Go sources, rather than claiming to represent a clean commit.
 
-## Maintainer release checklist (GitHub pre-release)
+## Maintainer release checklist
 
-0. **Preconditions:**
-   - Be on `master` with a clean `git status`, synced with `origin/master`.
-   - Pick the next version `X` (for example, `0.1.0-beta.6`); tag `vX` must not exist (`git tag -l vX`).
-   - Required tools: Go, Node.js/`npm`, Python, `gh`, and NSIS at `C:\Program Files (x86)\NSIS\makensis.exe` (not on `PATH` by default).
+Pushing a `v*` tag runs the [Release workflow](../.github/workflows/release.yml), the only supported way to build published files. It builds the portable package with `scripts/package_release.py`, packs the installer from those same binaries, checks them against `manifest.json`, and attaches four files to the GitHub release: the installer, the ZIP, and a `.sha256` for each.
+
+Do not attach locally built files. The workflow uploads with `--clobber`, so it replaces files of the same name and the checksums in your release notes stop matching.
+
+The commands below use these variables:
+
+```powershell
+$Repo = "apw-dev/apw-agent"
+$Version = "0.1.8"   # replace with the target version, without "v"
+$NotesPath = ".apw\releases\release-notes-v$Version.md"
+```
+
+1. **Check the preconditions:**
+   - You are on `master`, synced with `origin/master`, with a clean `git status`.
+   - CI is green for the commit you are about to tag.
+   - The tag `vX` does not exist yet, locally or on GitHub.
+   - The active `gh` account has write access to the repository.
 
    ```powershell
-   $Version = "0.1.0-beta.6" # replace with target version X
-   git checkout master
+   git switch master
    git pull --ff-only origin master
-   git status --porcelain      # must be empty
-   git tag -l "v$Version"      # must be empty
-   Test-Path "C:\Program Files (x86)\NSIS\makensis.exe"
+   git status --porcelain                          # must be empty
+   git ls-remote --tags origin "v$Version"         # must be empty
+   gh run list -R $Repo --workflow ci.yml --commit (git rev-parse HEAD)
+   gh repo view $Repo --json viewerPermission      # WRITE, MAINTAIN or ADMIN
    ```
 
-1. **Rebuild the frontend and confirm tracked `internal/desktop/web/dist` is unchanged:**
-   If `internal/desktop/web/dist` changes, commit it first. Packaging from a dirty tree records `"working_tree_dirty": true` in `manifest.json` — do not publish that.
+2. **Rehearse the build (recommended when the workflow or the packaging changed):**
+   A manual run builds everything but skips the upload, so it publishes nothing.
 
    ```powershell
-   npm --prefix internal/desktop/web ci
-   npm --prefix internal/desktop/web run build
-   git status --porcelain      # must be empty
+   gh workflow run release.yml -R $Repo --ref master -f version=$Version
    ```
 
-2. **Run tests:**
-   Run the Vitest frontend suite, the root Go module tests, and the `cmd/apw-desktop` tests (`cmd/apw-desktop` is a separate Go module).
+3. **Write the release notes to `$NotesPath`:**
+   Use the previous release as the template: **Highlights**, **Changes since** the previous version, **Upgrade notes**, **Downloads**, and **Known limitations** (including that the unsigned build triggers SmartScreen). The checksums do not exist yet, so for now let **Downloads** say that the files are being built.
+
+4. **Push the tag and create a pre-release:**
+   Create the release right after pushing the tag: the workflow uploads to an existing release and fails if there is none. Keep it a pre-release until the files are verified, because the in-app updater ignores pre-releases.
 
    ```powershell
-   npm --prefix internal/desktop/web test -- --run
-   go test ./...
-   go -C cmd/apw-desktop test ./...
-   ```
-
-3. **Package (`scripts/package_release.py`):**
-   Output goes to `.apw/releases/apw-X-windows-amd64-<fingerprint>/` plus `.zip` and `.zip.sha256`. The script refuses an existing output folder; if a bad build exists, rename it (for example, prefix `dirty-`) rather than deleting evidence. Confirm `manifest.json` inside the output folder shows `"working_tree_dirty": false` and `"revision"` matches `HEAD` (starting with `git rev-parse --short HEAD`).
-
-   ```powershell
-   $pkg = python scripts/package_release.py --version $Version | ConvertFrom-Json
-   $pkgDir = $pkg.directory
-   $zipPath = $pkg.archive
-   $zipShaPath = "$zipPath.sha256"
-   Get-Content (Join-Path $pkgDir "manifest.json")
-   git rev-parse --short HEAD
-   ```
-
-4. **Stage installer inputs into `cmd/apw-desktop/build/bin`:**
-   `cmd/apw-desktop/build/bin` is gitignored and may be wiped by other builds, so recreate `cli\` if missing. Copy all four files from the `package_release.py` output folder:
-   - `apw-desktop.exe` → `cmd/apw-desktop/build/bin/APW.exe`
-   - `apwd.exe` → `cmd/apw-desktop/build/bin/apwd.exe`
-   - `apw.exe` → `cmd/apw-desktop/build/bin/cli/apw.exe`
-   - `apw.example.json` → `cmd/apw-desktop/build/bin/apw.example.json`
-
-   ```powershell
-   $binDir = "cmd\apw-desktop\build\bin"
-   New-Item -ItemType Directory -Force -Path (Join-Path $binDir "cli") | Out-Null
-   Copy-Item -Force (Join-Path $pkgDir "apw-desktop.exe")  (Join-Path $binDir "APW.exe")
-   Copy-Item -Force (Join-Path $pkgDir "apwd.exe")         (Join-Path $binDir "apwd.exe")
-   Copy-Item -Force (Join-Path $pkgDir "apw.exe")          (Join-Path $binDir "cli\apw.exe")
-   Copy-Item -Force (Join-Path $pkgDir "apw.example.json") (Join-Path $binDir "apw.example.json")
-   ```
-
-5. **Build the installer from `cmd/apw-desktop`:**
-   Run NSIS, copy `APW-Setup-X.exe` to `.apw/releases/`, and write `APW-Setup-X.exe.sha256` containing `<sha256-lowercase>  APW-Setup-X.exe`. Note: from Git Bash, write the switch as `//DINFO_PRODUCTVERSION=X` due to MSYS path conversion.
-
-   ```powershell
-   Push-Location cmd\apw-desktop
-   & "C:\Program Files (x86)\NSIS\makensis.exe" "/DINFO_PRODUCTVERSION=$Version" build\windows\installer\project.nsi
-   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "makensis failed ($LASTEXITCODE)" }
-   Pop-Location
-   $installerName = "APW-Setup-$Version.exe"
-   $installerPath = Join-Path ".apw\releases" $installerName
-   Copy-Item -Force (Join-Path "cmd\apw-desktop\build\bin" $installerName) $installerPath
-   $installerShaPath = "$installerPath.sha256"
-   "$((Get-FileHash $installerPath -Algorithm SHA256).Hash.ToLower())  $installerName" | Set-Content -Encoding ascii $installerShaPath
-   ```
-
-6. **Verify before publishing:**
-   Confirm `Get-FileHash` for `cmd/apw-desktop/build/bin/APW.exe` and `cmd/apw-desktop/build/bin/cli/apw.exe` equals the corresponding files in the ZIP folder (`apw-desktop.exe` and `apw.exe`), and confirm `apwd.exe --version` reports `X` and the `HEAD` revision. Optionally install `APW-Setup-X.exe` and open Settings (`Ctrl+,`) — the version badge shows `vX`.
-
-   ```powershell
-   Get-FileHash "cmd\apw-desktop\build\bin\APW.exe", (Join-Path $pkgDir "apw-desktop.exe")
-   Get-FileHash "cmd\apw-desktop\build\bin\cli\apw.exe", (Join-Path $pkgDir "apw.exe")
-   Get-FileHash "cmd\apw-desktop\build\bin\apwd.exe", (Join-Path $pkgDir "apwd.exe")
-   & (Join-Path $pkgDir "apwd.exe") --version
-   ```
-
-7. **Tag and push:**
-   If the machine has several `gh` accounts, switch to the account with push rights first (`gh auth switch -u <account>`) and switch back after publishing.
-
-   ```powershell
-   gh auth status
-   gh auth switch -u <account>   # only if switching among multiple gh accounts
    git tag "v$Version"
-   git push origin master
    git push origin "v$Version"
+   gh release create "v$Version" -R $Repo --prerelease --verify-tag --title "APW $Version" --notes-file $NotesPath
    ```
 
-8. **Publish:**
-   Write release notes to a file (for example, `.apw\releases\release-notes-vX.md`) with sections **Highlights**, **Changes since previous beta**, **Assets** (with SHA-256 checksums), and **Known issues** (noting that the unsigned Windows build triggers SmartScreen). Then create the GitHub pre-release and confirm 4 assets are attached:
+5. **Wait for the workflow to succeed:**
 
    ```powershell
-   $notesPath = ".apw\releases\release-notes-v$Version.md"
-   # Write release notes to $notesPath (Highlights, Changes since previous beta, Assets with SHA-256, Known issues)
-   # Use --prerelease for -beta/-rc versions; for a stable version (e.g. 0.1.0) use --latest instead.
-   gh release create "v$Version" -R apw-dev/apw-agent --prerelease --verify-tag `
-     --title "APW $Version" --notes-file $notesPath `
-     $installerPath $installerShaPath $zipPath $zipShaPath
-   gh release view "v$Version" -R apw-dev/apw-agent
-   gh auth switch -u <previous-account>   # if you switched accounts in Step 7
+   gh run list -R $Repo --workflow release.yml --branch "v$Version" --limit 1
+   gh run watch <run-id> -R $Repo --exit-status
    ```
 
-9. **Never:**
-   Do not overwrite a published tag, publish a dirty-tree build, or rebuild the installer with `wails build` for a release (binary bytes would differ from the ZIP).
+6. **Verify the published files:**
+   Download them from the release instead of trusting the build log. Every checksum must match, `working_tree_dirty` must be `False`, and the version and revision must be those of the tag.
+
+   ```powershell
+   $dl = Join-Path $env:TEMP "apw-release-$Version"
+   New-Item -ItemType Directory -Path $dl -ErrorAction Stop | Out-Null
+   gh release download "v$Version" -R $Repo -D $dl
+   (Get-ChildItem $dl -File).Count                 # must be 4
+   foreach ($sum in Get-ChildItem $dl -Filter *.sha256) {
+     $hash, $name = (Get-Content $sum.FullName -Raw).Trim() -split '\s+', 2
+     $actual = (Get-FileHash (Join-Path $dl $name) -Algorithm SHA256).Hash
+     if ($actual -ne $hash) { throw "Checksum mismatch: $name" }
+     "$name  $hash"
+   }
+   Expand-Archive (Get-ChildItem $dl -Filter *.zip).FullName (Join-Path $dl "zip")
+   $manifest = Get-Content (Join-Path $dl "zip\manifest.json") -Raw | ConvertFrom-Json
+   "dirty=$($manifest.working_tree_dirty) version=$($manifest.build.version) revision=$($manifest.build.revision)"
+   git rev-parse "v$Version"                       # must equal the revision above
+   & (Join-Path $dl "zip\apwd.exe") --version
+   ```
+
+   Optionally install `APW-Setup-X.exe` and open Settings (`Ctrl+,`): the version badge shows `vX`.
+
+7. **Publish:**
+   Put the file names and SHA-256 values from step 6 into **Downloads**. For a stable version, mark the release as latest; the in-app updater then offers it. For a `-beta` or `-rc` version, update only the notes and leave it a pre-release.
+
+   ```powershell
+   # Stable version
+   gh release edit "v$Version" -R $Repo --notes-file $NotesPath --prerelease=false --latest
+   # Beta or release candidate
+   gh release edit "v$Version" -R $Repo --notes-file $NotesPath
+   ```
+
+**If the workflow fails:** leave the release as a pre-release. For a temporary failure, such as a network error, run `gh run rerun <run-id> -R $Repo --failed`. If the code or the workflow needs a fix, merge it and release a new version.
+
+**Never:**
+- Move or reuse a pushed tag.
+- Rerun the Release workflow for a version that is already published: the new build has a different timestamp, so it replaces the files and their checksums change.
+- Publish a package built from a dirty tree, or an installer built separately from the ZIP. The workflow guards against both.
