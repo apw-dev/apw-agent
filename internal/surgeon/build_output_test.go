@@ -13,7 +13,11 @@ import (
 func fixPerms(dir string) {
 	_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
 		if err == nil {
-			_ = os.Chmod(p, 0666)
+			mode := os.FileMode(0666)
+			if info.IsDir() {
+				mode = 0777 // Without the x bit Unix cannot enter the directory to remove it.
+			}
+			_ = os.Chmod(p, mode)
 		}
 		return nil
 	})

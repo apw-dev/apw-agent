@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -916,7 +917,12 @@ func validateMCPCommand(argv []string) error {
 	if len(argv) == 0 {
 		return errors.New("command is empty")
 	}
-	base := strings.ToLower(filepath.Base(strings.TrimSpace(argv[0])))
+	// Treat \ as a separator on every OS, and drop a drive prefix ("C:sh") as filepath.Base does on Windows.
+	name := strings.ReplaceAll(strings.TrimSpace(argv[0]), `\`, "/")
+	if len(name) >= 2 && name[1] == ':' {
+		name = name[2:]
+	}
+	base := strings.ToLower(path.Base(name))
 	for _, ext := range []string{".exe", ".cmd", ".bat", ".com", ".ps1"} {
 		base = strings.TrimSuffix(base, ext)
 	}
