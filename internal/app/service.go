@@ -575,12 +575,14 @@ func (s *Service) run(j *store.Job) {
 			(cfg.LeadAgentID != "" && requestedAgent == cfg.LeadAgentID)
 		if !isCustomAgent && !isBuiltInRole {
 			msg := fmt.Sprintf("unknown agent id %q: no matching agent is configured", requestedAgent)
+			// Early failures record the event with an empty phase: persistJob must set
+			// status and error together, or a reader can see failed with no error.
 			_ = s.Store.AddEventPhase(context.Background(), j.ID, "error", msg, executor.ProgressEvent{
 				Stage:   "error",
 				AgentID: requestedAgent,
 				Actor:   requestedAgent,
 				Message: msg,
-			}, core.StatusFailed)
+			}, "")
 			s.persistJob(j.ID, core.StatusFailed, nil, msg)
 			return
 		}
@@ -616,7 +618,7 @@ func (s *Service) run(j *store.Job) {
 					AgentID: effectiveAgent,
 					Actor:   customAgent.Name,
 					Message: msg,
-				}, core.StatusFailed)
+				}, "")
 				s.persistJob(j.ID, core.StatusFailed, nil, msg)
 				return
 			}
@@ -633,7 +635,7 @@ func (s *Service) run(j *store.Job) {
 						AgentID: customAgent.ID,
 						Actor:   customAgent.Name,
 						Message: msg,
-					}, core.StatusFailed)
+					}, "")
 					s.persistJob(j.ID, core.StatusFailed, nil, msg)
 					return
 				}
